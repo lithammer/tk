@@ -4,7 +4,7 @@
 --
 -- Neither CHECK can be altered in place, so this rebuilds `items` (migration
 -- 018's shape, plus the `effort` column from 020) and then `mutations`
--- (migration 020's shape), with foreign keys off. SQLite re-parses
+-- (migration 020's shape), with foreign keys off (ADR-0028). SQLite re-parses
 -- every trigger during `alter table ... rename` and fails when a trigger names
 -- an absent table, so the two triggers that name `items` and `mutations` are
 -- dropped first and recreated unchanged at the end.
@@ -68,7 +68,7 @@ create table items_new (
     effort text
         check (effort is null or (effort in ('low','medium','high') and item_class = 'ticket')),
     -- Combined Priority x Selection State x Work State invariant (ADR-0027,
-    -- ADR-0027, ADR-0043): a Ticket carries a Ticket Kind and a
+    -- ADR-0028, ADR-0029, ADR-0043): a Ticket carries a Ticket Kind and a
     -- Selection State; `triage` holds no Priority, `accepted`/`parked` require
     -- one; a Ticket is `active` only when `accepted`; an Epic stays outside all
     -- three. The explicit `selection_state is not null` is load-bearing — it
@@ -85,7 +85,7 @@ create table items_new (
         or
         (item_class = 'epic' and ticket_kind is null and priority is null and selection_state is null)
     ),
-    -- Containment (ADR-0055): only a Ticket has a Container, and the
+    -- Containment (ADR-0021, ADR-0055): only a Ticket has a Container, and the
     -- Container is an Epic or a Ticket. The composite foreign key below pins
     -- `container_class` to the Container's real class. The depth cap — a Ticket
     -- held by a Ticket holds nothing — spans rows, so the command layer owns it.

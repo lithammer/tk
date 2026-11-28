@@ -5,13 +5,13 @@
 -- derived from the pair.
 --
 -- A table-level CHECK cannot be altered in place, so this is a foreign-keys-off
--- `items` rebuild, the same one migrations 005 and
+-- `items` rebuild in the shape ADR-0028 records, the same one migrations 005 and
 -- 006 used. Each `status = 'active'` row copies across as `open` + `active`;
 -- every other row takes `idle`. One column could never hold both, so no
 -- pre-existing row lands in the `(done, active)` shape both `done` writers exist
 -- to avoid.
 --
--- ADR-0027's `active ⟹ accepted` conjunct is relocated, not retired: it now
+-- ADR-0029's `active ⟹ accepted` conjunct is relocated, not retired: it now
 -- reads `work_state`, and it stays inside the `item_class = 'ticket'` branch
 -- because Selection State — Ticket-only (ADR-0027) — is the half of it that has
 -- not moved. An Epic carries a NULL Selection State and is active freely.
@@ -39,7 +39,7 @@ create table items_new (
     selection_state text
         check (selection_state is null or selection_state in ('triage','accepted','parked')),
     -- Combined Priority x Selection State x Work State invariant (ADR-0027,
-    -- ADR-0027, ADR-0043): a Ticket carries a Ticket Kind and a
+    -- ADR-0028, ADR-0029, ADR-0043): a Ticket carries a Ticket Kind and a
     -- Selection State; `triage` holds no Priority, `accepted`/`parked` require
     -- one; a Ticket is `active` only when `accepted` — the conjunct that used
     -- to read `status` now reads `work_state`; an Epic stays outside all three.
@@ -117,9 +117,12 @@ end;
 -- table names, which is what lets that table stay a complete index of the edge's
 -- callers even though `store::mutations::transition` is not the writer here.
 -- `promotion_operation_id is null` spares a row belonging to a Promotion
--- Operation: ADR-0039 leaves those for a human to withdraw. Their exit is for
--- the operator to resolve the Promotion Operation. Widening this statement
--- would also withdraw its queued intent without that decision (ADR-0039).
+-- Operation: ADR-0038 leaves those for a human to withdraw. Their exit is for
+-- the Adapter to refuse a non-closing target, which ADR-0043 records as an
+-- amendment to ADR-0021. That amendment is not implemented yet, so until it
+-- is, such a row still applies. Widening this statement to cover them is the wrong fix:
+-- it would withdraw Mutations inside a Promotion Operation, which is the line
+-- ADR-0038 reserves for a human.
 --
 -- `state_changed_at` is left UNCHANGED rather than restamped — a migration has
 -- no `Clock` seam to sample a fresh timestamp from. Unchanged is not the same

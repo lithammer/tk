@@ -15,7 +15,7 @@
 -- keeps `status` out of its SET list, so this trigger never fires there.
 --
 -- Recreating the trigger keeps its name, which is what the `items` object
--- inventory a rebuild must reproduce is keyed on.
+-- inventory an ADR-0028 rebuild must reproduce is keyed on.
 drop trigger items_no_escape_from_done;
 
 create trigger items_no_escape_from_done before update of status on items

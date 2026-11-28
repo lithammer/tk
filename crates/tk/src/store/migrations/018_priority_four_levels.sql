@@ -2,10 +2,10 @@
 -- Tickets included, and the `priority` CHECK stops naming `P4`.
 --
 -- A column CHECK cannot be altered in place, so this is a foreign-keys-off
--- `items` rebuild. It reproduces everything the
+-- `items` rebuild in the shape ADR-0028 records. It reproduces everything the
 -- table carries: the columns migration 014 added, the three explicit
 -- indexes, and the three triggers. `items_next_idx` stays absent
--- (migration 012).
+-- (migration 012, ADR-0045).
 --
 -- `former_backend_identity_not_owned_by_another_active_item` lives on
 -- `former_backend_identities` but names `items`. SQLite re-parses every trigger
@@ -64,7 +64,7 @@ create table items_new (
             ))
         ),
     -- Combined Priority x Selection State x Work State invariant (ADR-0027,
-    -- ADR-0027, ADR-0043): a Ticket carries a Ticket Kind and a
+    -- ADR-0028, ADR-0029, ADR-0043): a Ticket carries a Ticket Kind and a
     -- Selection State; `triage` holds no Priority, `accepted`/`parked` require
     -- one; a Ticket is `active` only when `accepted`; an Epic stays outside all
     -- three. The explicit `selection_state is not null` is load-bearing — it

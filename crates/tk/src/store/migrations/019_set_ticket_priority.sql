@@ -2,7 +2,7 @@
 -- Priority backfill that must precede Pull's first read of it.
 --
 -- The `mutation_type` CHECK cannot be altered in place, so this is a
--- foreign-keys-off `mutations` rebuild and
+-- foreign-keys-off `mutations` rebuild in the shape ADR-0028 records and
 -- migration 010 used last. `items_no_escape_from_done` names `mutations`, and
 -- SQLite re-parses every trigger during `alter table ... rename`, which fails
 -- while `mutations` is absent, so the trigger is dropped before the rebuild
@@ -12,7 +12,7 @@
 -- GitHub, so a Pull that read the field would map each one to `P2` and
 -- overwrite the local value. One `pending` Mutation per Backend Ticket in the
 -- Pull working set pushes the current Priority. The Mutation is also the Pull shield
--- (ADR-0054): while it is `pending` or `failed`, Pull leaves Priority alone,
+-- (ADR-0044): while it is `pending` or `failed`, Pull leaves Priority alone,
 -- so no Pull can run between this upgrade and the push. A triage Ticket has
 -- no Priority to push. A `done` Ticket leaves the Pull working set (ADR-0034),
 -- except one whose close has not reached the Backend: Sync Skip relinquishes

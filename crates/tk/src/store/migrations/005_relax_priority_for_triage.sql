@@ -1,4 +1,4 @@
--- Rebuild `items` to admit triage Tickets, which carry no Priority.
+-- Rebuild `items` to admit triage Tickets, which carry no Priority (ADR-0028).
 -- A table-level CHECK cannot be altered in place, so this recreates the table
 -- with the combined Priority x Selection State invariant and copies the rows.
 -- Runs with foreign_keys disabled (the migration runner's FK-off mode): the
@@ -26,7 +26,7 @@ create table items_new (
         check (closing_reason is null or (length(closing_reason) > 0 and status = 'done')),
     selection_state text
         check (selection_state is null or selection_state in ('triage','accepted','parked')),
-    -- Combined Priority x Selection State invariant (ADR-0027): a
+    -- Combined Priority x Selection State invariant (ADR-0027, ADR-0028): a
     -- Ticket carries a Ticket Kind and a Selection State; `triage` holds no
     -- Priority, `accepted`/`parked` require one; an Epic stays outside all
     -- three. The explicit `selection_state is not null` is load-bearing — it
