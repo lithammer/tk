@@ -106,7 +106,7 @@ internal failures, successful-command warnings, and informational stderr
 output are outside its scope, even when their text contains a similar
 prefix.
 
-The existing per-stream color policy in ADR-0014 governs emission. Checks
+The per-stream color policy in the renderer governs emission. Checks
 cover both error variants, independent stdout/stderr TTY states, forced
 color, `NO_COLOR` precedence, unchanged subprocess bytes, and silent
 no-match results. Plain error-path scenario snapshots stay unchanged.

@@ -1103,7 +1103,7 @@ mod tests {
     ///
     /// Left raw, an SGR escape in it would emit colour through no palette
     /// entry and under no `ColorChoice` — colour even under `NO_COLOR`,
-    /// which is the one thing ADR-0014 exists to prevent. See
+    /// which would change unrelated styling. See
     /// [`render_log_row`] on where the text comes from.
     #[test]
     fn sync_log_row_renders_backend_failure_text_inert() {
@@ -1121,7 +1121,7 @@ mod tests {
         assert!(
             out.contains("  └─ HTTP 422: \\x1b[31mred\\x07 title rejected\n"),
             "Backend control bytes must reach stdout as visible text, never \
-             as SGR the palette never chose (ADR-0014): {out:?}"
+             as SGR the palette never chose: {out:?}"
         );
     }
 

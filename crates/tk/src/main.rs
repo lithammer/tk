@@ -103,7 +103,7 @@ fn main() -> ExitCode {
 }
 
 /// Translate tk's resolved [`ColorChoice`] into the `anstream`
-/// equivalent. ADR-0014 keeps tk to SGR escape codes, so [`Always`]
+/// equivalent. tk uses SGR escape codes, so [`Always`]
 /// maps to [`anstream::ColorChoice::AlwaysAnsi`] (which guarantees raw
 /// SGR passthrough on every platform) rather than
 /// [`anstream::ColorChoice::Always`] (which on Windows enables the

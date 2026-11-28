@@ -163,7 +163,7 @@ pub struct Deps<'a> {
     /// Platform-local data root; tests supply an isolated absolute path.
     pub data_root: Option<&'a Path>,
     pub cwd: &'a Path,
-    /// Resolved per-stream colour choice (ADR-0014). Commands emitting
+    /// Resolved per-stream colour choice. Commands emitting
     /// styled output reach for `deps.styler.for_stdout()` /
     /// `for_stderr()` and let the returned `SubStyler` gate emission.
     /// The choice is resolved once at process startup from `NO_COLOR`,

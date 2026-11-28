@@ -26,7 +26,7 @@
 //! blank line. Output ends with a single trailing newline.
 //! The status word and Origin row are intentionally dropped — both
 //! duplicate information already carried by the glyph and Display ID
-//! shape (ADR-0014 anti-drift; the v1 single-Remote invariant lets the
+//! shape (the v1 single-Remote invariant lets the
 //! Backend kind ride on the Display ID prefix).
 
 use std::io::Write;
@@ -281,7 +281,7 @@ fn render_external_blocker<W: Write + ?Sized>(
 /// for that state — so one Mutation cannot read as two different things
 /// depending on which command the reader ran. The row renders after the
 /// section header's bold span has closed, so its foreground colour nests
-/// inside nothing (ADR-0014).
+/// inside nothing.
 fn render_item_mutation<W: Write + ?Sized>(
     stdout: &mut W,
     mutation: &ItemMutation,

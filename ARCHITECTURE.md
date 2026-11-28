@@ -72,6 +72,10 @@ small boundary module after the second caller proves the shape.
   infrastructure-free sync contract types shared by `store/`, `remote/`,
   and `sync`. Its relationship planner classifies the resulting graph and
   builds ordered Mutation drafts for both Promotion and Re-Adopt.
+- `render/palette.rs` owns named styles so commands share one palette.
+  The process entry point resolves colour policy once per stream and passes it
+  in `Deps`. Nested styles touch distinct SGR families so closing an inner span
+  leaves the outer span in effect.
 - `proc.rs` captures subprocess output for callers to classify. Commands should
   not stream Git or Backend Adapter subprocess output directly to user writers.
 - `git/` classifies Git discovery outcomes and keeps shared Git diagnostic

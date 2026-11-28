@@ -8,7 +8,7 @@
 //! diverging: `tk show` follows with body + relationship sections,
 //! default `tk grep` with the matching hunks. Keeping the header here is the
 //! single source of truth so the two cannot drift (parallel to how `item_row`
-//! is shared by `tk list` and `tk search`). ADR-0014 styling is preserved.
+//! is shared by `tk list` and `tk search`).
 
 use std::io::Write;
 
@@ -46,7 +46,7 @@ pub(crate) struct Header<'a> {
 /// `title_highlight` wraps matches of that regex in the title (`tk grep`'s
 /// match cue); `None` renders the title plain (`tk show`), keeping show output
 /// byte-identical. The bright-yellow MATCH colour nests inside the bold title
-/// without disturbing it (ADR-0014 disjoint families: a colour close leaves
+/// without disturbing it (distinct SGR families: a colour close leaves
 /// bold on).
 ///
 /// The Updated facet is omitted when `updated_at == created_at` (the
