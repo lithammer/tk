@@ -866,7 +866,7 @@ struct PullItemError {
 }
 
 /// Preserve the CLI-backed Adapter's environment error contract without
-/// exposing [`crate::proc::ProcError`] through the ADR-0042 transport port.
+/// exposing [`crate::proc::ProcError`] through the private GraphQL transport.
 fn start_failure_as_proc_error(failure: &GraphqlStartFailure) -> crate::proc::ProcError {
     match failure {
         GraphqlStartFailure::Unavailable(_) => crate::proc::ProcError::ExecutableNotFound,

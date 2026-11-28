@@ -116,7 +116,9 @@ small boundary module after the second caller proves the shape.
 - `remote/` owns the type-erased Backend Adapter trait (mirroring
   `ProcRunner`), the factory that dispatches by configured backend kind, and
   the FakeAdapter used by engine tests. It imports `store/`, `proc`, and
-  `domain/` but never `sync`.
+  `domain/` but never `sync`. GitHub GraphQL uses a private wire
+  transport. It retains response bytes and delivery evidence separately
+  because a failed invocation can still return a creation receipt.
 - `sync.rs` owns the engine that composes Adapter Pull and Apply with the
   store's sync helpers. Single entry point `sync::run_sync`; the engine
   reaches the database only through `store/sync.rs` helpers, never via raw

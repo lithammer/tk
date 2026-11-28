@@ -176,6 +176,15 @@ on playground #26 reported success both when the value existed and when it
 was already unset. The same probe showed an untyped issue could accept
 Effort. These are observations of GitHub's behavior at the time.
 
+### GraphQL transport
+
+In `cli/cli` v2.98.0, `pkg/cmd/api/api.go` reads `--input -` from stdin
+and selects the API host before sending the request. `pkg/cmd/api/http.go`
+chooses that host's GraphQL endpoint. The GraphQL error case in
+`pkg/cmd/api/api_test.go` verifies that `gh` writes the response body to
+stdout and the error to stderr. A nonzero exit can therefore arrive with a
+complete GraphQL response.
+
 ## Relationships — `--parent` / `--remove-parent` / `--remove-sub-issue`
 
 Probed 2026-08-10 on `gh` 2.97.0 before choosing the Epic-membership removal

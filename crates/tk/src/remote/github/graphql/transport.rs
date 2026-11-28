@@ -1,4 +1,4 @@
-//! Replaceable wire transport for GitHub GraphQL operations (ADR-0042).
+//! Replaceable wire transport for GitHub GraphQL operations.
 
 use serde::Serialize;
 use serde_json::Value;
