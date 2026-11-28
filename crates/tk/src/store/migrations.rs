@@ -146,7 +146,7 @@ pub const MIGRATION_8: Migration = Migration {
 };
 
 /// Rebuilds `mutations` to add the terminal `cancelled` state Promotion
-/// Cancellation writes (ADR-0038), and to restrict `skipped` to non-Promotion
+/// Cancellation writes (ADR-0039), and to restrict `skipped` to non-Promotion
 /// Mutation Types — a Promotion leaves the queue through cancellation, never
 /// through Sync Skip. Runs with foreign keys disabled because the table-level
 /// State x Failure CHECK cannot be altered in place.
@@ -2402,7 +2402,7 @@ mod tests {
         // Every `pending`/`failed` `set_item_status` Mutation targeting a
         // non-`done` status is tk's own record of the defect this split
         // removes: nobody asked tk to push "start working" to a Backend. Rows
-        // belonging to a Promotion Operation are left queued instead — ADR-0038
+        // belonging to a Promotion Operation are left queued instead — ADR-0039
         // reserves that withdrawal for a human — and every other Mutation is
         // none of this migration's business.
         //

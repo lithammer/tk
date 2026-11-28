@@ -174,7 +174,7 @@ fn run_retry(deps: &mut Deps<'_>, args: RetryArgs) -> Result<Exit, CommandError>
 /// Withdraw a Promotion Operation.
 ///
 /// Unlike reconcile and retry this opens no Backend Adapter and runs no nested
-/// sync (ADR-0038), so it works with a broken, unimplemented, or already-cleared
+/// sync (ADR-0039), so it works with a broken, unimplemented, or already-cleared
 /// Remote — which is the point of an exit of last resort.
 fn run_cancel(deps: &mut Deps<'_>, args: CancelArgs) -> Result<Exit, CommandError> {
     let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
@@ -1084,7 +1084,7 @@ fn render_withdrawn_dependency(edge: &UnrepresentableDependency) -> String {
 
 /// Report one withdrawal.
 ///
-/// Enumerate what surprises, count what does not (ADR-0038): every withdrawn
+/// Enumerate what surprises, count what does not (ADR-0039): every withdrawn
 /// Promotion, every Promotion the Backend already accepted, and every withdrawn
 /// Mutation whose target survives — that last group is intent lost for an object
 /// that really exists upstream. Mutations targeting a withdrawn item follow
@@ -1388,7 +1388,7 @@ mod tests {
 
     /// Drive `tk promote cancel` end to end, framing any error as the dispatch
     /// seam does. No Adapter is threaded through, because cancellation opens
-    /// none (ADR-0038).
+    /// none (ADR-0039).
     fn cancel_rendered(h: &mut Harness<'_>, id: &str) -> Exit {
         let mut deps = h.deps();
         match run_cancel(&mut deps, CancelArgs { id: id.into() }) {

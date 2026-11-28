@@ -303,7 +303,7 @@ fn backend_item_blocked_by_local(
 
 /// Every candidate Mutation that needs `item_id`'s Backend address to be
 /// delivered: the Mutation's own target, or the counterpart its Mutation Type
-/// addresses (ADR-0038).
+/// addresses (ADR-0039).
 ///
 /// A payload that does not decode cannot prove that it addresses this Item, and
 /// Sync cannot deliver it either — it decodes the same payload to find the

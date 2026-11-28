@@ -261,8 +261,7 @@ Important stable contracts:
   operation-wide exit that opens no Adapter, so it is exempt from that ordering
   rule. The `skipped` clause is Mutation-Type-restricted in the same schema, so
   a Promotion never reaches it; whether a Promotion Operation has
-  resolved asks the nonterminal set rather than "not applied" ([ADR
-  0038](./docs/adr/0038-promotion-cancellation-withdraws-an-operation.md)).
+  resolved asks the nonterminal set rather than "not applied" ([ADR-0039](./docs/adr/0039-cancellation-withdraws-an-unobserved-promotion.md)).
   Withdrawing an `applying` Promotion records `abandoned` rather than
   `cancelled`, restricted by its own CHECK clause to Promotion Mutation Types,
   because tk recorded no Backend identity for that creation and may have left an

@@ -117,12 +117,12 @@ end;
 -- table names, which is what lets that table stay a complete index of the edge's
 -- callers even though `store::mutations::transition` is not the writer here.
 -- `promotion_operation_id is null` spares a row belonging to a Promotion
--- Operation: ADR-0038 leaves those for a human to withdraw. Their exit is for
+-- Operation: ADR-0039 leaves those for a human to withdraw. Their exit is for
 -- the Adapter to refuse a non-closing target, which ADR-0043 records as an
 -- amendment to ADR-0021. That amendment is not implemented yet, so until it
 -- is, such a row still applies. Widening this statement to cover them is the wrong fix:
 -- it would withdraw Mutations inside a Promotion Operation, which is the line
--- ADR-0038 reserves for a human.
+-- ADR-0039 reserves for a human.
 --
 -- `state_changed_at` is left UNCHANGED rather than restamped — a migration has
 -- no `Clock` seam to sample a fresh timestamp from. Unchanged is not the same

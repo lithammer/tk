@@ -20,7 +20,7 @@
 //! After sync, [`unresolved_in_operation`] reports which Mutations in the
 //! Promotion Operation still await an outcome.
 //!
-//! Promotion recovery also lives here (ADR-0037, ADR-0038, ADR-0039):
+//! Promotion recovery also lives here (ADR-0037, ADR-0039):
 //! [`recoverable_promotion`] and [`capture_recovery_mappings`] locate what a
 //! recovery acts on, [`reconcile_promotion`] and [`retry_promotion`] each
 //! resolve one nonterminal Promotion in a single transaction,
@@ -813,7 +813,7 @@ pub fn retry_promotion(
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Promotion Cancellation (ADR-0038, ADR-0039)
+// Promotion Cancellation (ADR-0039)
 // ──────────────────────────────────────────────────────────────────────────
 
 /// One Promotion of the operation a cancellation reports on. Which group of the
@@ -834,7 +834,7 @@ pub struct WithdrawnMutation {
     pub target_display_id: String,
     /// Whether the target is itself one of the cancelled items. When it is
     /// not, this is intent lost for an object that really exists upstream —
-    /// the distinction a report leads with (ADR-0038).
+    /// the distinction a report leads with (ADR-0039).
     pub target_cancelled: bool,
 }
 
@@ -917,7 +917,7 @@ impl From<mutations::TransitionError> for CancelPromotionError {
 ///
 /// Plans and commits in one transaction under the caller's Remote workflow
 /// guard: the whole decision reads Mutation Log state a concurrent sync could
-/// be draining, and no part of it reaches a Backend Adapter (ADR-0038). That is
+/// be draining, and no part of it reaches a Backend Adapter (ADR-0039). That is
 /// also why ADR-0037's "earliest nonterminal Mutation" rule does not apply —
 /// it exists to keep *Backend* effects ordered.
 ///
@@ -1022,7 +1022,7 @@ pub fn cancel_promotion(
 /// ambiguity of an item carrying two of them. A resolved Promotion still
 /// identifies its operation, though, and has to: cancelling a `--children`
 /// Epic whose own Promotion applied while a child's was rejected is exactly
-/// the half-applied operation ADR-0038 says the withdrawal still covers, and
+/// the half-applied operation ADR-0039 says the withdrawal still covers, and
 /// the Epic is the item the operator typed at promote time. The item's latest
 /// Promotion wins, so a re-promoted item resolves to its current operation
 /// rather than a withdrawn one.
@@ -1094,7 +1094,7 @@ fn operation_promotions(
 /// Mutation Sequence order.
 ///
 /// One hop and never transitive: only the cancelled items lose an identity, so
-/// no third item's Mutations become unresolvable (ADR-0038). A payload that
+/// no third item's Mutations become unresolvable (ADR-0039). A payload that
 /// does not decode is Repository Store corruption here — cancellation is
 /// withdrawing intent the operator asked about, so it refuses rather than
 /// guessing whether the row addresses a cancelled item.
@@ -1239,7 +1239,7 @@ pub fn abandoned_promotions(
 ///
 /// The question is the nonterminal set, not "not applied": a human-curated
 /// terminal omission — Skipped or Cancelled — is a resolved outcome, not a
-/// waiting one (ADR-0038).
+/// waiting one (ADR-0039).
 pub fn unresolved_in_operation(
     conn: &Connection,
     operation_id: &str,
@@ -3009,7 +3009,7 @@ mod tests {
         );
     }
 
-    // ── Promotion Cancellation (ADR-0038) ─────────────────────────────────
+    // ── Promotion Cancellation (ADR-0039) ─────────────────────────────────
 
     /// Seed one Mutation whose payload names a counterpart, so the withdrawn
     /// set can be exercised on the roles it is derived from.
@@ -3563,7 +3563,7 @@ mod tests {
     #[test]
     fn cancellation_ignores_an_earlier_nonterminal_mutation() {
         // ADR-0037's ordering rule exists to keep Backend effects ordered, and
-        // cancellation opens no Adapter, so it is exempt (ADR-0038).
+        // cancellation opens no Adapter, so it is exempt (ADR-0039).
         let mut conn = open_seeded();
         seed_update_mutation(&conn, MutationState::Pending);
         seed_recovery(
@@ -3698,7 +3698,7 @@ mod tests {
     #[test]
     fn a_human_curated_terminal_omission_counts_as_resolved() {
         // The operation is no longer waiting on a Skipped or Cancelled
-        // Mutation; a human already decided its outcome (ADR-0038).
+        // Mutation; a human already decided its outcome (ADR-0039).
         for state in [MutationState::Skipped, MutationState::Cancelled] {
             let conn = open_seeded();
             seed_ticket(&conn, "t1", "tk-1", 1);

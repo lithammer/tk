@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn clear_refused_by_a_promotion_recommends_cancellation_not_skip() {
         // Sync Skip refuses a Promotion, so naming it here would send the
-        // operator to the operation that just refused (ADR-0038).
+        // operator to the operation that just refused (ADR-0039).
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(

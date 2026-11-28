@@ -57,13 +57,13 @@ guidance tk-141 was opened against is gone for the `failed` case — but see
 for.
 
 **Cancellation opens no Adapter.** The all-pending withdrawal was run with `gh`
-absent from `PATH` entirely and succeeded, which exercises ADR-0038's claim that
+absent from `PATH` entirely and succeeded, which exercises ADR-0039's claim that
 the exit of last resort works with a broken Remote.
 
 **A cancelled Mutation keeps its Mutation Failure record.** After cancellation
 the withdrawn `failed` Promotion still renders its 401 detail. `failure_json`
 presence therefore cannot distinguish a Skipped Mutation from a Cancelled one,
-which is the reason ADR-0038 gives for making `cancelled` a distinct state.
+which is the reason ADR-0039 gives for making `cancelled` a distinct state.
 
 **Cancellation refuses a Dependency it would half-represent, naming the remedy.**
 In an operation whose Epic Promotion applied while a child's was rejected, the

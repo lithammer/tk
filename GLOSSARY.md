@@ -1156,26 +1156,9 @@ _Avoid_: ticket, tickets
   it rejects an unrepresentable **Dependency**, was considered — resolved:
   **Containment** stays local, because losing grouping is not the same failure as a
   backend-backed item exposing an incomplete blocking constraint (ADR-0035).
-- Withdrawing a single **Promotion** rather than its whole **Promotion
-  Operation** was considered (tk-134) — resolved: **Promotion Cancellation** is
-  operation-wide, because cancelling only a `--children` **Epic** would still
-  create every child upstream as a bare **Ticket**, which is not what abandoning
-  that invocation asks for (ADR-0038).
-- Extending **Sync Skip** to accept a **Promotion** was considered (tk-134) —
-  resolved: rejected. **Sync Skip** bypasses one failed **Mutation** during sync;
-  cancellation names an item, spans many **Mutations**, withdraws untried intent
-  as readily as failed intent, and reaches no **Backend** (ADR-0038).
-- Recording withdrawn intent as a **Skipped Mutation** was considered (tk-134) —
-  resolved: a **Cancelled Mutation** is a separate outcome. Reuse would make
-  **Sync Skip**'s own definition untrue and leave the two provenances
-  distinguishable only by whether a **Mutation Failure** happened to be attached
-  (ADR-0038).
-- Refusing to cancel an `applying` **Promotion** was decided first (tk-134) and
-  reversed (tk-147) — resolved: any unresolved **Promotion** may be withdrawn.
-  The refusal rested on avoiding an operation whose **Epic** may exist upstream
-  while its children are gone, but that shape was already accepted, and reported,
-  for an applied **Promotion**; certainty was never what gated a withdrawal
-  (ADR-0039).
+- Cancellation withdraws the whole **Promotion Operation** without Backend
+  access. An uncertain creation preserves its separate **Abandoned Mutation**
+  history because a Backend object may exist (ADR-0039).
 - Naming forced **Promotion Reconciliation** against an unrelated Backend object
   as the last resort out of an **Indeterminate** creation was considered
   (tk-147) — resolved: never. A wrong forced binding is permanent and edits a
@@ -1205,13 +1188,13 @@ _Avoid_: ticket, tickets
   was considered (tk-134) — resolved: no gate. Promoting the item again
   re-snapshots title, body, **Item Status**, and same-**Backend**
   **Containment**, so cancellation is reversible, and friction on the exit of last
-  resort only makes a stopped queue harder to clear (ADR-0038).
+  resort only makes a stopped queue harder to clear (ADR-0039).
 - Letting cancellation leave a withdrawn **Dependency**'s edge local, the way
   **Containment** degrades, was considered — resolved: it refuses
   instead. A backend-bound **Blocked Item** waiting on a **Local** **Blocking
   Item** is the one graph **Promotion** rejects outright, and reaching it by
   withdrawal rather than by **Promotion** does not make it acceptable
-  (ADR-0035, ADR-0038).
+  (ADR-0035, ADR-0039).
 - Gating relationship **Mutations** on **Backend** repository identity rather
   than **Backend** kind was considered (tk-132) — resolved: a **Repository
   Store** syncs with one **Backend** repository (ADR-0033), so a

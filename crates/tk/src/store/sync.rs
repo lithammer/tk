@@ -1228,7 +1228,7 @@ pub enum MarkSkippedError {
     /// skipping it would leave those Mutations with no key to apply against.
     ///
     /// Withdrawing a Promotion is operation-wide and spans those Mutations, so
-    /// it is Promotion Cancellation's job, not Sync Skip's (ADR-0038). The
+    /// it is Promotion Cancellation's job, not Sync Skip's (ADR-0039). The
     /// refusal names the command that does it.
     #[error("mutation {0} is a Promotion and cannot be skipped")]
     CannotSkipPromotion(i64),
@@ -1310,7 +1310,7 @@ pub fn mark_mutation_skipped(
     // added later has to answer whether Sync Skip may curate it, instead of
     // landing in a blanket "not failed" refusal nobody decided on.
     //
-    // `failed`-only is ADR-0038's rule. `mutations::transition` refuses every
+    // `failed`-only is ADR-0039's rule. `mutations::transition` refuses every
     // other edge into `skipped` on its own, so this gate is not what holds the
     // edge; it is what names the refusal. A row that reached `transition`
     // instead comes back as `MarkSkippedError::Transition`, which the operator
@@ -2140,7 +2140,7 @@ pub enum ClearRemoteError {
     WouldOrphan(i64),
     /// The same refusal with a Promotion among the in-flight rows. Sync Skip
     /// refuses a Promotion, so the guidance names the operation that can
-    /// actually clear it (ADR-0038).
+    /// actually clear it (ADR-0039).
     #[error(
         "{count} pending or failed Mutation(s) would be orphaned, including Promotion Mutation {promotion}; resolve them before clearing the Remote. Run 'tk promote cancel <id>' to withdraw a Promotion Operation the Backend will never accept"
     )]
@@ -4981,7 +4981,7 @@ mod tests {
             let (verdict, why) = match state {
                 MutationState::Failed => (
                     SkipVerdict::Bypassed,
-                    "a certified rejection is the one state Sync Skip curates (ADR-0038)",
+                    "a certified rejection is the one state Sync Skip curates (ADR-0039)",
                 ),
                 MutationState::Pending => (
                     SkipVerdict::NotFailed,
@@ -4993,7 +4993,7 @@ mod tests {
                 ),
                 MutationState::Applying | MutationState::Abandoned => (
                     SkipVerdict::Promotion,
-                    "withdrawing a Promotion is Promotion Cancellation's job (ADR-0038)",
+                    "withdrawing a Promotion is Promotion Cancellation's job (ADR-0039)",
                 ),
             };
 
@@ -5876,7 +5876,7 @@ mod tests {
 
     #[test]
     fn list_default_returns_every_state_but_applied_with_failure_detail() {
-        // A withdrawal is visible without a flag (ADR-0038).
+        // A withdrawal is visible without a flag (ADR-0039).
         let conn = open_seeded();
         seed_log_fixture(&conn);
 
