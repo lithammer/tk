@@ -5,7 +5,7 @@
 //! Display ID, optional blocked indicator, priority/effort/kind markers, title —
 //! and the same summary chrome (separator, totals, status/blocked legend).
 //! `tk list` walks a List Tree and passes a tree prefix per row; `tk search`
-//! lays its matches out flat with an empty prefix (ADR-0025). Keeping the
+//! lays its matches out flat with an empty prefix. Keeping the
 //! row and chrome here means a single source of truth, so list output can
 //! never drift from search output.
 
@@ -101,7 +101,7 @@ impl MutationMarkers {
 /// Render one row, prefixed by `tree_prefix` (empty for a flat layout, a
 /// tree glyph for a nested List Tree child).
 ///
-/// A `done` row never renders the blocked treatment (ADR-0025): closing an
+/// A `done` row never renders the blocked treatment: closing an
 /// item resolves none of its blockers, so a finished item can still carry an
 /// unresolved blocker, but dimming it and printing `⊘` would read as nonsense.
 /// `tk list` can feed a `done` row here too: `LIST_ROWS_SQL`'s

@@ -1682,7 +1682,7 @@ fn detach_adopted_ticket_through_cli_dispatch() {
 }
 
 /// `tk search` is a flat, whole-store title lookup across every Item Status
-/// (ADR-0025). The matched child Ticket renders flat — no List Tree nesting —
+/// The matched child Ticket renders flat — no List Tree nesting —
 /// even though its parent Epic also matches.
 #[test]
 fn search_matches_titles_across_statuses() {

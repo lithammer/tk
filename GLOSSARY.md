@@ -1131,11 +1131,9 @@ _Avoid_: ticket, tickets
 - Comment, label, and assignee mutations were considered for v1 — resolved: Comments are deferred to gh-43; **tk** models neither labels nor assignees, and a **Backend Adapter** encodes a typed field through a **Reserved Representation** instead (ADR-0049).
 - A **Backend**-visible representation of **Work State** — a reserved label, a GitHub Projects status, a Jira transition — was considered (gh-68) — resolved: **Work State** stays a **Local Field** on every **Backend**, because it states what this **Repository Store** is doing while a **Backend**'s in-progress state says what someone is doing (ADR-0049).
 - Event sourcing was considered for current state — resolved: the **Repository Store** stores current state, and the **Mutation Log** acts as an outbox for backend replay.
-- Searching body text in **`tk search`**, by default or behind a `--body` flag, was considered (tk-79) — resolved: **`tk search`** matches title text only; body/content search is a separate, deferred **`tk grep`** whose default output renders **`tk show`**-style match context. A body-only hit has no provenance slot in a reused **`tk list`** row and would read as a false positive (ADR-0025).
-- Matching **Display IDs** and **Aliases** in **`tk search`** (exact + prefix, the original tk-79 framing) was considered — resolved: dropped. Exact-identifier lookup duplicates **`tk show`** and prefix recall is thin against short sequential **Display IDs**; search's distinct value is fuzzy title recall (ADR-0025).
+- Title lookup and line-context search use separate commands because a title
+  row cannot explain a hit in the body (ADR-0026).
 - Honouring `TK_SCOPE` in **`tk search`** was considered — resolved: search is a whole-**Repository Store** lookup; silently narrowing it to an ambient Epic would hide the searched-for item, the hidden-state smell ADR-0022 rejected.
-- The **`tk grep`** matching model — literal substring, regular expression, FTS5 full-text, or Levenshtein/fuzzy — was considered (tk-113) — resolved: **regular expression** by default. Literal is a trap (the default cannot be flipped to regex later without changing the meaning of `.`/`*`/`(`/`|`); regex is a strict superset that degrades to literal for metacharacter-free patterns. FTS5 and fuzzy produce ranked/scored output that cannot inhabit **`tk grep`**'s deterministic line-context block, so both are reserved for future ranked **`tk search`** recall modes (ADR-0026).
-- A relevance/edit-distance ordering for **`tk grep`** was considered — resolved: **`tk grep`** orders matches by creation and never ranks, because ranked output is incompatible with streaming one matched item to stdout at a time and belongs to the **Search** family, not **Grep** (ADR-0026).
 - The opt-in working set keeps unchosen Backend work out of local selection (ADR-0034).
 - Naming the derived bound-to-a-**Backend** state **Backend Intent** was considered — resolved: **Backend Binding**, because GLOSSARY.md already uses "backend intent" for what a **Mutation** records. One phrase cannot name both a record and an item's relationship to a **Backend**; "intent" is something written down to be carried out, "binding" is the relationship itself (ADR-0036).
 - "Epic membership" was used as undefined prose, and GitHub's "sub-issue" as its
@@ -1225,4 +1223,4 @@ _Avoid_: ticket, tickets
   Tree** was left open (tk-163, now gh-58) — resolved: **Lifecycle** and
   **Containment** are independent. A done Epic remains the containing
   Epic of its child **Tickets**; showing it as context does not make it
-  matching work. ADR-0025 records the list-view policy.
+  matching work.

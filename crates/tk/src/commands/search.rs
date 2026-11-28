@@ -1,4 +1,4 @@
-//! `tk search` — find Tickets and Epics by a title substring (ADR-0025).
+//! `tk search` — find Tickets and Epics by a title substring (ADR-0026).
 //!
 //! A flat, whole-store lookup: every item whose title contains the query as a
 //! case-insensitive literal substring, across every Item Status. Unlike
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn done_match_renders_without_the_blocked_indicator() {
-        // The render gate (ADR-0025): an open blocked Ticket shows `⊘`, but a
+        // The render gate: an open blocked Ticket shows `⊘`, but a
         // `done` Ticket carrying an unresolved blocker must not — closing
         // resolved nothing, yet a finished item shown as blocked reads as
         // nonsense. This would regress if the gate were removed from
