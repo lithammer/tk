@@ -160,7 +160,7 @@ pub struct SkippedDependency {
 }
 
 /// A Containment the Backend lists that Pull did not import, because tk
-/// refuses it (ADR-0057).
+/// refuses it (ADR-0056).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedContainment {
     pub ticket_display_id: String,
@@ -1571,7 +1571,7 @@ pub fn working_set_keys(
 /// Item Class.
 ///
 /// Returns the relationships the Backend lists that the merge skipped
-/// because tk refuses them (ADR-0056, ADR-0057).
+/// because tk refuses them (ADR-0056).
 pub fn merge_backend_refreshes(
     conn: &mut Connection,
     expected_kind: BackendKind,
@@ -1666,7 +1666,7 @@ pub fn merge_backend_refreshes(
     // Every removal and clear above lands before any addition. Dependencies
     // go before Containment, so when both arrive in this Pull and together
     // would close a cycle, Pull drops the Containment, which costs only
-    // grouping (ADR-0057).
+    // grouping (ADR-0056).
     let skipped = SkippedRelationships {
         dependencies: add_backend_edges(&tx, &additions, now)?,
         containments: set_backend_containers(&tx, &containments)?,
@@ -1681,12 +1681,12 @@ struct QueuedContainer {
     ticket_id: String,
     container_id: String,
     /// Put back if tk refuses `container_id`, so a refused parent leaves a
-    /// Local Container as it was (ADR-0057).
+    /// Local Container as it was (ADR-0056).
     local: Option<String>,
 }
 
 /// Bring one refreshed Ticket's Containment in line with the Backend
-/// (ADR-0057): clear a bound Container the Backend no longer lists, and queue
+/// (ADR-0056): clear a bound Container the Backend no longer lists, and queue
 /// in `containments` a bound Container it lists that tk lacks. A Local
 /// Container stays until the Backend lists a bound one, which replaces it.
 ///
@@ -1888,7 +1888,7 @@ struct LocalShields {
     /// shields (ADR-0056).
     dependencies: HashSet<(String, String)>,
     /// Tickets whose unresolved Containment Mutation shields their Container
-    /// (ADR-0057).
+    /// (ADR-0056).
     containers: HashSet<String>,
 }
 
@@ -2813,7 +2813,7 @@ mod tests {
 
     /// GitHub cannot hold a Local Container, so a Pull that lists no parent
     /// must keep it. If this fails, every sync drops the Local Container of
-    /// a Backend Ticket (ADR-0057).
+    /// a Backend Ticket (ADR-0056).
     #[test]
     fn pull_keeps_a_local_container_when_the_backend_lists_no_parent() {
         let mut conn = open_seeded();
@@ -2851,7 +2851,7 @@ mod tests {
 
     /// An unresolved Containment Mutation shields the Ticket's whole
     /// Containment. If this fails, Pull moves the Ticket while its own move
-    /// waits to apply, and the next Apply moves it back (ADR-0057).
+    /// waits to apply, and the next Apply moves it back (ADR-0056).
     #[test]
     fn pull_containment_shield_covers_the_whole_ticket() {
         for mutation_type in [

@@ -155,7 +155,7 @@ pub struct BackendItemRefresh {
     /// Repository Store's to ignore.
     pub blocked_by: Vec<String>,
     /// Backend key of the Container the Backend lists for this Item, or
-    /// `None` when it lists none (ADR-0057). A key tk has no Item for is the
+    /// `None` when it lists none (ADR-0056). A key tk has no Item for is the
     /// Repository Store's to ignore.
     pub container: Option<String>,
 }

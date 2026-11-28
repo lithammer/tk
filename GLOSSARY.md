@@ -848,7 +848,7 @@ _Avoid_: ticket, tickets
   `set_ticket_container` or `clear_ticket_container` **Mutation** shields the
   **Ticket**. A Local **Container** stays while the **Backend** lists no
   bound parent. Pull ignores an **Epic**'s parent. It skips a **Container**
-  the depth cap or the cycle rule refuses and warns about it (ADR-0057).
+  the depth cap or the cycle rule refuses and warns about it (ADR-0056).
 - A **Repository Store** syncs with the one **Backend** repository its own
   version-control repository resolves through the **Backend Adapter**.
   **Dependencies** and **Containment** spanning two **Backend**

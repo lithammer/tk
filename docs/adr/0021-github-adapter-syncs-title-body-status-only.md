@@ -20,13 +20,8 @@
 > become `set_ticket_container` and `clear_ticket_container`, and a move is one
 > `set_ticket_container`. Containment stays push-only.
 
-> **Amended by ADR-0056.** Dependencies are no longer push-only. Backend Pull
-> reads `blockedBy` and follows it for each edge whose Blocking Item is
-> backend-bound to the same Backend.
-
-> **Amended by ADR-0057.** Containment is no longer push-only. Backend Pull
-> reads `parent` and follows it when the parent is backend-bound to the same
-> Backend.
+> **Amended by ADR-0056.** Backend Pull reads back Dependencies and
+> Containment between bound Items.
 
 The v1 GitHub Backend Adapter (tk-34) maps item *fields* between tk and a
 GitHub repository, chiefly through the `gh issue` subcommands:

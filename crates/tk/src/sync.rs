@@ -42,7 +42,7 @@ pub struct SyncReport {
     /// fields the Store merges.
     pub pulled_count: usize,
     /// Relationships the Backend lists that Pull left out because tk refuses
-    /// each one (ADR-0056, ADR-0057). The caller warns about each one.
+    /// each one (ADR-0056). The caller warns about each one.
     pub skipped: SkippedRelationships,
     /// Number of Mutations that transitioned to `applied` during this run.
     pub applied_count: usize,

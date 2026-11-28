@@ -1118,7 +1118,7 @@ impl GhIssue {
         let status = self.lifecycle()?;
         let blocked_by = blocking_keys(self.number, self.blocked_by)?;
         // The Repository Store clears a bound Container GitHub does not name,
-        // so a response without the key fails the Pull instead (ADR-0057).
+        // so a response without the key fails the Pull instead (ADR-0056).
         let container = self.parent.ok_or_else(|| {
             AdapterReadError::Failed(format!(
                 "#{}: GitHub returned no parent field for it",
@@ -3227,7 +3227,7 @@ mod tests {
 
     /// A null parent reads as none, but a response without the `parent` key
     /// must fail the Pull: the merge clears every bound Container GitHub does
-    /// not name (ADR-0057).
+    /// not name (ADR-0056).
     #[test]
     fn pull_reads_a_null_parent_as_none_and_fails_without_the_key() {
         let pull = |item| {

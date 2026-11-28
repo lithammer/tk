@@ -212,8 +212,8 @@ Important stable contracts:
   Ticket holds nothing) and the cycle rule (a Ticket Container must not wait
   on itself) inside the transaction that sets the Container, and owns that
   write for both `tk update` and Backend Pull
-  ([ADR 0055](./docs/adr/0055-a-ticket-can-be-a-container.md),
-  [ADR 0057](./docs/adr/0057-backend-pull-reads-back-containment-between-bound-items.md)).
+  ([Containment](./docs/adr/0055-a-ticket-can-be-a-container.md) and
+  [relationship authority](./docs/adr/0056-backend-pull-reads-back-dependencies-between-bound-items.md)).
 - `plan_members` holds the single local Plan's Ticket identities. Its composite
   foreign key restricts membership to Tickets. `store/repository/plan.rs`
   owns atomic batch validation and a consistent read of members and blockers;
