@@ -19,7 +19,7 @@ use crate::store::backup::{self, BackupError};
 pub const APPLICATION_ID: i32 = 0x544B_4442;
 
 /// Whether a migration needs foreign-key enforcement disabled while it runs
-/// (ADR-0028). A SQLite table rebuild drops the table, whose implicit DELETE
+/// A SQLite table rebuild drops the table, whose implicit DELETE
 /// would trip the on-delete-restrict child foreign keys; the rebuild must run
 /// with `foreign_keys = off`, which is a no-op inside a transaction and so is
 /// toggled by the runner around `BEGIN`. Every non-rebuild migration is `On`.
@@ -37,7 +37,7 @@ pub struct Migration {
     /// SQL batch executed inside the migration transaction.
     pub sql: &'static str,
     /// Foreign-key enforcement mode for this migration's transaction
-    /// (ADR-0028). `Off` only for table rebuilds.
+    /// `Off` only for table rebuilds.
     pub foreign_keys: ForeignKeys,
 }
 
@@ -102,7 +102,7 @@ pub const MIGRATION_4: Migration = Migration {
     foreign_keys: ForeignKeys::On,
 };
 
-/// Rebuilds `items` to admit triage Tickets with no Priority (ADR-0028),
+/// Rebuilds `items` to admit triage Tickets with no Priority,
 /// folding the priority and selection_state CHECKs into one combined
 /// Priority × Selection State invariant and promoting tk-73's
 /// writer-guaranteed `ticket ⟹ non-null selection_state` to a schema
@@ -237,7 +237,7 @@ pub const MIGRATION_17: Migration = Migration {
 
 /// Rebuilds `items` to cut Priority to `P0`..`P3` (ADR-0054): a stored `P4`
 /// becomes `P3` and the `priority` CHECK stops naming it. Runs
-/// `ForeignKeys::Off` because it is a table rebuild (ADR-0028).
+/// `ForeignKeys::Off` because it is a table rebuild.
 pub const MIGRATION_18: Migration = Migration {
     version: 18,
     sql: MIGRATION_18_SQL,
@@ -248,7 +248,7 @@ pub const MIGRATION_18: Migration = Migration {
 /// one pending Priority push per Backend Ticket Pull can reach: open ones, and
 /// done ones whose close is unresolved. The pending row shields
 /// Priority from Pull until it applies, so no Pull reads an unset Backend field
-/// first. Runs `ForeignKeys::Off` because it is a table rebuild (ADR-0028).
+/// first. Runs `ForeignKeys::Off` because it is a table rebuild.
 pub const MIGRATION_19: Migration = Migration {
     version: 19,
     sql: MIGRATION_19_SQL,
@@ -258,7 +258,7 @@ pub const MIGRATION_19: Migration = Migration {
 /// Adds the optional Ticket-only `items.effort` column and rebuilds `mutations`
 /// to admit `set_ticket_effort` (ADR-0054). Needs no backfill, since an issue
 /// with no Effort reads as none. Runs `ForeignKeys::Off` because it is a table
-/// rebuild (ADR-0028).
+/// rebuild.
 pub const MIGRATION_20: Migration = Migration {
     version: 20,
     sql: MIGRATION_20_SQL,
@@ -267,8 +267,7 @@ pub const MIGRATION_20: Migration = Migration {
 
 /// Rebuilds `items` to admit a Ticket as `container_class` and `mutations` to
 /// rename the Containment Mutation Types, rewriting queued rows and their
-/// payloads (ADR-0055). Runs `ForeignKeys::Off` because it is a table rebuild
-/// (ADR-0028).
+/// payloads (ADR-0055). Runs `ForeignKeys::Off` because it is a table rebuild.
 pub const MIGRATION_21: Migration = Migration {
     version: 21,
     sql: MIGRATION_21_SQL,
@@ -333,7 +332,7 @@ pub enum ApplyError {
     /// Store records a higher schema version than this binary knows.
     #[error("store was created by a newer tk version")]
     StoreFromFutureVersion,
-    /// A foreign-keys-off migration (a table rebuild, ADR-0028) left a dangling
+    /// A foreign-keys-off migration (a table rebuild) left a dangling
     /// reference; `pragma foreign_key_check` named this child table. The
     /// migration transaction rolls back so the rebuild is all-or-nothing.
     #[error("migration left a dangling foreign key in table `{0}`")]
@@ -389,7 +388,7 @@ fn apply_one(conn: &mut Connection, mig: &Migration, now_iso: &str) -> Result<()
     let fk_off = mig.foreign_keys == ForeignKeys::Off;
     if fk_off {
         // foreign_keys is a no-op inside a transaction, so a rebuild's FK-off
-        // window must be opened here, before BEGIN (ADR-0028).
+        // window must be opened here, before BEGIN.
         conn.execute_batch("pragma foreign_keys = off")?;
     }
     let result = apply_one_txn(conn, mig, now_iso);
@@ -414,7 +413,7 @@ fn apply_one_txn(conn: &mut Connection, mig: &Migration, now_iso: &str) -> Resul
     if fk_off {
         // Validate the rebuild's foreign keys *inside* the transaction so a
         // dangling reference rolls back atomically with the migration rather
-        // than committing a store whose child rows dangle (ADR-0028).
+        // than committing a store whose child rows dangle.
         if let Some(table) = first_foreign_key_violation(&tx)? {
             return Err(ApplyError::ForeignKeyCheck(table));
         }
@@ -439,7 +438,7 @@ fn apply_one_txn(conn: &mut Connection, mig: &Migration, now_iso: &str) -> Resul
 
 /// Return the child table named by the first `pragma foreign_key_check` row,
 /// or `None` when every foreign key resolves. Used to gate a foreign-keys-off
-/// rebuild's commit (ADR-0028).
+/// rebuild's commit.
 fn first_foreign_key_violation(conn: &Connection) -> Result<Option<String>, rusqlite::Error> {
     let mut stmt = conn.prepare("pragma foreign_key_check")?;
     let mut rows = stmt.query([])?;
@@ -1519,11 +1518,8 @@ mod tests {
 
     #[test]
     fn selection_state_null_on_a_ticket_is_rejected_after_rebuild() {
-        // tk-73's tripwire, flipped: the v4 ADD COLUMN CHECK could not reject a
-        // NULL `selection_state` on a Ticket (SQLite passes a NULL CHECK
-        // result), so Ticket-totality rode on the writers. The v5 table rebuild
-        // (ADR-0028) folds in `selection_state is not null` for the Ticket
-        // branch, promoting that to a hard schema guarantee.
+        // SQLite accepts a NULL CHECK result. The rebuilt table must reject
+        // a Ticket whose Selection State is NULL.
         use crate::store::testing::{FixtureItem, insert_fixture_item};
 
         let mut conn = open_memory();
@@ -1576,7 +1572,7 @@ mod tests {
 
     #[test]
     fn rebuild_admits_a_triage_ticket_with_null_priority() {
-        // The point of the v5 rebuild (ADR-0028): a triage Ticket carries no
+        // The point of the v5 rebuild: a triage Ticket carries no
         // Priority, which the migration-001 CHECK forbade.
         use crate::store::testing::{FixtureItem, insert_fixture_item};
 
@@ -2541,7 +2537,7 @@ mod tests {
 
     #[test]
     fn split_rebuild_copies_every_local_field_verbatim() {
-        // The other half of an ADR-0028 rebuild: it retypes the table by
+        // The other half of a rebuild: it retypes the table by
         // copying it, so a column dropped from the copy list, or two columns
         // transposed within it, is silent. The store keeps working and the
         // value is simply gone. Closing Reason (ADR-0023) is the one that
@@ -2551,7 +2547,7 @@ mod tests {
         // Every value below differs from every other, so a transposition
         // cannot hide behind two columns holding the same literal.
         //
-        // This test pins ONE rebuild by hand-enumerated columns. Every ADR-0028
+        // This test pins ONE rebuild by hand-enumerated columns. Every
         // rebuild gets the same check before merge, because the suite cannot
         // otherwise tell a lossy copy from a good one: the fixtures a migration
         // test seeds are not the rows a real store holds. Treat this as the
@@ -2646,7 +2642,7 @@ mod tests {
         );
     }
 
-    /// The explicit indexes and triggers on `items` that an ADR-0028 rebuild
+    /// The explicit indexes and triggers on `items` that a rebuild
     /// must preserve. The table definition recreates SQLite's automatic
     /// indexes, whose schema rows have no SQL. Trigger bodies are part of this
     /// inventory because the same name can hide an older invariant; index SQL
@@ -2798,7 +2794,7 @@ mod tests {
 
     #[test]
     fn split_rebuild_preserves_every_items_object() {
-        // An ADR-0028 rebuild recreates every explicit index and trigger. A
+        // A rebuild recreates every explicit index and trigger. A
         // forgotten object vanishes silently, so compare names and trigger
         // bodies on both sides of the rebuild.
         let mut conn = open_memory();
@@ -2860,7 +2856,7 @@ mod tests {
 
     #[test]
     fn fk_off_rebuild_restores_foreign_keys_after_a_failed_check() {
-        // ADR-0028's load-bearing contract: a foreign-keys-off migration whose
+        // A foreign-keys-off migration whose
         // rebuild leaves a dangling reference must roll back AND re-enable
         // foreign keys, or the connection would run the rest of the session
         // with enforcement silently off. This drives a hand-built FK-off

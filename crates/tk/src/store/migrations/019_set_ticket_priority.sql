@@ -2,7 +2,7 @@
 -- Priority backfill that must precede Pull's first read of it.
 --
 -- The `mutation_type` CHECK cannot be altered in place, so this is a
--- foreign-keys-off `mutations` rebuild in the shape ADR-0028 records and
+-- foreign-keys-off `mutations` rebuild and
 -- migration 010 used last. `items_no_escape_from_done` names `mutations`, and
 -- SQLite re-parses every trigger during `alter table ... rename`, which fails
 -- while `mutations` is absent, so the trigger is dropped before the rebuild

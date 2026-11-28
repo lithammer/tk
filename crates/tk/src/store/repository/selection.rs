@@ -89,7 +89,7 @@ pub fn accept_ticket<C: Clock + ?Sized>(
         return Err(AcceptError::NotATicket);
     }
 
-    // A Ticket always carries a Selection State post-rebuild (ADR-0028); a NULL
+    // A Ticket always carries a Selection State post-rebuild; a NULL
     // would be store corruption, treated like the Epic case rather than a panic.
     match selection_state {
         Some(SelectionState::Triage) => {
@@ -242,7 +242,7 @@ pub fn park_ticket<C: Clock + ?Sized>(
         return Err(ParkError::NotATicket);
     }
 
-    // A Ticket always carries a Selection State post-rebuild (ADR-0028); a NULL
+    // A Ticket always carries a Selection State post-rebuild; a NULL
     // would be store corruption, treated like the Epic case rather than a panic.
     match selection_state {
         Some(SelectionState::Accepted) => {
@@ -337,7 +337,7 @@ pub fn unpark_ticket<C: Clock + ?Sized>(
         return Err(UnparkError::NotATicket);
     }
 
-    // A Ticket always carries a Selection State post-rebuild (ADR-0028); a NULL
+    // A Ticket always carries a Selection State post-rebuild; a NULL
     // would be store corruption, treated like the Epic case rather than a panic.
     match selection_state {
         Some(SelectionState::Parked) => {

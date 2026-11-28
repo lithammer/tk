@@ -32,7 +32,7 @@ create table items_new (
     selection_state text
         check (selection_state is null or selection_state in ('triage','accepted','parked')),
     -- Combined Priority × Selection State × Item Status invariant
-    -- (ADR-0027, ADR-0028, ADR-0029): a Ticket carries a Ticket Kind and a
+    -- (ADR-0027, ADR-0029): a Ticket carries a Ticket Kind and a
     -- Selection State; `triage` holds no Priority, `accepted`/`parked` require
     -- one; a Ticket is `active` only when `accepted`; an Epic stays outside all
     -- three. The explicit `selection_state is not null` is load-bearing — it

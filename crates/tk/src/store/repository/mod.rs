@@ -236,7 +236,7 @@ pub enum OpenError {
     /// because the fault is an upgrade failure, not a plain read.
     #[error("failed to apply pending migrations to the Repository Store")]
     MigrationFailed(rusqlite::Error),
-    /// A forward migration that rebuilds a table (ADR-0028) left a dangling
+    /// A forward migration that rebuilds a table left a dangling
     /// foreign key and rolled back. A backstop for a migration-SQL bug, not a
     /// state a healthy store reaches.
     #[error("a forward migration left a dangling foreign key in table `{0}`")]

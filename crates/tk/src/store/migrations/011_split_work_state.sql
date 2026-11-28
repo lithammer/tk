@@ -5,7 +5,7 @@
 -- derived from the pair.
 --
 -- A table-level CHECK cannot be altered in place, so this is a foreign-keys-off
--- `items` rebuild in the shape ADR-0028 records, the same one migrations 005 and
+-- `items` rebuild, the same one migrations 005 and
 -- 006 used. Each `status = 'active'` row copies across as `open` + `active`;
 -- every other row takes `idle`. One column could never hold both, so no
 -- pre-existing row lands in the `(done, active)` shape both `done` writers exist
@@ -39,7 +39,7 @@ create table items_new (
     selection_state text
         check (selection_state is null or selection_state in ('triage','accepted','parked')),
     -- Combined Priority x Selection State x Work State invariant (ADR-0027,
-    -- ADR-0028, ADR-0029, ADR-0043): a Ticket carries a Ticket Kind and a
+    -- ADR-0029, ADR-0043): a Ticket carries a Ticket Kind and a
     -- Selection State; `triage` holds no Priority, `accepted`/`parked` require
     -- one; a Ticket is `active` only when `accepted` — the conjunct that used
     -- to read `status` now reads `work_state`; an Epic stays outside all three.

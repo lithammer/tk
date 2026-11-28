@@ -186,6 +186,12 @@ Important stable contracts:
 - `schema_migrations` and `PRAGMA user_version` track migrations.
   `schema_migrations` is authoritative and `PRAGMA user_version` mirrors it;
   both are written in the migration's own transaction.
+- A table rebuild opts into foreign keys off before the transaction because
+  dropping the source table would otherwise hit its incoming references.
+  Run `foreign_key_check` before commit and restore enforcement on every exit.
+  Recreate affected indexes and triggers, including triggers on other tables
+  that refer to the temporarily absent table. Before merge, verify a rebuild
+  against a Store one version back with distinct values in copied columns.
 - Directories tk creates under the local data root are tightened to `0700`
   where the host has Unix-style permissions. Only a directory tk created in
   that same call is tightened; one that already existed keeps the permissions

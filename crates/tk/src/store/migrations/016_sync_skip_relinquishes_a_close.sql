@@ -3,7 +3,7 @@
 -- and restores `open`. It is the second of two independent conjuncts,
 -- alongside the ADR-0047 Re-Adopt exception migration 015 added. The failed
 -- closing Mutation is what authorizes the write; recreating the trigger keeps
--- its name, which is what the `items` object inventory an ADR-0028 rebuild
+-- its name, which is what the `items` object inventory a rebuild
 -- must reproduce is keyed on.
 --
 -- This conjunct is not consumable the way the Re-Adopt one is: it recognises

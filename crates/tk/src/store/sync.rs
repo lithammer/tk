@@ -5400,7 +5400,7 @@ mod tests {
     #[test]
     fn mark_skipped_reports_a_trigger_refusal_as_its_own_invariant_break() {
         // Migrations 015 and 016 have each recreated `items_no_escape_from_done`
-        // from scratch, and the object inventory an ADR-0028 rebuild is checked
+        // from scratch, and the object inventory a rebuild is checked
         // against names triggers without comparing their bodies. A future
         // rebuild that copies an older body therefore drops the ADR-0046
         // conjunct silently. Stand in for that with the bare done-terminal

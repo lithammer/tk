@@ -9,7 +9,7 @@ A Ticket that is `active` must have Selection State `accepted` — you cannot
 actively work `triage` or `parked` work (tk-72, tk-76). We enforce this in the
 Repository Store schema as a conjunct on the existing combined Ticket invariant
 CHECK (`status <> 'active' or selection_state = 'accepted'`), added via a
-foreign-keys-off table rebuild (ADR-0028), rather than as a trigger. The `tk
+foreign-keys-off table rebuild, rather than as a trigger. The `tk
 start` and `tk park` transition helpers still own the user-facing diagnostics;
 the CHECK is the defence-in-depth backstop. This is a *row-shape* invariant —
 it constrains only the new row's columns — so a declarative CHECK is the right
