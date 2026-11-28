@@ -1542,7 +1542,7 @@ pub(crate) fn mutation_state_counts(
         .collect()
 }
 
-/// Return the Adopted working set's Backend keys after checking that the
+/// Return the working set's Backend keys after checking that the
 /// Store's Backend kind matches the Adapter.
 pub fn working_set_keys(
     conn: &Connection,
