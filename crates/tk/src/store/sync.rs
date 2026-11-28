@@ -1531,7 +1531,7 @@ pub fn unresolved_mutation_counts(conn: &Connection) -> rusqlite::Result<Unresol
     )
 }
 
-/// Count every non-applied Mutation state, including withdrawn intent (ADR-0052).
+/// Count every non-applied Mutation state, including withdrawn intent.
 /// Absent states have no row; an empty result means the Mutation Log is clean.
 pub(crate) fn mutation_state_counts(
     conn: &Connection,

@@ -607,7 +607,7 @@ _Avoid_: ticket, tickets
   and omits an identity while it is the current **Backend Binding**. List,
   next, and search views do not surface that history.
 - **Prime** reports current **Repository Store** state before a condensed,
-  project-aware command reference (ADR-0052).
+  project-aware command reference (ADR-0020).
 - **Prime** uses a valid inherited `TK_SCOPE` for current-work selection while
   showing the whole **Plan**. A populated **Plan** further narrows selection as
   **`tk next --plan`** does.
@@ -1107,7 +1107,7 @@ _Avoid_: ticket, tickets
 - Combining status changes and worktree creation in **Start** was considered — resolved: **Start** marks work active; **`tk`** does not create worktrees, leaving `git worktree` to the harness (ADR-0022).
 - Static agent workflow dumps were considered — resolved: **Prime** composes a
   project-aware briefing whose sections reflect the current **Repository
-  Store** (ADR-0052).
+  Store** (ADR-0020).
 - Naming the **Epic**-narrowing concept **Filter** was considered — resolved: **Scope** is the term, because it bounds **Effective Priority** propagation and changes which **Ticket** **`tk next`** picks, not merely which rows **`tk list`** shows; "filter" is the verb **`tk list`** performs (ADR-0022).
 - Defaulting item commands from **Scope** was considered — resolved: **Scope** is not an implicit item target; commands that inspect, update, or promote a specific item require an explicit **Display ID** in v1.
 - A separate `tk list --parent <id>` filter flag was considered — resolved: the positional **Scope** argument subsumes it, since the **Parent Argument** and a **Scope** both resolve to a **Container** and return the same rows; `--parent` stays the **Parent Argument** flag on `tk add` (ADR-0022).

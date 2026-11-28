@@ -109,7 +109,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 }
 
 /// Selected Ticket row for Next and Prime: Ticket-styled Display ID, Pending
-/// Promotion label when owed, and sanitized title (ADR-0041, ADR-0052).
+/// Promotion label when owed, and sanitized title (ADR-0041).
 pub(crate) fn render_selection<W: Write + ?Sized>(
     stdout: &mut W,
     ticket: &NextTicket,

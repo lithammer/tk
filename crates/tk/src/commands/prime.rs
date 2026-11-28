@@ -1,4 +1,4 @@
-//! Project-aware agent briefing (ADR-0052), silent on Store-open errors (ADR-0020).
+//! Project-aware agent briefing, silent on Store-open errors (ADR-0020).
 
 use std::io::Write;
 
@@ -21,7 +21,7 @@ const REMOTE_RAW: &str = include_str!("prime-remote.md");
 #[derive(Debug, ClapArgs)]
 pub struct Args {}
 
-/// Facts read together before any output reaches the agent (ADR-0052).
+/// Facts read together before any output reaches the agent.
 struct Briefing {
     work: CurrentWork,
     plan: Vec<plan::PlanTicket>,
