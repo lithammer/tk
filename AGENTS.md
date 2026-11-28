@@ -9,6 +9,10 @@
 - Read [docs/adr/](./docs/adr/) — recorded design decisions — before revisiting
   them.
 
+Record hard-to-reverse decisions and their rationale in ADRs. Keep
+implementation plans in Tickets, current contracts in their owning docs and
+code, and completed slice plans in Git history.
+
 ## Pre-v1 Development
 
 tk is pre-v1. Choose the best design, even when it breaks existing CLI
