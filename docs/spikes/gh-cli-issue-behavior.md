@@ -19,7 +19,7 @@ that evidence is in
 
 ## Read / Backend Pull — `gh issue view <n> --json …`
 
-Current Adapter field set: `number,title,body,state,issueType,labels,url`. The
+Field set at the time of this probe: `number,title,body,state,issueType,labels,url`. The
 original issue #1 probe, before the Adapter requested `labels`, returned:
 
 ```
@@ -212,11 +212,14 @@ value, matching the argv the Adapter builds from stored Backend keys.
   be detected from the exit code. `--remove-sub-issue` names the Epic tk
   expected and therefore leaves a *different* parent attached while reporting
   success; `--remove-parent` clears whichever parent the issue has and
-  converges on tk's cleared `container_id`. The Adapter uses `--remove-parent`
-  (ADR-0021).
-- Read-back of `parent` / `subIssues` is available but unused: Backend Pull
-  stays field-only, so this is the mechanism a future reconciliation slice
-  would build on.
+  converges on tk's cleared `container_id`. The Adapter uses `--remove-parent`.
+
+Later Pull reads `blockedBy` and `parent` through GraphQL for known Issues.
+On 2026-10-26, reads of lithammer/tk#77 and JavaZeroo/termforge#47 included
+closed blockers. On 2026-10-29, a read of lithammer/tk-gh-playground returned
+canonical issue URLs under `parent`. These observations support the adapter's
+read path. [ADR-0056](../adr/0056-backend-pull-reads-back-dependencies-between-bound-items.md)
+gives the rule for what tk imports.
 
 ### Dependencies — `--add-blocked-by` / `--remove-blocked-by`
 

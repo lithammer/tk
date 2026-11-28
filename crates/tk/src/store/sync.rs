@@ -1647,7 +1647,7 @@ pub fn merge_backend_refreshes(
         };
         // Pull never imports Work State. A Backend close still clears it as a
         // local consequence, while an open refresh must not undo `tk start`
-        // (ADR-0043, ADR-0021). Title/body shielding does not affect Lifecycle
+        // (ADR-0043). Title/body shielding does not affect Lifecycle
         // or Ticket Kind (ADR-0058). Only Tickets carry Priority and Effort;
         // Selection State does not constrain either field.
         tx.execute(

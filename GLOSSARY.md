@@ -1136,11 +1136,6 @@ _Avoid_: ticket, tickets
 - Honouring `TK_SCOPE` in **`tk search`** was considered — resolved: search is a whole-**Repository Store** lookup; silently narrowing it to an ambient Epic would hide the searched-for item, the hidden-state smell ADR-0022 rejected.
 - The opt-in working set keeps unchosen Backend work out of local selection (ADR-0034).
 - Naming the derived bound-to-a-**Backend** state **Backend Intent** was considered — resolved: **Backend Binding**, because GLOSSARY.md already uses "backend intent" for what a **Mutation** records. One phrase cannot name both a record and an item's relationship to a **Backend**; "intent" is something written down to be carried out, "binding" is the relationship itself (ADR-0036).
-- "Epic membership" was used as undefined prose, and GitHub's "sub-issue" as its
-  backend spelling — resolved: **Epic Membership** became a defined
-  term. Because a **Ticket** has at most one **Epic**, it is a property of the
-  **Ticket** rather than an edge named by both ends, so changing it is a
-  **Ticket Mutation** and clearing it names no **Epic** (ADR-0021).
 - A **Sub-ticket** relation beside **Epic Membership**, so a **Ticket** could
   name both an **Epic** and a parent **Ticket**, was considered —
   resolved: one relation, **Containment**, whose **Container** is an **Epic**

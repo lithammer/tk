@@ -1,5 +1,7 @@
-//! GitHub Backend Adapter over the `gh` CLI (ADR-0021 fields, ADR-0034 opt-in,
-//! ADR-0054 native Issue Types and issue fields).
+//! GitHub Backend Adapter over the `gh` CLI.
+//!
+//! ADR-0034 defines the Pull working set, ADR-0054 the native taxonomy,
+//! and ADR-0056 the relationship authority.
 //!
 //! Implements [`Adapter`] by shelling out to `gh` through an injected
 //! [`ProcRunner`] (ADR-0031: the real subprocess only in production, a
@@ -9,7 +11,7 @@
 //! Priority and Effort go through GraphQL, because `gh` has no issue field
 //! support.
 //!
-//! Pull is exact-key batching: the engine hands the Adapter the Adopted working
+//! Pull is exact-key batching: the engine hands the Adapter the open working
 //! set, which the Adapter groups by host and reads through bounded GraphQL
 //! operations. There is no issue listing or discovery (ADR-0034).
 
@@ -215,7 +217,7 @@ impl Adapter for GithubAdapter<'_> {
                     "cannot push a target Lifecycle of 'open': v1 has no remote reopen",
                 )),
             },
-            // Relationship sync (ADR-0021, ADR-0055): every arm edits the
+            // Relationship sync (ADR-0056): every arm edits the
             // Mutation's own item, and any counterpart address is resolved
             // store-side onto the operation's identity. All four flags below are native to `gh issue edit` as of
             // `gh` 2.94.0, which the adapter therefore requires; an older `gh`

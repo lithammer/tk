@@ -61,7 +61,7 @@ create table items_new (
         or
         (item_class = 'epic' and ticket_kind is null and priority is null and selection_state is null)
     ),
-    -- Containment (ADR-0021, ADR-0055): only a Ticket has a Container, and the
+    -- Containment (ADR-0055): only a Ticket has a Container, and the
     -- Container is an Epic or a Ticket. The composite foreign key below pins
     -- `container_class` to the Container's real class. The depth cap — a Ticket
     -- held by a Ticket holds nothing — spans rows; the Store's containment
