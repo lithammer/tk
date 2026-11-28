@@ -56,10 +56,8 @@ pub fn resolve_choice(no_color: bool, clicolor_force: bool, is_tty: bool) -> Col
     }
 }
 
-/// An [`Always`]
-/// choice on a TTY that cannot render SGR escapes downgrades to
-/// [`Never`] so the user sees plain text rather than literal `^[[NNm`
-/// bytes.
+/// Use plain text when a TTY cannot render SGR escapes, even when the
+/// requested policy is [`Always`].
 ///
 /// `vt_enabled` is the result of `anstyle_query::windows::enable_ansi_colors()`
 /// (or any equivalent VT-mode probe) — `None` on non-Windows or when
@@ -105,9 +103,8 @@ pub fn apply_terminal_capability(
 /// Build a [`Styler`] from the current process env (`NO_COLOR`,
 /// `CLICOLOR_FORCE`) and per-stream `IsTerminal` probes, then apply
 /// platform-specific terminal-capability downgrades so legacy Windows
-/// consoles without VT support see plain output. The process entrypoint calls this
-/// once before locking stdout/stderr; commands receive the resolved
-/// value via `Deps`.
+/// consoles without VT support see plain output. Resolve once in the process
+/// entry point and pass the result to commands in `Deps`.
 #[must_use]
 pub fn resolve_styler_from_env() -> Styler {
     use std::io::IsTerminal;

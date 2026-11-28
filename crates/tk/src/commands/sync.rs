@@ -1102,9 +1102,7 @@ mod tests {
     /// Backend text reaches the row's failure continuation inert.
     ///
     /// Left raw, an SGR escape in it would emit colour through no palette
-    /// entry and under no `ColorChoice` — colour even under `NO_COLOR`,
-    /// which would change unrelated styling. See
-    /// [`render_log_row`] on where the text comes from.
+    /// entry and bypass `NO_COLOR`. See [`render_log_row`] for the input.
     #[test]
     fn sync_log_row_renders_backend_failure_text_inert() {
         let store = TmpStore::new("repo");

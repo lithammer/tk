@@ -849,11 +849,10 @@ _Avoid_: ticket, tickets
   **Ticket**. A Local **Container** stays while the **Backend** lists no
   bound parent. Pull ignores an **Epic**'s parent. It skips a **Container**
   the depth cap or the cycle rule refuses and warns about it (ADR-0056).
-- A **Repository Store** syncs with the one **Backend** repository its own
-  version-control repository resolves through the **Backend Adapter**.
-  **Dependencies** and **Containment** spanning two **Backend**
-  repositories are unsupported; tk does not check for them, and the
-  **Backend Adapter**'s external CLI reports the failure.
+- The configured **Remote** determines where new **Backend** objects are
+  created. Existing Bindings retain canonical keys, so a GitHub working set can
+  include objects from more than one repository (ADR-0033). The **Backend**
+  decides whether a relationship between repositories can be written.
 - **Promotion** preserves a **Ticket**'s `accepted` or `parked` **Selection
   State**; the field stays local and is not pushed to the **Backend**.
 - **Promotion** rejects a `triage` **Ticket**, which must be **Accepted**
@@ -1152,8 +1151,8 @@ _Avoid_: ticket, tickets
   **Containment** stays local, because losing grouping is not the same failure as a
   backend-backed item exposing an incomplete blocking constraint (ADR-0035).
 - Cancellation withdraws the whole **Promotion Operation** without Backend
-  access. An uncertain creation preserves its separate **Abandoned Mutation**
-  history because a Backend object may exist (ADR-0039).
+  access. Withdrawing an unconfirmed creation records an **Abandoned Mutation**
+  because a Backend object may exist (ADR-0039).
 - Naming forced **Promotion Reconciliation** against an unrelated Backend object
   as the last resort out of an **Indeterminate** creation was considered
   (tk-147) — resolved: never. A wrong forced binding is permanent and edits a
@@ -1190,13 +1189,6 @@ _Avoid_: ticket, tickets
   Item** is the one graph **Promotion** rejects outright, and reaching it by
   withdrawal rather than by **Promotion** does not make it acceptable
   (ADR-0035, ADR-0039).
-- Gating relationship **Mutations** on **Backend** repository identity rather
-  than **Backend** kind was considered (tk-132) — resolved: a **Repository
-  Store** syncs with one **Backend** repository (ADR-0033), so a
-  cross-repository relationship is a near-always-wrong configuration tk does
-  not police; the external CLI's own failure is the diagnostic. Silently keeping
-  such a relationship local was rejected, since nothing would then tell the user
-  their request was dropped.
 - Whether a `done` **Epic** can still supply grouping context in **List
   Tree** was left open (tk-163, now gh-58) — resolved: **Lifecycle** and
   **Containment** are independent. A done Epic remains the containing

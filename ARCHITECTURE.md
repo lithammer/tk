@@ -197,7 +197,8 @@ Important stable contracts:
   Run `foreign_key_check` before commit and restore enforcement on every exit.
   Recreate affected indexes and triggers, including triggers on other tables
   that refer to the temporarily absent table. Before merge, verify a rebuild
-  against a Store one version back with distinct values in copied columns.
+  against a Store one version back. Compare distinct values in each copied
+  column and check that affected schema objects survive.
 - Directories tk creates under the local data root are tightened to `0700`
   where the host has Unix-style permissions. Only a directory tk created in
   that same call is tightened; one that already existed keeps the permissions
@@ -379,9 +380,8 @@ bundled SQLite):
 - `aarch64-apple-darwin` — dynamic `libSystem`, `MACOSX_DEPLOYMENT_TARGET=11.0`
 - `x86_64-pc-windows-gnu` — static libgcc with dynamic msvcrt
 
-Cross-compile rationale, linkage choices, and the L2 reproducibility level are
-recorded in [ADR
-0011](./docs/adr/0011-single-host-cross-compile-release.md). Smoke
-verification runs the cross-compiled artifact on a matching native GHA runner
+The reproducibility target is byte-identical builds of the same revision
+with pinned tools. See [ADR-0011](./docs/adr/0011-single-host-cross-compile-release.md)
+for the build decision. Smoke verification runs the cross-compiled artifact on a matching native GHA runner
 through a minimal `tk init / add / list` scenario; smoke failure gates artifact
 upload, so a given GitHub Release may omit a triple whose smoke job failed.

@@ -103,9 +103,8 @@ pub fn set_work_state<C: Clock + ?Sized>(
         return Err(SetWorkStateError::LockedDone(row.item_class));
     }
 
-    // Only `accepted` work becomes `active` (ADR-0027): a `triage` or `parked` Ticket cannot be
-    // started. An Epic carries no Selection State and is always startable. The
-    // CHECK in migration 011 backstops any path that skips this guard.
+    // The Store CHECK also enforces acceptance for active Tickets
+    // (ADR-0027). Epics have no Selection State.
     if target == WorkState::Active {
         match row.selection_state {
             Some(SelectionState::Triage) => return Err(SetWorkStateError::TriageNotStartable),
@@ -318,10 +317,8 @@ mod tests {
 
     #[test]
     fn starting_a_non_accepted_ticket_is_rejected_and_leaves_the_row_alone() {
-        // Both halves of `active ⟹ accepted` (ADR-0027, relocated onto
-        // `work_state`), asserted symmetrically: the refusal names the right
-        // Selection State *and* writes nothing. A guard that returned the error
-        // after the UPDATE would leave the CHECK as the only defence.
+        // Check that a refused start names the Selection State and leaves
+        // the Ticket idle.
         for (selection, priority, expected) in
             [("triage", None, "triage"), ("parked", Some("P2"), "parked")]
         {
