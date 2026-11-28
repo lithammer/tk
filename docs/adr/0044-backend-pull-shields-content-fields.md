@@ -30,16 +30,15 @@ ADR-0034's working set remains open-only. This decision does not change the
 
 ## Why now
 
-ADR-0010 rejected field-level merge because no concrete case required it in
-v1. The concrete case is a Backend close while a local title/body Mutation
-remains unresolved. Hiding that close leaves the local Item open after the
+The original merge shielded the entire row. A Backend close while a local
+title/body Mutation remains unresolved gives a reason to merge by field. Hiding that close leaves the local Item open after the
 Backend has ended the work. Shielding only content preserves the local edit
 while Lifecycle and Ticket Kind converge.
 
 ## Considered Options
 
-Whole-row shielding was the original ADR-0010 rule. It is too coarse once a
-Backend close must land independently of title/body intent. Always overwriting
+Whole-row shielding is too coarse once a Backend close must land
+independently of title/body intent. Always overwriting
 content exposes stale Backend values before Apply confirms local intent.
 
 Per-field timestamps were rejected because local and Backend clocks are not a

@@ -80,8 +80,8 @@ summary does not count edges.
 **Ignore absence and only add edges.** Rejected: a blocker removed on GitHub
 would keep holding the local Item back forever, and a skipped
 `add_dependency` would leave tk and GitHub disagreeing with nothing to say
-which is right. ADR-0010 treats a missing *item* as no signal because Pull
-cannot tell deletion from filtering. A missing edge on an item Pull did read,
+which is right. Pull treats a missing *item* as no signal because it cannot tell deletion
+from filtering. A missing edge on an item Pull did read,
 from an untruncated list, is a complete answer.
 
 **Read `blocking` too.** Rejected: it sees each edge twice, and the extra

@@ -111,7 +111,7 @@ sync to an arbitrary pinned repo. Accepted: pointing a repository's store at a
   configuration shape.
 - `config_json = {}` is the v1 GitHub Remote contract. Nothing reads the field
   yet, so tk-34 may add fields if it discovers it needs them.
-- Canonical Adopt insertion's Display ID collision check (ADR-0010) is the only
+- Canonical Adopt insertion's Display ID collision check is the only
   backstop until an adapter adds a set-time guard.
 - `BackendKind { Github, Jira }` is introduced with `text()` (the SQL spelling
   the `remotes.backend_kind` CHECK stores) and CLI parsing, but no

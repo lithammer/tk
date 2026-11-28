@@ -887,7 +887,7 @@ mod tests {
 
         // `item_class`: ADR-0046 — "The rule is identical for Tickets and
         // Epics." The trigger reaches a Mutation through `(item_id,
-        // item_class)`, the pair ADR-0010 addresses Mutations by, so an Epic
+        // item_class)`, so an Epic
         // has to be reachable through the same conjunct a Ticket is.
         //
         // This loop shows both classes are admitted, not that the conjunct is

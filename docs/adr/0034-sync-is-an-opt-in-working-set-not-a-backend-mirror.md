@@ -99,5 +99,3 @@ no list to bound.
 - Amends ADR-0021: its relationship-deferral decision and its issueType →
   TicketKind mapping stand, but its Pull mechanism (`gh issue list --state all`
   → full snapshot) is replaced by fetch-by-key refresh.
-- Amends ADR-0010: the merge "insert a new backend Item" path (Scenario A) now
-  fires from Adopt, not from Backend Pull.
