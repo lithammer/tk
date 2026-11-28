@@ -18,7 +18,8 @@ use crate::store::backup::{self, BackupError};
 /// big-endian ASCII (`0x54 0x4B 0x44 0x42`).
 pub const APPLICATION_ID: i32 = 0x544B_4442;
 
-/// Whether a migration needs foreign-key enforcement disabled while it runs
+/// Whether a migration needs foreign-key enforcement disabled while it runs.
+///
 /// A SQLite table rebuild drops the table, whose implicit DELETE
 /// would trip the on-delete-restrict child foreign keys; the rebuild must run
 /// with `foreign_keys = off`, which is a no-op inside a transaction and so is
@@ -36,8 +37,7 @@ pub struct Migration {
     pub version: u32,
     /// SQL batch executed inside the migration transaction.
     pub sql: &'static str,
-    /// Foreign-key enforcement mode for this migration's transaction
-    /// `Off` only for table rebuilds.
+    /// Foreign-key enforcement mode. Use `Off` only for table rebuilds.
     pub foreign_keys: ForeignKeys,
 }
 
@@ -114,7 +114,7 @@ pub const MIGRATION_5: Migration = Migration {
     foreign_keys: ForeignKeys::Off,
 };
 
-/// Rebuilds `items` to enforce `active ⟹ accepted` (ADR-0029): a Ticket is
+/// Rebuilds `items` to enforce `active ⟹ accepted` (ADR-0027): a Ticket is
 /// `active` only while `accepted`. The clause folds into the combined Ticket
 /// invariant CHECK rather than a trigger, because it is a row-shape rule (it
 /// reads only the new row), unlike the done-terminal *transition* trigger.
@@ -170,7 +170,7 @@ pub const MIGRATION_10: Migration = Migration {
 
 /// Rebuilds `items` to split Work State out of Item Status (ADR-0043):
 /// `status` narrows to the two-valued Lifecycle a Backend Adapter shares, and
-/// the new `work_state` column carries the local idle/active axis ADR-0029's
+/// the new `work_state` column carries the local idle/active axis ADR-0027's
 /// `active ⟹ accepted` conjunct now reads. Also cancels the `set_item_status`
 /// Mutations the fused column manufactured for `tk start` / `tk stop`, sparing
 /// those a Promotion Operation owns. Runs `ForeignKeys::Off` for the same
@@ -1689,7 +1689,7 @@ mod tests {
 
     #[test]
     fn active_ticket_must_be_accepted() {
-        // tk-76 (ADR-0029): a Ticket may be `active` only while `accepted`.
+        // An active Ticket must be accepted.
         // The CHECK is the defence-in-depth backstop behind the `tk start` /
         // `tk park` Rust guards.
         use crate::store::testing::{FixtureItem, insert_fixture_item};
@@ -1729,7 +1729,7 @@ mod tests {
     #[test]
     fn active_triage_ticket_is_rejected_at_insert() {
         // The CHECK covers INSERT, not just UPDATE — a reason it is a CHECK and
-        // not a BEFORE UPDATE trigger (ADR-0029).
+        // not a BEFORE UPDATE trigger (ADR-0027).
         use crate::store::testing::{FixtureItem, insert_fixture_item};
 
         let mut conn = open_memory();
@@ -2322,7 +2322,7 @@ mod tests {
 
     #[test]
     fn an_active_ticket_must_still_be_accepted_after_the_conjunct_moves() {
-        // ADR-0029 relocated, not retired: the conjunct now reads `work_state`
+        // The acceptance check now reads `work_state`
         // and still lives in the Ticket branch, because Selection State is what
         // it compares against. `tk start`'s guard owns the diagnostic; this is
         // the schema backstop behind it.

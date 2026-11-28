@@ -62,12 +62,12 @@ pub enum SetStatusError {
     #[error("item is already done")]
     AlreadyClosed(ItemClass),
     /// Refused: cannot start a `triage` Ticket — only `accepted` work becomes
-    /// `active` (ADR-0029). The Ticket must be accepted first. Produced only by
+    /// `active` (ADR-0027). The Ticket must be accepted first. Produced only by
     /// the [`WorkState::Active`] target.
     #[error("triage Ticket cannot be started")]
     TriageNotStartable,
     /// Refused: cannot start a `parked` Ticket — only `accepted` work becomes
-    /// `active` (ADR-0029). The Ticket must be unparked first. Produced only by
+    /// `active` (ADR-0027). The Ticket must be unparked first. Produced only by
     /// the [`WorkState::Active`] target.
     #[error("parked Ticket cannot be started")]
     ParkedNotStartable,

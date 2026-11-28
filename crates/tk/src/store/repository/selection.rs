@@ -149,7 +149,7 @@ struct SelectionRow {
     selection_state: Option<SelectionState>,
     priority: Option<Priority>,
     /// Work State, read so `park_ticket` can refuse an `active` Ticket
-    /// (ADR-0029). `accept_ticket` and `unpark_ticket` ignore it — accepting
+    /// (ADR-0027). `accept_ticket` and `unpark_ticket` ignore it — accepting
     /// and unparking are invariant-safe at any Work State.
     work_state: WorkState,
 }
@@ -205,7 +205,7 @@ pub enum ParkError {
     #[error("triage Ticket must be accepted first")]
     Triage,
     /// The Ticket is `active`; it must be stopped (`tk stop`) before it can be
-    /// held, so `active ⟹ accepted` is preserved (ADR-0029).
+    /// held, so `active ⟹ accepted` is preserved (ADR-0027).
     #[error("active Ticket must be stopped first")]
     Active,
     #[error(transparent)]
@@ -218,7 +218,7 @@ pub enum ParkError {
 /// Writes `selection_state` only, never `work_state` (ADR-0027). It does read
 /// `work_state`: an `active` Ticket is refused so `active ⟹ accepted` holds,
 /// and this transition owns that diagnostic — the schema CHECK is the backstop
-/// (ADR-0029). `id` is the resolved internal `items.id`.
+/// (ADR-0027). `id` is the resolved internal `items.id`.
 pub fn park_ticket<C: Clock + ?Sized>(
     store: &mut Store,
     clock: &C,
@@ -247,7 +247,7 @@ pub fn park_ticket<C: Clock + ?Sized>(
     match selection_state {
         Some(SelectionState::Accepted) => {
             // Only `accepted` open work can be held: an `active` Ticket must be
-            // stopped first, so `active ⟹ accepted` holds (ADR-0029). Door 2 of
+            // stopped first, so `active ⟹ accepted` holds (ADR-0027). Door 2 of
             // the invariant; `tk start`'s guard is Door 1.
             if work_state == WorkState::Active {
                 return Err(ParkError::Active);

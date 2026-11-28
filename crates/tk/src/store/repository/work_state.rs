@@ -47,11 +47,11 @@ pub enum SetWorkStateError {
     /// "Ticket" vs "Epic" without a second round-trip.
     #[error("item is already done")]
     LockedDone(ItemClass),
-    /// Refused: only `accepted` work becomes `active` (ADR-0029), so a
+    /// Refused: only `accepted` work becomes `active` (ADR-0027), so a
     /// `triage` Ticket must be accepted first.
     #[error("triage Ticket cannot be started")]
     TriageNotStartable,
-    /// Refused: only `accepted` work becomes `active` (ADR-0029), so a
+    /// Refused: only `accepted` work becomes `active` (ADR-0027), so a
     /// `parked` Ticket must be unparked first.
     #[error("parked Ticket cannot be started")]
     ParkedNotStartable,
@@ -103,8 +103,7 @@ pub fn set_work_state<C: Clock + ?Sized>(
         return Err(SetWorkStateError::LockedDone(row.item_class));
     }
 
-    // Only `accepted` work becomes `active` (ADR-0029, relocated onto
-    // `work_state` by ADR-0043): a `triage` or `parked` Ticket cannot be
+    // Only `accepted` work becomes `active` (ADR-0027): a `triage` or `parked` Ticket cannot be
     // started. An Epic carries no Selection State and is always startable. The
     // CHECK in migration 011 backstops any path that skips this guard.
     if target == WorkState::Active {
@@ -319,7 +318,7 @@ mod tests {
 
     #[test]
     fn starting_a_non_accepted_ticket_is_rejected_and_leaves_the_row_alone() {
-        // Both halves of `active ⟹ accepted` (ADR-0029, relocated onto
+        // Both halves of `active ⟹ accepted` (ADR-0027, relocated onto
         // `work_state`), asserted symmetrically: the refusal names the right
         // Selection State *and* writes nothing. A guard that returned the error
         // after the UPDATE would leave the CHECK as the only defence.

@@ -11,7 +11,7 @@
 -- pre-existing row lands in the `(done, active)` shape both `done` writers exist
 -- to avoid.
 --
--- ADR-0029's `active ⟹ accepted` conjunct is relocated, not retired: it now
+-- ADR-0027's `active ⟹ accepted` conjunct is relocated, not retired: it now
 -- reads `work_state`, and it stays inside the `item_class = 'ticket'` branch
 -- because Selection State — Ticket-only (ADR-0027) — is the half of it that has
 -- not moved. An Epic carries a NULL Selection State and is active freely.
@@ -39,7 +39,7 @@ create table items_new (
     selection_state text
         check (selection_state is null or selection_state in ('triage','accepted','parked')),
     -- Combined Priority x Selection State x Work State invariant (ADR-0027,
-    -- ADR-0029, ADR-0043): a Ticket carries a Ticket Kind and a
+    -- ADR-0027, ADR-0043): a Ticket carries a Ticket Kind and a
     -- Selection State; `triage` holds no Priority, `accepted`/`parked` require
     -- one; a Ticket is `active` only when `accepted` — the conjunct that used
     -- to read `status` now reads `work_state`; an Epic stays outside all three.

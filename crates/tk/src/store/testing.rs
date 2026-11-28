@@ -155,7 +155,7 @@ pub struct FixtureItem<'a> {
     /// Work State override. `None` derives it from `status`, which is what
     /// every ordinary fixture wants; set it to seed the `(done, active)` row
     /// no writer produces. Only valid on an `accepted` Ticket or an Epic —
-    /// the relocated ADR-0029 conjunct rejects `active` on triage or parked —
+    /// the relocated ADR-0027 conjunct rejects `active` on triage or parked —
     /// and only against a store past the split, since a pre-split `items` has
     /// no column to put it in. Setting it on an older store panics.
     pub work_state: Option<&'a str>,

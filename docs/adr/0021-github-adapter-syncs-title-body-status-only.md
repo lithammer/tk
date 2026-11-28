@@ -261,13 +261,13 @@ The original deferral rested on scope, not capability:
   carries no evidence that locally started work stopped, so Backend Pull's
   merge keeps a local `active` instead of resetting it; CLOSED still
   lands `done` from either local status. The `active` implies `accepted`
-  clamp (ADR-0029) is unchanged and still takes precedence for an incoming
+  clamp (ADR-0027) is unchanged and still takes precedence for an incoming
   `active` on a non-accepted Ticket. In the field the clobber appeared on the
   *second* `tk sync` after `tk start`: the first is protected by the merge's
   in-flight guard while the Ticket's own status Mutation is still queued,
   which is why it survived earlier lifecycle checks.
 - (tk-184, 2026-08) ADR-0043 split Work State out of Item Status. Backend Pull
   now carries Lifecycle only, so it cannot produce `active` from Backend input
-  and the ADR-0029 clamp no longer exists. OPEN preserves Work State because
+  and the ADR-0027 clamp no longer exists. OPEN preserves Work State because
   the merge leaves `work_state` untouched; CLOSED clears it to `idle` while
   landing `done`. Outbound status Apply is close-only.

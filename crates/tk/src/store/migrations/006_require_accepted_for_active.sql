@@ -1,4 +1,4 @@
--- Rebuild `items` to enforce `active ⟹ accepted` (ADR-0029): a Ticket may hold
+-- Rebuild `items` to enforce `active ⟹ accepted` (ADR-0027): a Ticket may hold
 -- Item Status `active` only while its Selection State is `accepted`. This is a
 -- row-shape invariant — it constrains only the row's own columns — so it is a
 -- declarative CHECK, not a trigger: the `items_no_escape_from_done` trigger
@@ -32,7 +32,7 @@ create table items_new (
     selection_state text
         check (selection_state is null or selection_state in ('triage','accepted','parked')),
     -- Combined Priority × Selection State × Item Status invariant
-    -- (ADR-0027, ADR-0029): a Ticket carries a Ticket Kind and a
+    -- (ADR-0027): a Ticket carries a Ticket Kind and a
     -- Selection State; `triage` holds no Priority, `accepted`/`parked` require
     -- one; a Ticket is `active` only when `accepted`; an Epic stays outside all
     -- three. The explicit `selection_state is not null` is load-bearing — it
