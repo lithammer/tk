@@ -4,14 +4,14 @@
 //! one axis write, and return the same shape of success / not-found /
 //! locked-done outcomes. The [`Transition`] and `success` parameters carry the
 //! only per-command variation; the `tk <command>:` frame is supplied by the
-//! dispatch seam (ADR-0032).
+//! dispatch seam.
 //!
 //! Which axis a variant writes is the split ADR-0043 records: `tk start` and
 //! `tk stop` move Work State, `tk done` closes the Lifecycle. Each writer
 //! raises its OWN error — narrowness is what stops the Work State one naming a
 //! Mutation failure — and they flatten into [`SetStatusError`] here, variant
 //! onto same-named variant. That flattening is what lets the render match
-//! below stay the single source of every ADR-0017 diagnostic while the writers
+//! below stay the single source of every diagnostic while the writers
 //! stay apart.
 
 use crate::cli::{CommandError, Deps, Exit};
@@ -63,7 +63,7 @@ pub enum Transition<'a> {
 
 /// Run an Item Status transition. On failure returns the [`CommandError`] for
 /// the dispatch seam to frame as `tk start:` / `tk stop:` / `tk done:`
-/// (ADR-0032); `success` selects the per-command success phrasing.
+/// `success` selects the per-command success phrasing.
 pub fn transition(
     deps: &mut Deps<'_>,
     id: &str,
@@ -138,7 +138,7 @@ mod tests {
     use rusqlite::Connection;
 
     /// Drive `transition` and frame any returned error as the dispatch seam
-    /// does (ADR-0032: `tk <command>: <body>`), so a test asserts the framed
+    /// does (`tk <command>: <body>`), so a test asserts the framed
     /// bytes. `command` is the subcommand name the seam would supply.
     fn run_rendered(
         h: &mut Harness<'_>,

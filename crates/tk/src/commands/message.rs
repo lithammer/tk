@@ -116,7 +116,7 @@ pub enum ReadError {
     Stdin(std::io::Error),
 }
 
-/// Build the [`CommandError`] for a failed message read (ADR-0032). The body
+/// Build the [`CommandError`] for a failed message read. The body
 /// is the stable user-facing line minus the `tk <command>:` frame the dispatch
 /// seam supplies.
 ///

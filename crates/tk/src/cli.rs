@@ -28,10 +28,9 @@ use crate::render::styler::SubStyler;
 /// variant and the process boundary maps it to [`std::process::ExitCode`].
 ///
 /// - [`Exit::Ok`] (`0`) — success.
-/// - [`Exit::Failure`] (`1`) — a curated command failure carrying a stderr
-///   diagnostic. A command converted to the ADR-0032 seam returns a
-///   [`CommandError`] that [`run_argv`] frames; an unconverted command writes
-///   the diagnostic itself and returns this directly.
+/// - [`Exit::Failure`] (`1`) — a command failure.
+///   Dispatch frames diagnostics carried by [`CommandError`]. A command
+///   can also report a failed workflow through its normal output.
 /// - [`Exit::NoMatch`] (`1`) — a query subcommand's "no result" verdict, not a
 ///   failure: `tk grep` overloads `1` as the negative half of a `grep -q`-style
 ///   predicate (ADR-0026, ARCHITECTURE.md). Distinct from [`Exit::Failure`]
@@ -66,13 +65,10 @@ impl Exit {
     }
 }
 
-/// A command failure, framed once at the dispatch seam (ADR-0032).
+/// A command diagnostic with its exit disposition.
 ///
-/// A converted command handler returns `Err(CommandError)` instead of writing
-/// its own stderr. The seam ([`run_argv`]) supplies the `tk <command>:` prefix
-/// and the exit code; the variant carries only the message *body* — never the
-/// prefix (ADR-0032 narrows ADR-0017's grep-able unit to the body, which lives
-/// verbatim in each typed error's `#[error]`).
+/// [`run_argv`] supplies the `tk <command>:` frame. Keep the message body
+/// verbatim in the owning error so a reader can find it by exact-string search.
 #[derive(Debug)]
 pub enum CommandError {
     /// Operation failed (exit 1). `tail` carries a subprocess's own stderr
@@ -384,7 +380,7 @@ pub fn run_argv(mut deps: Deps<'_>, argv: &[String]) -> std::io::Result<Exit> {
 
 /// Render a returned [`CommandError`] at the dispatch seam and surface its exit
 /// code. The single place the `tk <command>:` frame is applied for converted
-/// commands (ADR-0032); a successful command's [`Exit`] passes straight
+/// commands; a successful command's [`Exit`] passes straight
 /// through.
 fn finish(deps: &mut Deps<'_>, command: &str, result: Result<Exit, CommandError>) -> Exit {
     match result {

@@ -37,7 +37,7 @@ impl Counter {
 /// `Missing` flags Repository Store corruption (the counter row vanished
 /// from the `sequences` table); `Sqlite` is a pass-through of the
 /// underlying driver error so command-side stderr can render the SQLite
-/// `errmsg` verbatim per ADR-0017.
+/// `errmsg` verbatim.
 #[derive(Debug, Error)]
 pub enum SequenceError {
     /// The named counter row is missing from the `sequences` table. The

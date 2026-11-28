@@ -94,7 +94,7 @@ enum Authentication {
     Authenticated(String),
 }
 
-/// Leave failure framing to the dispatch seam (ADR-0032).
+/// Leave failure framing to the dispatch seam.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let reborrow = Deps {
         data_root: deps.data_root,
@@ -176,8 +176,7 @@ fn run_with(
     }
 }
 
-// Bodies only — the `tk self-update:` frame is supplied by the dispatch seam
-// (ADR-0032), so no variant carries the prefix.
+// Bodies only — the `tk self-update:` frame is supplied by the dispatch seam so no variant carries the prefix.
 #[derive(Debug, Error)]
 enum QueryError {
     #[error("failed to query GitHub Releases API: network error")]
@@ -304,7 +303,7 @@ enum Comparison {
     Ahead,
 }
 
-// Bodies only; the seam supplies the `tk self-update:` frame (ADR-0032).
+// Bodies only; the seam supplies the `tk self-update:` frame.
 #[derive(Debug, Error)]
 enum VersionParseError {
     #[error("embedded version is not valid semver: {0}")]
@@ -341,9 +340,7 @@ fn parse_semver(s: &str) -> Result<(u64, u64, u64), ()> {
 }
 
 /// These are `--check` result lines on **stdout**, not stderr diagnostics, so
-/// they keep their own `tk self-update:` prefix: the ADR-0032 seam frames only
-/// the `Err` (stderr) path, and the full stdout line is the frozen ADR-0017
-/// grep target here.
+/// they keep their own `tk self-update:` prefix. Dispatch frames errors.
 fn render_check_result<W: Write + ?Sized>(
     stdout: &mut W,
     cmp: Comparison,
@@ -517,7 +514,7 @@ fn perform_update(
     if smoke.exit_code != 0 {
         let _ = fs::remove_file(&stage_path);
         // Forward the staged binary's own stderr as a tail after tk's frame:
-        // it is the subprocess's voice, never styled (ADR-0032).
+        // it is the subprocess's voice, never styled.
         let body = format!("staged binary smoke check failed: exit {}", smoke.exit_code);
         return Err(forwarding(body, &smoke.stderr));
     }
@@ -570,7 +567,6 @@ fn perform_update(
     };
     if manpage.exit_code != 0 {
         // Forward the staged binary's manpage-install stderr as a tail
-        // (ADR-0032).
         let body = format!(
             "manpage update failed; run `tk manpage --install` to retry: exit {}",
             manpage.exit_code
@@ -821,7 +817,7 @@ mod tests {
     }
 
     /// Frame a returned [`CommandError`] into `stderr` exactly as the dispatch
-    /// seam does (ADR-0032: `tk self-update: <body>` plus any forwarded tail),
+    /// seam does (`tk self-update: <body>` plus any forwarded tail),
     /// returning the exit code. The entry points (`run_with`, `perform_update`)
     /// consume `deps` by value, so its `&mut stderr` borrow has ended by the
     /// time this renders into the test's own `stderr` buffer.

@@ -1,7 +1,7 @@
 //! Git path discovery for Repository Store association validation (ADR-0053).
 //!
 //! Discovery failures are a typed [`DiscoveryError`]: each variant carries its
-//! own user-visible phrasing via `#[error]` (ADR-0017 stable strings), so the
+//! own user-visible phrasing via `#[error]`, so the
 //! caller renders one line without a central message catalogue.
 
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ pub struct DiscoveredPaths {
 /// Why [`discover_paths`] could not locate the Repository Store.
 ///
 /// Each variant's `#[error]` string is the stable user-visible phrasing
-/// (ADR-0017); the ADR-0032 dispatch seam prints it verbatim behind the
+/// for exact-string search. Dispatch prints it verbatim behind the
 /// `tk <command>:` prefix.
 #[derive(Debug, Error)]
 pub enum DiscoveryError {
@@ -257,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_error_bodies_match_adr_0017() {
+    fn discovery_errors_keep_stable_message_bodies() {
         assert_eq!(
             DiscoveryError::GitMissing.to_string(),
             "git not found on PATH"

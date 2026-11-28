@@ -2,7 +2,7 @@
 //!
 //! A warning follows a Pull that committed, so the dispatch seam, which frames
 //! only failures, does not frame it; each line carries its own `tk <command>:`
-//! prefix (ADR-0032).
+//! prefix.
 
 use std::io::Write;
 

@@ -5,7 +5,7 @@
 //! their own Mutation. The blocked/blocking not-found phrasing is owned by
 //! exactly this command family, as `item_status` owns the phrasing shared by
 //! `tk start` / `tk stop` / `tk done`; the `tk <command>:` frame is supplied
-//! by the dispatch seam (ADR-0032).
+//! by the dispatch seam.
 
 use std::path::Path;
 
@@ -17,7 +17,7 @@ use crate::store::repository::{ResolvedItemRef, Store};
 
 /// Open the Repository Store and resolve both endpoints of a Dependency edge,
 /// refusing a self-edge. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk block:` / `tk unblock:` (ADR-0032).
+/// dispatch seam to frame as `tk block:` / `tk unblock:`.
 pub fn resolve<R: ProcRunner + ?Sized>(
     runner: &R,
     cwd: &Path,

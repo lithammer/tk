@@ -64,7 +64,7 @@ pub fn resolve_container(
     repository::resolve_as_container(store.conn(), arg)
 }
 
-/// Build the [`CommandError`] for an [`OpenError`] (ADR-0032). The body is the
+/// Build the [`CommandError`] for an [`OpenError`]. The body is the
 /// stable user-facing line minus the `tk <command>:` frame, which the seam
 /// supplies. The phrasing is identical across commands.
 #[must_use]
@@ -107,7 +107,7 @@ pub fn containment_error(err: &ContainmentError) -> CommandError {
     }
 }
 
-/// Build the [`CommandError`] for a Repository Store storage error (ADR-0032).
+/// Build the [`CommandError`] for a Repository Store storage error.
 ///
 /// `SQLITE_BUSY` / `SQLITE_LOCKED` get the "retry the command" line;
 /// everything else falls through to `failed to read Repository Store`

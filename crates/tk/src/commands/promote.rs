@@ -16,7 +16,7 @@
 //! Display ID in place and keeps the outgoing one as an Alias, so re-resolving
 //! what was captured before sync is what yields the old-to-new mapping.
 //!
-//! Per ADR-0032, [`run`] returns `Result<Exit, CommandError>` and the dispatch
+//! [`run`] returns `Result<Exit, CommandError>` and the dispatch
 //! seam frames failures as `tk promote: <body>`.
 
 use std::collections::HashSet;
@@ -337,7 +337,7 @@ fn capability_error(err: AdapterReadError) -> CommandError {
     ))
 }
 
-/// Recovery result vocabulary whose rendering stays verbatim under ADR-0017.
+/// Recovery result vocabulary whose rendering stays verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryAction {
     Reconcile,
@@ -889,7 +889,7 @@ fn recovery_guidance(mutation: &MutationSummary) -> String {
 
 /// Refuse the operation with every preflight finding.
 ///
-/// The seam frames only the first line (ADR-0032), so the headline leads and
+/// The seam frames only the first line, so the headline leads and
 /// each finding follows on its own line, in the order the planner collected
 /// them: Item findings in creation order, then relationship findings in
 /// endpoint order.
@@ -1229,7 +1229,7 @@ mod tests {
     }
 
     /// Drive `run` and frame any error exactly as the dispatch seam does
-    /// (ADR-0032: `tk promote: <body>`), so a test asserts the framed bytes.
+    /// (`tk promote: <body>`), so a test asserts the framed bytes.
     fn run_rendered(h: &mut Harness<'_>, id: &str, children: bool) -> Exit {
         let mut deps = h.deps();
         let args = Args {

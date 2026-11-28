@@ -26,7 +26,7 @@ pub struct Args {
 }
 
 /// Run `tk search <query>`. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk search:` (ADR-0032).
+/// dispatch seam to frame as `tk search:`.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     // Reject only a truly empty query before any store work: `instr` against the
     // empty string matches every row and would dump the whole store. A
@@ -82,7 +82,7 @@ mod tests {
     };
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (ADR-0032: `tk search: <body>`). A success passes its `Exit` through,
+    /// (`tk search: <body>`). A success passes its `Exit` through,
     /// writing no stderr.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         let mut deps = h.deps();

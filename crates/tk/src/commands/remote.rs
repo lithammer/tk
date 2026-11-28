@@ -10,7 +10,7 @@
 //!   Mutations would be orphaned (GLOSSARY.md).
 //! - bare `tk remote` shows the configured kind.
 //!
-//! Per ADR-0032, [`run`] returns `Result<Exit, CommandError>` and the dispatch
+//! [`run`] returns `Result<Exit, CommandError>` and the dispatch
 //! seam frames failures as `tk remote: <body>`. Verbatim message bodies live
 //! in each typed error's `#[error]`.
 
@@ -57,7 +57,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
 fn run_set(deps: &mut Deps<'_>, raw_kind: &str) -> Result<Exit, CommandError> {
     // Validate the kind before opening the store: an unsupported kind is a
-    // usage error caught from arguments alone (ADR-0032).
+    // usage error caught from arguments alone.
     let kind = parse_set_kind(raw_kind)?;
     let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
         .map_err(|err| resolver::open_error(&err))?;
@@ -148,7 +148,7 @@ mod tests {
     use rusqlite::Connection;
 
     /// Drive `run` and frame any returned error exactly as the dispatch seam
-    /// does (ADR-0032: `tk remote: <body>`), so a test asserts the framed bytes.
+    /// does (`tk remote: <body>`), so a test asserts the framed bytes.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         let mut deps = h.deps();
         match run(&mut deps, args) {

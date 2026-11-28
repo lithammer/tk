@@ -50,7 +50,11 @@ small boundary module after the second caller proves the shape.
   `cli::run_argv`, maps unexpected propagated errors to exit code `3`, and does
   not own command logic.
 - `cli.rs` owns top-level routing only. The `Command` enum is the single place
-  to register a command module; clap derives help text and dispatch from it.
+  to register a command module. Clap derives help text and dispatch from it.
+  Dispatch frames command errors once with `tk <command>:` and maps their
+  exit codes. Keep the stable message body as a literal in the owning error
+  so a reader can find it by exact-string search. The renderer styles the
+  prefix and writes any forwarded subprocess stderr as separate bytes.
 - `commands/<cmd>.rs` owns that command's clap-derive `Args` struct,
   command-specific validation, rendering, and calls into
   store/worktree/git/remote/sync helpers. It also writes its own blank

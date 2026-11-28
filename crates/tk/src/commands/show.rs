@@ -54,7 +54,7 @@ pub struct Args {
 }
 
 /// Run `tk show <id>`. On failure returns the [`CommandError`] for the dispatch
-/// seam to frame as `tk show:` (ADR-0032); on success returns the process
+/// seam to frame as `tk show:`; on success returns the process
 /// [`Exit`].
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
@@ -361,7 +361,7 @@ mod tests {
     }
 
     /// Drive `run` and frame any returned error exactly as the dispatch seam
-    /// does (ADR-0032: `tk show: <body>`), so a test asserts the framed bytes
+    /// does (`tk show: <body>`), so a test asserts the framed bytes
     /// the user sees. A success passes its `Exit` straight through, writing no
     /// stderr.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {

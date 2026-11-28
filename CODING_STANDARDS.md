@@ -41,7 +41,7 @@ Review behavior against GLOSSARY.md, ARCHITECTURE.md, and the relevant ADRs.
 A change's Ticket (`tk show <id>`) records its agreed design; read it before
 flagging a behavior the Ticket chose.
 
-CLI output, exit codes, SQL schema, and ADR-0017 messages are contracts.
+CLI output, exit codes, SQL schema, and stable diagnostics are contracts.
 Change them deliberately. When a change revises a recorded decision,
 update its ADR in the same change.
 

@@ -42,8 +42,7 @@ pub struct Migration {
 }
 
 // `include_str!` resolves paths relative to this source file; the SQL lives in
-// the sibling `migrations/` directory. Pulling the SQL by reference keeps the
-// "verbatim" promise of ADR-0017 / ADR-0019 mechanical instead of typographic.
+// the sibling `migrations/` directory so one file owns each statement.
 // CRLF safety is enforced by `.gitattributes` (`*.sql text eol=lf`) so a
 // Windows clone with `core.autocrlf=true` still checks the files out as LF.
 const MIGRATION_1_SQL: &str = include_str!("migrations/001_repository_store.sql");

@@ -161,7 +161,7 @@ fn banner_worthy(head: &MutationSummary) -> bool {
 /// cause or Item count. Callers must pass a head that cleared `banner_worthy`.
 ///
 /// Point at `tk sync log <sequence>` for detail; `unresolved_failure` in
-/// `commands/promote.rs` owns Promotion recovery guidance (ADR-0017).
+/// `commands/promote.rs` owns Promotion recovery guidance.
 /// Promotion failures belong here too, though their row label is distinct
 /// from other Mutation markers (ADR-0041).
 fn render_sync_banner<W: Write + ?Sized>(
@@ -360,7 +360,7 @@ mod tests {
     };
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (ADR-0032: `tk list: <body>`), so a test asserts the framed bytes.
+    /// (`tk list: <body>`), so a test asserts the framed bytes.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         run_rendered_with(h, Styler::plain(), args)
     }

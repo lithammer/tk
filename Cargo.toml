@@ -40,7 +40,7 @@ doc_markdown = "allow"
 
 # Typed errors are already `thiserror`-annotated; the function-level
 # `# Errors` section duplicates the `#[error("…")]` strings. Same for
-# `# Panics`: command-side stderr (ADR-0017) is the user-facing failure
+# `# Panics`: command-side stderr is the user-facing failure
 # contract, and library panics are reserved for truly unreachable invariants
 # documented inline. Revisit if we expose tk as a library to third parties.
 missing_errors_doc = "allow"

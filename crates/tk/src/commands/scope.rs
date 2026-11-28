@@ -40,7 +40,7 @@ impl From<ScopeError> for CommandError {
     }
 }
 
-/// Resolve the active Scope for a command (ADR-0032).
+/// Resolve the active Scope for a command.
 ///
 /// Reads the `<epic-id>` `arg` if present, else `TK_SCOPE`, else `None`, then
 /// resolves it as a Container. `Ok(None)` means no Scope was supplied.

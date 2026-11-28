@@ -71,7 +71,7 @@ impl From<TransitionReadError> for SetWorkStateError {
 impl From<SetWorkStateError> for SetStatusError {
     /// Flattening, not wrapping: `commands::item_status` renders one match
     /// over both writers, and a wrapping conversion would force it to
-    /// destructure — forking the ADR-0017 byte contracts this shape exists to
+    /// destructure — forking the diagnostic bytes this shape exists to
     /// keep single-sourced. A variant added here and not there is a
     /// non-exhaustive match, so the two cannot drift silently.
     fn from(err: SetWorkStateError) -> Self {

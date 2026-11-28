@@ -81,7 +81,7 @@ fn build_matcher(pattern: &str, ignore_case: bool, fixed: bool) -> Result<Regex,
 }
 
 /// Run `tk grep <pattern>`. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk grep:` (ADR-0032); a clean run returns
+/// dispatch seam to frame as `tk grep:`; a clean run returns
 /// [`Exit::Ok`] / [`Exit::NoMatch`] per the grep 0/1 overload (ADR-0026).
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     // Reject only a truly empty pattern before any store work, mirroring
@@ -311,7 +311,7 @@ mod tests {
     use rand::rngs::StdRng;
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (ADR-0032: `tk grep: <body>`). A success — including the `Exit::NoMatch`
+    /// (`tk grep: <body>`). A success — including the `Exit::NoMatch`
     /// half of grep's 0/1 overload — passes through, writing no stderr.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         run_rendered_with(h, Styler::plain(), args)

@@ -149,7 +149,7 @@ impl fmt::Display for MutationType {
 
 /// Returned by [`MutationType::from_str`] when the SQL text does not match a
 /// known V1 Mutation kind. Carries the offending value so the caller can
-/// surface a verbatim diagnostic (ADR-0017 message contract).
+/// surface a verbatim diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("unknown mutation_type: {0}")]
 pub struct ParseMutationTypeError(pub String);

@@ -83,7 +83,7 @@ mod tests {
     use rusqlite::Connection;
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (ADR-0032: `tk park: <body>`), so a test asserts the framed bytes.
+    /// (`tk park: <body>`), so a test asserts the framed bytes.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         let mut deps = h.deps();
         match run(&mut deps, args) {

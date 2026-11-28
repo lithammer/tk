@@ -92,8 +92,8 @@ pub enum RunSyncError {
 /// Command-independent meaning of a [`RunSyncError`].
 ///
 /// The sync engine owns this exhaustive classification under ADR-0009. Command
-/// modules retain their own message bodies and framing under ADR-0017 and
-/// ADR-0032, so categories carry evidence rather than rendered prose.
+/// modules retain their own message bodies so categories carry evidence
+/// rather than rendered prose.
 #[derive(Debug)]
 pub(crate) enum RunSyncErrorCategory<'a> {
     BackendDetail(&'a str),
