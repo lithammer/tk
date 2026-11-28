@@ -1108,7 +1108,6 @@ _Avoid_: ticket, tickets
 - Static agent workflow dumps were considered — resolved: **Prime** composes a
   project-aware briefing whose sections reflect the current **Repository
   Store** (ADR-0052).
-- Configurable worktree root and layout were considered for v1 (ADR-0007) — superseded: **`tk`** no longer creates worktrees (ADR-0022).
 - Naming the **Epic**-narrowing concept **Filter** was considered — resolved: **Scope** is the term, because it bounds **Effective Priority** propagation and changes which **Ticket** **`tk next`** picks, not merely which rows **`tk list`** shows; "filter" is the verb **`tk list`** performs (ADR-0022).
 - Defaulting item commands from **Scope** was considered — resolved: **Scope** is not an implicit item target; commands that inspect, update, or promote a specific item require an explicit **Display ID** in v1.
 - A separate `tk list --parent <id>` filter flag was considered — resolved: the positional **Scope** argument subsumes it, since the **Parent Argument** and a **Scope** both resolve to a **Container** and return the same rows; `--parent` stays the **Parent Argument** flag on `tk add` (ADR-0022).
