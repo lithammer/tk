@@ -9,7 +9,7 @@
 #     TK_INSTALL_DIR   Destination directory. Defaults to /usr/local/bin (root)
 #                      or $HOME/.local/bin (non-root).
 #     TK_LINUX_ABI     Linux ABI variant: "musl" (default, fully static) or
-#                      "gnu" (glibc-dynamic, x86_64 only). See ADR 0012.
+#                      "gnu" (glibc-dynamic, x86_64 only). See ADR 0011.
 #
 # POSIX shell only -- runs under /bin/sh on macOS, Alpine, Debian, etc. No
 # bashisms. No `set -o pipefail` (not POSIX).
