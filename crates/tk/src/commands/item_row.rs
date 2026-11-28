@@ -151,7 +151,7 @@ pub(crate) fn render_row<W: Write + ?Sized>(
         }
     }
 
-    // Failed precedes pending; both remain visible on done rows (ADR-0040).
+    // Failed precedes pending; both remain visible on done rows.
     // Pending Promotion has its own label (ADR-0041).
     let mut markers = MutationMarkers::default();
     if row.has_failed_mutation {

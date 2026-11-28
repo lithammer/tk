@@ -242,7 +242,7 @@ mod tests {
     fn done_match_still_reports_its_pending_mutation() {
         // Same split as `done_match_still_reports_its_unresolved_blocker`: a
         // `done` Backend Item can carry a queued Mutation the Backend has not
-        // received (ADR-0040), and the store reports that truthfully;
+        // received, and the store reports that truthfully;
         // suppressing it for done rows is the renderer's job.
         let store = open_seeded();
         seed_ticket(

@@ -343,10 +343,7 @@ mod tests {
 
     #[test]
     fn done_row_renders_a_pending_mutation_marker() {
-        // ADR-0040: unlike the blocked treatment (suppressed on `done`), the
-        // Mutation markers render on a `done` row — a `done` Backend Item with
-        // a queued Mutation is exactly the case where the Backend does not yet
-        // agree the Item is done.
+        // A locally done Item can still have a close the Backend has not seen.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(

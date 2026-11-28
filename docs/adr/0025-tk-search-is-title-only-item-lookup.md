@@ -100,6 +100,6 @@ keeps containers while hiding their matching children: `--ready --epic`
 lists Epics containing ready Tickets, including done Epics.
 
 Totals count all displayed Items, including Epic context, by **Item Status**.
-A done Epic uses its normal row: `✓`, any Mutation markers (ADR-0040), and
+A done Epic uses its normal row: `✓`, any Mutation markers, and
 no blocked styling. No context label is added. Epic context does not affect
 Ticket readiness or **`tk next`** selection.
