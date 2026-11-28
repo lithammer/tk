@@ -161,6 +161,21 @@ organization repository has no fallback. The mutation sends exactly one of
 representation as one effect. The Adapter never creates or renames repository
 taxonomy.
 
+### Native fields on personal accounts
+
+On 2026-10-21, `gh` 2.100.0 returned native Issue Types and the Priority and
+Effort starter fields on two personal repositories enrolled in GitHub's
+preview. Both repositories returned the same type and field IDs. These reads
+show what the enrolled account exposed at the time.
+
+The CLI help exposed `--type` and no field flag, and `gh issue view --json
+issueFieldValues` rejected the field name. GraphQL `CreateIssueInput` exposed
+`issueTypeId` and `issueFields` in one operation. Playground issue #25 was
+created with Priority and Effort in that call. On 2026-10-24, clearing Effort
+on playground #26 reported success both when the value existed and when it
+was already unset. The same probe showed an untyped issue could accept
+Effort. These are observations of GitHub's behavior at the time.
+
 ## Relationships — `--parent` / `--remove-parent` / `--remove-sub-issue`
 
 Probed 2026-08-10 on `gh` 2.97.0 before choosing the Epic-membership removal
