@@ -4,7 +4,7 @@ Command handlers stop writing their own stderr. Each `run()` returns
 `Result<Exit, CommandError>`; `cli::run_argv` is the single seam that renders
 the `tk <command>:` frame, applies stderr styling, and maps the failure to its
 exit code. This replaces the per-command "handler writes its own diagnostic"
-shape ADR-0018 recorded, removes the per-command `const COMMAND` and the ~44
+shape ADR-0019 recorded, removes the per-command `const COMMAND` and the ~44
 inline `tk <command>:` prefix literals, and centralizes stderr styling.
 
 ## The grep-able unit is the message body, not the full line
@@ -54,7 +54,7 @@ pub enum CommandError {
   name. A dedicated `ExitClass`/`FailureKind` enum was rejected: "Class"
   (`item_class`: Ticket vs Epic) and "Kind" (`ticket_kind`: task vs bug) are
   both schema-anchored domain terms, and reusing either for CLI plumbing is the
-  vocabulary fraying ADR-0018 warns against.
+  vocabulary fraying ADR-0019 warns against.
 - **The disposition is chosen at construction, not derived from the error
   type.** `--priority cannot be set on an Epic` (Usage) and `parent '…' is not
   an Epic` (Failure) are sibling validation paths, and most Usage errors are not
@@ -70,7 +70,7 @@ pub enum CommandError {
 - **`body: String`, not `Box<dyn Display>` or a dynamic reporter.** The
   per-layer typed errors keep their `#[error]` literals as the grep target;
   `CommandError` is a transport that formats the body once at the boundary. This
-  is not the `anyhow`/`eyre` dynamic-reporting ADR-0018 declined — there is no
+  is not the `anyhow`/`eyre` dynamic-reporting ADR-0019 declined — there is no
   context chain, downcast, or backtrace.
 
 ## Sync's command names
@@ -115,7 +115,7 @@ no-match results. Plain error-path scenario snapshots stay unchanged.
 
 Incremental, command-by-command — each dispatch arm can independently return the
 legacy `Exit` or the new `Result<Exit, CommandError>` with no shared
-scaffolding, mirroring ADR-0018's "pin the idioms on one slice, then fan out":
+scaffolding, mirroring ADR-0019's "prove the pattern on one command before converting the rest":
 
 1. Refactor the shared render helpers (`resolver::render_open_error` /
    `render_storage_error`, `discovery::render_failure`) to *produce* a

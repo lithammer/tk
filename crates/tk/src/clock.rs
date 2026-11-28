@@ -3,7 +3,7 @@
 //! The [`Clock`] trait is the determinism seam: production uses [`RealClock`]
 //! (the system wall clock); command-handler tests substitute a [`FakeClock`].
 //! Subprocess scenario tests run the real clock and redact any timestamp they
-//! surface — the binary exposes no clock override env var (ADR-0018, amended
+//! surface — the binary exposes no clock override env var (ADR-0019, amended
 //! by tk-105).
 //!
 //! Timekeeping and formatting are delegated to `jiff` (`Timestamp::now`,

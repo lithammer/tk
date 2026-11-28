@@ -29,7 +29,6 @@ workspace = true
 [dependencies]
 dirs = "6" # Platform-local user data root (ADR-0053).
 # clap (derive API) owns top-level dispatch and per-command help.
-# ADR-0018 pins this as the dispatch idiom.
 clap = { version = "4", features = ["derive"] }
 
 # Styled output: anstyle defines the palette of named `Style` constants
@@ -55,7 +54,7 @@ anstyle-query = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 # thiserror covers the typed domain/store/sync layers. anyhow/eyre/color-eyre
-# are declined per ADR-0018 — tk owns its curated stderr contract.
+# are left to test glue so tk owns its public diagnostics.
 thiserror = "1"
 
 # jiff is the date/time library; Andrew Gallant's Temporal-inspired API. tk

@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/lithammer/tk"
 
 # Workspace-wide lint posture. `pedantic` is enabled from day one (cheap on
-# greenfield, expensive to retrofit) per ADR-0018. The levels are `deny` so
+# greenfield, expensive to retrofit). The levels are `deny` so
 # `cargo clippy` (and `cargo build` for `[lints.rust]`) hard-fails locally and
 # in CI without needing a `-D warnings` flag on the command line.
 #

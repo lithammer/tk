@@ -1,8 +1,8 @@
 //! Top-level CLI dispatch and shared dependencies.
 //!
-//! ADR-0018 names this seam: every command takes a `Deps` view carrying
-//! injectable I/O, clock, runner, RNG, and cwd so command-handler tests can
-//! substitute fakes without touching the global environment.
+//! Commands receive their dependencies through `Deps` so tests can
+//! substitute I/O, time, and subprocess results without changing the
+//! process environment.
 //!
 //! Dispatch + help/version/usage rendering are owned by `clap`'s derive API.
 //! Adding a new command is a matter of appending a variant to `Command` and
@@ -24,10 +24,8 @@ use crate::render::styler::SubStyler;
 
 /// Process exit status returned by every command handler.
 ///
-/// The numeric `code()` values are a frozen contract (ADR-0018, "CLI flags /
-/// stdout-stderr bytes / exit codes"): commands return the semantic variant and
-/// `main` maps it to [`std::process::ExitCode`], so the magic `0`/`1`/`2`
-/// literals never leak into command control flow.
+/// Exit codes are part of the CLI contract. Commands return a semantic
+/// variant and the process boundary maps it to [`std::process::ExitCode`].
 ///
 /// - [`Exit::Ok`] (`0`) — success.
 /// - [`Exit::Failure`] (`1`) — a curated command failure carrying a stderr

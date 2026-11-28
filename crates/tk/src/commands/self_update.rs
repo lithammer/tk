@@ -6,7 +6,7 @@
 //! the staged-binary install contract; tk-32 records the design notes
 //! (smoke-check shape, asset-naming rules, two-step API+download flow).
 //!
-//! Networking shells out to `curl` through [`Deps::runner`] (ADR-0018: every
+//! Networking shells out to `curl` through [`Deps::runner`] (ADR-0019: every
 //! subprocess flows through the same seam). No embedded HTTP client, no
 //! async; `tk` keeps zero in-tree networking. Curl writes the asset body to
 //! the stage file directly via `-o`, so the stage-and-rename pipeline never
