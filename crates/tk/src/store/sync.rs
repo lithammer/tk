@@ -3071,7 +3071,7 @@ mod tests {
     #[test]
     fn refresh_priority_shield_follows_unresolved_set_ticket_priority_only() {
         // A pending or failed `set_ticket_priority` keeps the local Priority
-        // against a Backend value (ADR-0054, ADR-0044). Once it is applied or
+        // against a Backend value (ADR-0054, ADR-0058). Once it is applied or
         // skipped the Backend value lands. Moving the type out of the shield
         // in `local_shields` compiles and breaks the first two rows.
         for (state, failure, imported) in [

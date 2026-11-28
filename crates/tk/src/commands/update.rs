@@ -1,7 +1,7 @@
 //! `tk update` — update title, body, priority, effort, or parent of a Ticket
 //! or Epic.
 //!
-//! ADR-0051: omitted fields keep their Repository Store values; an explicit
+//! ADR-0058: omitted fields keep their Repository Store values; an explicit
 //! body replaces the field, including empty input. Requested fields and their
 //! Mutations commit together. Content Mutations retain only named fields
 //! (ADR-0058). Epics reject Priority, Effort, and parent edits.
@@ -62,7 +62,7 @@ pub struct Args {
 }
 
 /// Commit field edits and their Mutations together in the Repository Store
-/// (ADR-0051).
+/// (ADR-0058).
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let has_priority_op = args.priority.is_some() || args.no_priority;
     let has_parent_op = args.parent.is_some() || args.no_parent;
@@ -205,7 +205,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 }
 
 /// Validate a title and return it with outer ASCII spaces and tabs trimmed
-/// (ADR-0051).
+/// (ADR-0058).
 fn validate_title(title: &str) -> Result<&str, CommandError> {
     if title.contains('\0') {
         return Err(CommandError::failure("title contains a NUL byte"));
