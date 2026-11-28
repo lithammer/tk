@@ -87,7 +87,7 @@ must be set before `BEGIN`, but `apply_one` runs every migration inside
   indexes, and the composite foreign key to `item_ids`, or those contracts
   silently vanish. `items_next_idx` is deliberately absent from that list:
   migration 012 dropped it because no query plan reached it, and a rebuild
-  must not restore it (ADR-0045).
+  must not restore it.
 - A trigger on another table that names `items` in its body, such as
   `former_backend_identity_not_owned_by_another_active_item`, must be dropped
   before `drop table items` and recreated after the rename. SQLite re-parses

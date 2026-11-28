@@ -1,4 +1,4 @@
--- Drop `items_next_idx` (ADR-0045). No query plan in the crate reaches it, and
+-- Drop `items_next_idx`. No query plan in the crate reaches it, and
 -- its `(priority, created_seq)` key cannot serve the Effective-Priority-led
 -- ordering ADR-0015 gave `tk next`.
 --

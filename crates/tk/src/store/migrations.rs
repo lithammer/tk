@@ -181,7 +181,7 @@ pub const MIGRATION_11: Migration = Migration {
     foreign_keys: ForeignKeys::Off,
 };
 
-/// Drops the dead `items_next_idx` (ADR-0045). No query plan in the crate
+/// Drops the dead `items_next_idx`. No query plan in the crate
 /// reaches it, and its `(priority, created_seq)` key cannot serve the
 /// Effective-Priority-led ordering ADR-0015 gave `tk next`. `ForeignKeys::On`
 /// because dropping an index is not a table rebuild.
@@ -2808,7 +2808,7 @@ mod tests {
 
         // Stops at 11: this test checks what migration 011's rebuild recreates.
         // Running to `apply_all` would fold in migration 012's drop of
-        // `items_next_idx` (ADR-0045), so a forgotten index and a dropped one
+        // `items_next_idx`, so a forgotten index and a dropped one
         // would fail the same assertion.
         apply_through(&mut conn, 11, "2026-05-09T00:00:01.000Z").unwrap();
 
@@ -2835,7 +2835,7 @@ mod tests {
 
     #[test]
     fn next_index_drop_keeps_every_other_items_object() {
-        // ADR-0045 removed `items_next_idx`. Pin the current explicit `items`
+        // Migration 012 removed `items_next_idx`. Pin the explicit `items`
         // objects so a later rebuild cannot restore it or drop another object.
         let mut conn = open_memory();
         apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
@@ -2854,7 +2854,7 @@ mod tests {
                 "items_id_class_unique",
                 "items_no_escape_from_done",
             ],
-            "migration 012 drops items_next_idx and nothing else (ADR-0045)"
+            "migration 012 drops items_next_idx and nothing else"
         );
     }
 

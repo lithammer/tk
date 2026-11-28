@@ -19,6 +19,11 @@ check stored bytes may assert raw strings.
 In review, check timestamp fields added to read models for `String` or `&str`
 and check that new timestamp reads use the shared parser.
 
+## Store indexes
+
+Name a query whose `EXPLAIN QUERY PLAN` uses the index before adding one.
+Drop an unused index so future table rebuilds do not carry it forward.
+
 ## Shared APIs
 
 When a shared API changes, including a test helper, inspect callers for

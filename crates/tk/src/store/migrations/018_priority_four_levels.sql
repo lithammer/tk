@@ -5,7 +5,7 @@
 -- `items` rebuild in the shape ADR-0028 records. It reproduces everything the
 -- table carries: the columns migration 014 added, the three explicit
 -- indexes, and the three triggers. `items_next_idx` stays absent
--- (migration 012, ADR-0045).
+-- (migration 012).
 --
 -- `former_backend_identity_not_owned_by_another_active_item` lives on
 -- `former_backend_identities` but names `items`. SQLite re-parses every trigger
