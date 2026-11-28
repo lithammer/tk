@@ -127,7 +127,7 @@ the rendering; it cannot settle the server-side claim that errors at path
 `createIssue` mean no issue was committed, and GitHub's server is not a primary
 source anyone can read. Anchoring on message text is what tk-148 argues against
 for the same class of reason. tk-148's question — whether reading a primary
-source meets ADR-0016's bar for a classifier anchor — stays open rather than
+source meets ADR-0009's bar for a classifier anchor — stays open rather than
 being answered here as a side effect.
 
 **Require a flag or an operator attestation, such as `tk promote cancel <id>

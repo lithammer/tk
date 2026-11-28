@@ -7,7 +7,7 @@
 The GitHub Backend Adapter's fixtures and failure classifier draw on live
 `gh` probes and the source for the versions named below. The rule for using
 that evidence is in
-[ADR-0016](../adr/0016-mutation-failure-is-a-flat-classified-record.md).
+[ADR-0009](../adr/0009-sync-failure-taxonomy.md).
 
 - **Base probe gh version:** 2.94.0 (2026-06-10)
 - **Bug Promotion probe gh version:** 2.98.0 (2026-08-20)
