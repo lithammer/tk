@@ -47,11 +47,11 @@ pub enum SetWorkStateError {
     /// "Ticket" vs "Epic" without a second round-trip.
     #[error("item is already done")]
     LockedDone(ItemClass),
-    /// Refused: only `accepted` work becomes `active` (ADR-0029), so a
+    /// Refused: only `accepted` work becomes `active` (ADR-0027), so a
     /// `triage` Ticket must be accepted first.
     #[error("triage Ticket cannot be started")]
     TriageNotStartable,
-    /// Refused: only `accepted` work becomes `active` (ADR-0029), so a
+    /// Refused: only `accepted` work becomes `active` (ADR-0027), so a
     /// `parked` Ticket must be unparked first.
     #[error("parked Ticket cannot be started")]
     ParkedNotStartable,
@@ -71,7 +71,7 @@ impl From<TransitionReadError> for SetWorkStateError {
 impl From<SetWorkStateError> for SetStatusError {
     /// Flattening, not wrapping: `commands::item_status` renders one match
     /// over both writers, and a wrapping conversion would force it to
-    /// destructure — forking the ADR-0017 byte contracts this shape exists to
+    /// destructure — forking the diagnostic bytes this shape exists to
     /// keep single-sourced. A variant added here and not there is a
     /// non-exhaustive match, so the two cannot drift silently.
     fn from(err: SetWorkStateError) -> Self {
@@ -103,10 +103,8 @@ pub fn set_work_state<C: Clock + ?Sized>(
         return Err(SetWorkStateError::LockedDone(row.item_class));
     }
 
-    // Only `accepted` work becomes `active` (ADR-0029, relocated onto
-    // `work_state` by ADR-0043): a `triage` or `parked` Ticket cannot be
-    // started. An Epic carries no Selection State and is always startable. The
-    // CHECK in migration 011 backstops any path that skips this guard.
+    // The Store CHECK also enforces acceptance for active Tickets
+    // (ADR-0027). Epics have no Selection State.
     if target == WorkState::Active {
         match row.selection_state {
             Some(SelectionState::Triage) => return Err(SetWorkStateError::TriageNotStartable),
@@ -319,10 +317,8 @@ mod tests {
 
     #[test]
     fn starting_a_non_accepted_ticket_is_rejected_and_leaves_the_row_alone() {
-        // Both halves of `active ⟹ accepted` (ADR-0029, relocated onto
-        // `work_state`), asserted symmetrically: the refusal names the right
-        // Selection State *and* writes nothing. A guard that returned the error
-        // after the UPDATE would leave the CHECK as the only defence.
+        // Check that a refused start names the Selection State and leaves
+        // the Ticket idle.
         for (selection, priority, expected) in
             [("triage", None, "triage"), ("parked", Some("P2"), "parked")]
         {

@@ -6,7 +6,7 @@
 //! the handler doesn't repeat it. The `--epic` class filter is orthogonal
 //! to both groups — it composes with any view and Origin (e.g.
 //! `--ready --epic` lists Epics that contain ready child Tickets), so it
-//! carries no conflicts. Rendering keeps ADR-0014 styling — status
+//! carries no conflicts. Rendering uses palette styles — status
 //! glyph, priority text, kind_bug / kind_epic spans, dim row for
 //! blocked items — and ends with a separator line and a status legend.
 
@@ -161,7 +161,7 @@ fn banner_worthy(head: &MutationSummary) -> bool {
 /// cause or Item count. Callers must pass a head that cleared `banner_worthy`.
 ///
 /// Point at `tk sync log <sequence>` for detail; `unresolved_failure` in
-/// `commands/promote.rs` owns Promotion recovery guidance (ADR-0017).
+/// `commands/promote.rs` owns Promotion recovery guidance.
 /// Promotion failures belong here too, though their row label is distinct
 /// from other Mutation markers (ADR-0041).
 fn render_sync_banner<W: Write + ?Sized>(
@@ -360,7 +360,7 @@ mod tests {
     };
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (ADR-0032: `tk list: <body>`), so a test asserts the framed bytes.
+    /// (`tk list: <body>`), so a test asserts the framed bytes.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         run_rendered_with(h, Styler::plain(), args)
     }
@@ -907,7 +907,7 @@ mod tests {
 
     #[test]
     fn mutation_markers_nest_inside_the_blocked_row_dim_without_resetting_it() {
-        // ADR-0014 nesting: BLOCKED_ROW's dim closes with SGR 22, the same
+        // BLOCKED_ROW's dim closes with SGR 22, the same
         // family a bold or dimmed inner span would close with. MUTATION_FAILED
         // and MUTATION_PENDING are both foreground colours (close 39)
         // precisely so either can sit inside the dim span without releasing

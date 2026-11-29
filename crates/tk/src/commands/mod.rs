@@ -1,7 +1,7 @@
 //! Per-command parsing and handlers. One module per subcommand.
 //!
 //! `resolver` is the shared open / resolve / diagnostic-rendering seam
-//! used by every item command (ADR-0017).
+//! used by every item command.
 
 // Handlers take their parsed `Args` by value: it is a single-use parameter
 // object clap built for exactly this call, moved to its one consumer rather

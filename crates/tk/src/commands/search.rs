@@ -1,4 +1,4 @@
-//! `tk search` — find Tickets and Epics by a title substring (ADR-0025).
+//! `tk search` — find Tickets and Epics by a title substring (ADR-0026).
 //!
 //! A flat, whole-store lookup: every item whose title contains the query as a
 //! case-insensitive literal substring, across every Item Status. Unlike
@@ -26,7 +26,7 @@ pub struct Args {
 }
 
 /// Run `tk search <query>`. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk search:` (ADR-0032).
+/// dispatch seam to frame as `tk search:`.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     // Reject only a truly empty query before any store work: `instr` against the
     // empty string matches every row and would dump the whole store. A
@@ -82,7 +82,7 @@ mod tests {
     };
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (ADR-0032: `tk search: <body>`). A success passes its `Exit` through,
+    /// (`tk search: <body>`). A success passes its `Exit` through,
     /// writing no stderr.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         let mut deps = h.deps();
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn done_match_renders_without_the_blocked_indicator() {
-        // The render gate (ADR-0025): an open blocked Ticket shows `⊘`, but a
+        // The render gate: an open blocked Ticket shows `⊘`, but a
         // `done` Ticket carrying an unresolved blocker must not — closing
         // resolved nothing, yet a finished item shown as blocked reads as
         // nonsense. This would regress if the gate were removed from
@@ -343,10 +343,7 @@ mod tests {
 
     #[test]
     fn done_row_renders_a_pending_mutation_marker() {
-        // ADR-0040: unlike the blocked treatment (suppressed on `done`), the
-        // Mutation markers render on a `done` row — a `done` Backend Item with
-        // a queued Mutation is exactly the case where the Backend does not yet
-        // agree the Item is done.
+        // A locally done Item can still have a close the Backend has not seen.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(

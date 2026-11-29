@@ -80,7 +80,7 @@ pub trait Adapter {
     fn create_item(&mut self, create: &BackendCreate) -> BackendCreateOutcome;
 
     /// Resolve the Backend capabilities required by one Promotion graph
-    /// (ADR-0036, ADR-0021).
+    /// (ADR-0036).
     ///
     /// Repository-invariant facets may resolve from static data. A requested
     /// repository-specific facet may read the Backend and return an

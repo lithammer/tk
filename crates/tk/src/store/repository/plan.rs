@@ -150,7 +150,7 @@ pub fn read(store: &Store) -> Result<Vec<PlanTicket>, PlanError> {
     Ok(read_snapshot(&tx)?)
 }
 
-/// Read the whole Plan inside the caller's snapshot (ADR-0052).
+/// Read the whole Plan inside the caller's snapshot.
 pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<PlanTicket>> {
     let mut stmt = conn.prepare(
         concat!("select i.display_value, i.title, i.priority, i.status, i.work_state, i.selection_state, i.id, i.ticket_kind, ", pending_promotion_sql!("i"), ", i.effort \

@@ -26,7 +26,7 @@
 //! blank line. Output ends with a single trailing newline.
 //! The status word and Origin row are intentionally dropped — both
 //! duplicate information already carried by the glyph and Display ID
-//! shape (ADR-0014 anti-drift; the v1 single-Remote invariant lets the
+//! shape (the v1 single-Remote invariant lets the
 //! Backend kind ride on the Display ID prefix).
 
 use std::io::Write;
@@ -54,7 +54,7 @@ pub struct Args {
 }
 
 /// Run `tk show <id>`. On failure returns the [`CommandError`] for the dispatch
-/// seam to frame as `tk show:` (ADR-0032); on success returns the process
+/// seam to frame as `tk show:`; on success returns the process
 /// [`Exit`].
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
@@ -281,7 +281,7 @@ fn render_external_blocker<W: Write + ?Sized>(
 /// for that state — so one Mutation cannot read as two different things
 /// depending on which command the reader ran. The row renders after the
 /// section header's bold span has closed, so its foreground colour nests
-/// inside nothing (ADR-0014).
+/// inside nothing.
 fn render_item_mutation<W: Write + ?Sized>(
     stdout: &mut W,
     mutation: &ItemMutation,
@@ -361,7 +361,7 @@ mod tests {
     }
 
     /// Drive `run` and frame any returned error exactly as the dispatch seam
-    /// does (ADR-0032: `tk show: <body>`), so a test asserts the framed bytes
+    /// does (`tk show: <body>`), so a test asserts the framed bytes
     /// the user sees. A success passes its `Exit` straight through, writing no
     /// stderr.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {

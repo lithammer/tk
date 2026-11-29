@@ -3,10 +3,9 @@
 //! One file owns every colour decision so retheming or auditing is a
 //! single diff. Entries set to `Style::new()` are intentional placeholders
 //! whose colour choice has been deferred (the consumer that wires them in
-//! may keep them uncoloured or pick a colour then). Initial choices and
-//! rationale live in ADR-0014.
+//! may keep them uncoloured or pick a colour then).
 //!
-//! ## Nesting constraint (ADR-0014)
+//! ## Nesting constraint
 //!
 //! When an entry appears as an outer span (`open` / `close` bracketing
 //! several writes) and another wraps a span inside it, the two must touch
@@ -57,7 +56,7 @@ pub const KIND_EPIC: Style = fg(AnsiColor::Magenta);
 /// Held/unaccepted work is marked without drawing the eye (ADR-0027).
 /// A bright-black foreground, not `dimmed()`: the badge renders inside the
 /// dimmed `BLOCKED_ROW` span on a blocked row, so it must touch a disjoint SGR
-/// family — its close (`39`) must not reset the outer dim (ADR-0014 nesting).
+/// family — its close (`39`) must not reset the outer dim.
 pub const SELECTION_BADGE: Style = fg(AnsiColor::BrightBlack);
 
 /// A Mutation the Backend failed to apply, rendered as `⚑` beside a list
@@ -65,8 +64,7 @@ pub const SELECTION_BADGE: Style = fg(AnsiColor::BrightBlack);
 /// use — sharing their SGR would let the glyph read as one of those badges,
 /// and `⚑`, `[bug]`, and `● P0` can all appear on the same row. A foreground
 /// colour, not `dimmed()`: it renders inside the dimmed `BLOCKED_ROW` span on
-/// a blocked row, so its close (`39`) must not reset the outer dim (ADR-0014
-/// nesting).
+/// a blocked row, so its close (`39`) must not reset the outer dim.
 pub const MUTATION_FAILED: Style = fg(AnsiColor::BrightRed);
 
 /// A Mutation still queued for the Backend, rendered as `~` beside a list
@@ -75,7 +73,7 @@ pub const MUTATION_FAILED: Style = fg(AnsiColor::BrightRed);
 /// `KIND_BUG` / `PRIORITY_P0` and Yellow across `PRIORITY_P1` /
 /// `STATUS_ACTIVE` — kept as its own constant so a recolour is one edit. A
 /// foreground colour, not `dimmed()`, so its close (`39`) cannot reset the
-/// dimmed `BLOCKED_ROW` span it renders inside (ADR-0014 nesting).
+/// dimmed `BLOCKED_ROW` span it renders inside.
 pub const MUTATION_PENDING: Style = fg(AnsiColor::BrightBlack);
 
 // One entry per Mutation state, not one per colour, on the same footing as
@@ -100,7 +98,7 @@ pub const MUTATION_ABANDONED: Style = fg(AnsiColor::Magenta);
 /// black, a resolved outcome that asks nothing of the reader.
 ///
 /// A foreground colour, not `dimmed()`, so its close (`39`) cannot reset a
-/// `dimmed()` outer span it renders inside (ADR-0014 nesting).
+/// `dimmed()` outer span it renders inside.
 pub const MUTATION_SKIPPED: Style = fg(AnsiColor::BrightBlack);
 
 /// A Cancelled Mutation — unapplied Backend intent withdrawn by Promotion
@@ -157,7 +155,7 @@ pub const PRIORITY_P3: Style = Style::new();
 /// be mistaken for a `KIND_BUG` / `PRIORITY_P0` badge (red), a `PRIORITY_P1` /
 /// `STATUS_ACTIVE` marker (normal yellow), an Epic (magenta), or a Display ID
 /// (cyan). It is a disjoint SGR family from the bold title, so a match inside
-/// the title closes (`39`) without disturbing the outer bold (ADR-0014).
+/// the title closes (`39`) without disturbing the outer bold.
 /// Because grep matches per line and closes the span before every newline, with
 /// the indent written plain before it opens, the colour never bleeds across
 /// lines or tints the indent.

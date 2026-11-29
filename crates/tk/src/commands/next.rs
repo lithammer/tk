@@ -44,7 +44,7 @@ pub struct Args {
 }
 
 /// Run `tk next [epic]`. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk next:` (ADR-0032). The Effective Priority
+/// dispatch seam to frame as `tk next:`. The Effective Priority
 /// rationale is informational stderr written directly rather than framed as a
 /// diagnostic, and goes out once a Ticket is selected — including when the
 /// stdout write then fails.
@@ -109,7 +109,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 }
 
 /// Selected Ticket row for Next and Prime: Ticket-styled Display ID, Pending
-/// Promotion label when owed, and sanitized title (ADR-0041, ADR-0052).
+/// Promotion label when owed, and sanitized title (ADR-0041).
 pub(crate) fn render_selection<W: Write + ?Sized>(
     stdout: &mut W,
     ticket: &NextTicket,
@@ -194,7 +194,7 @@ mod tests {
     }
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (ADR-0032: `tk next: <body>`). A success passes its `Exit` through; the
+    /// (`tk next: <body>`). A success passes its `Exit` through; the
     /// rationale line `run` writes to stderr on success is preserved.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         run_rendered_with(h, Styler::plain(), args)

@@ -40,8 +40,8 @@ Promotion Operation was adopted, given the promoted Epic as parent, and joined i
 on GitHub.
 
 **`tk update <id> --no-parent` clears the parent upstream.** It emits
-`remove_ticket_from_epic`, which the Adapter applies as `--remove-parent`
-(ADR-0021), and the Epic dropped the child.
+`remove_ticket_from_epic` at the time of the probe. The Adapter applied
+`--remove-parent` and the Epic dropped the child.
 
 **A certified auth rejection lands `failed` and cancels.** Promoting under an
 invalid `GH_TOKEN` left Mutation 1 `failed` with `Class: auth` and the verbatim
@@ -57,13 +57,13 @@ guidance tk-141 was opened against is gone for the `failed` case — but see
 for.
 
 **Cancellation opens no Adapter.** The all-pending withdrawal was run with `gh`
-absent from `PATH` entirely and succeeded, which exercises ADR-0038's claim that
+absent from `PATH` entirely and succeeded, which exercises ADR-0039's claim that
 the exit of last resort works with a broken Remote.
 
 **A cancelled Mutation keeps its Mutation Failure record.** After cancellation
 the withdrawn `failed` Promotion still renders its 401 detail. `failure_json`
 presence therefore cannot distinguish a Skipped Mutation from a Cancelled one,
-which is the reason ADR-0038 gives for making `cancelled` a distinct state.
+which is the reason ADR-0039 gives for making `cancelled` a distinct state.
 
 **Cancellation refuses a Dependency it would half-represent, naming the remedy.**
 In an operation whose Epic Promotion applied while a child's was rejected, the

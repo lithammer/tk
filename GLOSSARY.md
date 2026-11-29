@@ -232,7 +232,7 @@ A component that maps between **tk** domain concepts and a specific **Backend**.
 _Avoid_: Facade, Provider, Connector
 
 **Backend Pull**:
-An all-or-nothing **Backend Adapter** operation that refreshes the exact set of **Adopted** **Backend** items not yet `done`, returning title, body, **Lifecycle**, optional **Ticket Kind**, **Priority**, **Effort**, **Blocking Item**, and **Container** values for the Repository Store to merge. It never mirrors, discovers, or changes item identity, **Origin**, **Display ID**, or **Item Class**. It never writes a Backend value to **Work State**; importing a `done` **Lifecycle** clears **Work State** to `idle` as a local consequence.
+An all-or-nothing **Backend Adapter** operation that refreshes the exact set of **Backend** Items whose **Lifecycle** is `open`, returning title, body, **Lifecycle**, optional **Ticket Kind**, **Priority**, **Effort**, **Blocking Item**, and **Container** values for the Repository Store to merge. It never mirrors, discovers, or changes item identity, **Origin**, **Display ID**, or **Item Class**. It never writes a Backend value to **Work State**; importing a `done` **Lifecycle** clears **Work State** to `idle` as a local consequence.
 A `pending` or `failed` **Mutation** protects the stored title, body,
 **Priority**, **Effort**, or **Container** it changes. Pull still imports
 **Lifecycle**. It imports **Ticket Kind** when the Backend supplies one. The merge keeps `updated_at` at the later of the stored value and refresh
@@ -607,7 +607,7 @@ _Avoid_: ticket, tickets
   and omits an identity while it is the current **Backend Binding**. List,
   next, and search views do not surface that history.
 - **Prime** reports current **Repository Store** state before a condensed,
-  project-aware command reference (ADR-0052).
+  project-aware command reference (ADR-0020).
 - **Prime** uses a valid inherited `TK_SCOPE` for current-work selection while
   showing the whole **Plan**. A populated **Plan** further narrows selection as
   **`tk next --plan`** does.
@@ -848,12 +848,11 @@ _Avoid_: ticket, tickets
   `set_ticket_container` or `clear_ticket_container` **Mutation** shields the
   **Ticket**. A Local **Container** stays while the **Backend** lists no
   bound parent. Pull ignores an **Epic**'s parent. It skips a **Container**
-  the depth cap or the cycle rule refuses and warns about it (ADR-0057).
-- A **Repository Store** syncs with the one **Backend** repository its own
-  version-control repository resolves through the **Backend Adapter**.
-  **Dependencies** and **Containment** spanning two **Backend**
-  repositories are unsupported; tk does not check for them, and the
-  **Backend Adapter**'s external CLI reports the failure.
+  the depth cap or the cycle rule refuses and warns about it (ADR-0056).
+- The configured **Remote** determines where new **Backend** objects are
+  created. Existing Bindings retain canonical keys, so a GitHub working set can
+  include objects from more than one repository (ADR-0033). The **Backend**
+  decides whether a relationship between repositories can be written.
 - **Promotion** preserves a **Ticket**'s `accepted` or `parked` **Selection
   State**; the field stays local and is not pushed to the **Backend**.
 - **Promotion** rejects a `triage` **Ticket**, which must be **Accepted**
@@ -1107,8 +1106,7 @@ _Avoid_: ticket, tickets
 - Combining status changes and worktree creation in **Start** was considered — resolved: **Start** marks work active; **`tk`** does not create worktrees, leaving `git worktree` to the harness (ADR-0022).
 - Static agent workflow dumps were considered — resolved: **Prime** composes a
   project-aware briefing whose sections reflect the current **Repository
-  Store** (ADR-0052).
-- Configurable worktree root and layout were considered for v1 (ADR-0007) — superseded: **`tk`** no longer creates worktrees (ADR-0022).
+  Store** (ADR-0020).
 - Naming the **Epic**-narrowing concept **Filter** was considered — resolved: **Scope** is the term, because it bounds **Effective Priority** propagation and changes which **Ticket** **`tk next`** picks, not merely which rows **`tk list`** shows; "filter" is the verb **`tk list`** performs (ADR-0022).
 - Defaulting item commands from **Scope** was considered — resolved: **Scope** is not an implicit item target; commands that inspect, update, or promote a specific item require an explicit **Display ID** in v1.
 - A separate `tk list --parent <id>` filter flag was considered — resolved: the positional **Scope** argument subsumes it, since the **Parent Argument** and a **Scope** both resolve to a **Container** and return the same rows; `--parent` stays the **Parent Argument** flag on `tk add` (ADR-0022).
@@ -1132,18 +1130,11 @@ _Avoid_: ticket, tickets
 - Comment, label, and assignee mutations were considered for v1 — resolved: Comments are deferred to gh-43; **tk** models neither labels nor assignees, and a **Backend Adapter** encodes a typed field through a **Reserved Representation** instead (ADR-0049).
 - A **Backend**-visible representation of **Work State** — a reserved label, a GitHub Projects status, a Jira transition — was considered (gh-68) — resolved: **Work State** stays a **Local Field** on every **Backend**, because it states what this **Repository Store** is doing while a **Backend**'s in-progress state says what someone is doing (ADR-0049).
 - Event sourcing was considered for current state — resolved: the **Repository Store** stores current state, and the **Mutation Log** acts as an outbox for backend replay.
-- Searching body text in **`tk search`**, by default or behind a `--body` flag, was considered (tk-79) — resolved: **`tk search`** matches title text only; body/content search is a separate, deferred **`tk grep`** whose default output renders **`tk show`**-style match context. A body-only hit has no provenance slot in a reused **`tk list`** row and would read as a false positive (ADR-0025).
-- Matching **Display IDs** and **Aliases** in **`tk search`** (exact + prefix, the original tk-79 framing) was considered — resolved: dropped. Exact-identifier lookup duplicates **`tk show`** and prefix recall is thin against short sequential **Display IDs**; search's distinct value is fuzzy title recall (ADR-0025).
+- Title lookup and line-context search use separate commands because a title
+  row cannot explain a hit in the body (ADR-0026).
 - Honouring `TK_SCOPE` in **`tk search`** was considered — resolved: search is a whole-**Repository Store** lookup; silently narrowing it to an ambient Epic would hide the searched-for item, the hidden-state smell ADR-0022 rejected.
-- The **`tk grep`** matching model — literal substring, regular expression, FTS5 full-text, or Levenshtein/fuzzy — was considered (tk-113) — resolved: **regular expression** by default. Literal is a trap (the default cannot be flipped to regex later without changing the meaning of `.`/`*`/`(`/`|`); regex is a strict superset that degrades to literal for metacharacter-free patterns. FTS5 and fuzzy produce ranked/scored output that cannot inhabit **`tk grep`**'s deterministic line-context block, so both are reserved for future ranked **`tk search`** recall modes (ADR-0026).
-- A relevance/edit-distance ordering for **`tk grep`** was considered — resolved: **`tk grep`** orders matches by creation and never ranks, because ranked output is incompatible with streaming one matched item to stdout at a time and belongs to the **Search** family, not **Grep** (ADR-0026).
-- Mirroring the whole **Backend** into the **Repository Store** on every sync — the original tk-34 model — was considered (tk-34) — resolved: tk is a local-first tracker with **opt-in** **Backend** support. **Backend** issues enter only by **Adopt** (or **Promotion**), and **Backend Pull** refreshes just the **Adopted** non-`done` items; tk neither mirrors nor auto-discovers a **Backend**. Mirroring would import an entire tracker (e.g. a 15k-item Jira project) as `accepted` **Backend Tickets**, swamping **`tk next`**, and a fixed pull cap silently drops items past the cap.
+- The opt-in working set keeps unchosen Backend work out of local selection (ADR-0034).
 - Naming the derived bound-to-a-**Backend** state **Backend Intent** was considered — resolved: **Backend Binding**, because GLOSSARY.md already uses "backend intent" for what a **Mutation** records. One phrase cannot name both a record and an item's relationship to a **Backend**; "intent" is something written down to be carried out, "binding" is the relationship itself (ADR-0036).
-- "Epic membership" was used as undefined prose, and GitHub's "sub-issue" as its
-  backend spelling — resolved: **Epic Membership** became a defined
-  term. Because a **Ticket** has at most one **Epic**, it is a property of the
-  **Ticket** rather than an edge named by both ends, so changing it is a
-  **Ticket Mutation** and clearing it names no **Epic** (ADR-0021).
 - A **Sub-ticket** relation beside **Epic Membership**, so a **Ticket** could
   name both an **Epic** and a parent **Ticket**, was considered —
   resolved: one relation, **Containment**, whose **Container** is an **Epic**
@@ -1159,26 +1150,9 @@ _Avoid_: ticket, tickets
   it rejects an unrepresentable **Dependency**, was considered — resolved:
   **Containment** stays local, because losing grouping is not the same failure as a
   backend-backed item exposing an incomplete blocking constraint (ADR-0035).
-- Withdrawing a single **Promotion** rather than its whole **Promotion
-  Operation** was considered (tk-134) — resolved: **Promotion Cancellation** is
-  operation-wide, because cancelling only a `--children` **Epic** would still
-  create every child upstream as a bare **Ticket**, which is not what abandoning
-  that invocation asks for (ADR-0038).
-- Extending **Sync Skip** to accept a **Promotion** was considered (tk-134) —
-  resolved: rejected. **Sync Skip** bypasses one failed **Mutation** during sync;
-  cancellation names an item, spans many **Mutations**, withdraws untried intent
-  as readily as failed intent, and reaches no **Backend** (ADR-0038).
-- Recording withdrawn intent as a **Skipped Mutation** was considered (tk-134) —
-  resolved: a **Cancelled Mutation** is a separate outcome. Reuse would make
-  **Sync Skip**'s own definition untrue and leave the two provenances
-  distinguishable only by whether a **Mutation Failure** happened to be attached
-  (ADR-0038).
-- Refusing to cancel an `applying` **Promotion** was decided first (tk-134) and
-  reversed (tk-147) — resolved: any unresolved **Promotion** may be withdrawn.
-  The refusal rested on avoiding an operation whose **Epic** may exist upstream
-  while its children are gone, but that shape was already accepted, and reported,
-  for an applied **Promotion**; certainty was never what gated a withdrawal
-  (ADR-0039).
+- Cancellation withdraws the whole **Promotion Operation** without Backend
+  access. Withdrawing an unconfirmed creation records an **Abandoned Mutation**
+  because a Backend object may exist (ADR-0039).
 - Naming forced **Promotion Reconciliation** against an unrelated Backend object
   as the last resort out of an **Indeterminate** creation was considered
   (tk-147) — resolved: never. A wrong forced binding is permanent and edits a
@@ -1208,22 +1182,15 @@ _Avoid_: ticket, tickets
   was considered (tk-134) — resolved: no gate. Promoting the item again
   re-snapshots title, body, **Item Status**, and same-**Backend**
   **Containment**, so cancellation is reversible, and friction on the exit of last
-  resort only makes a stopped queue harder to clear (ADR-0038).
+  resort only makes a stopped queue harder to clear (ADR-0039).
 - Letting cancellation leave a withdrawn **Dependency**'s edge local, the way
   **Containment** degrades, was considered — resolved: it refuses
   instead. A backend-bound **Blocked Item** waiting on a **Local** **Blocking
   Item** is the one graph **Promotion** rejects outright, and reaching it by
   withdrawal rather than by **Promotion** does not make it acceptable
-  (ADR-0035, ADR-0038).
-- Gating relationship **Mutations** on **Backend** repository identity rather
-  than **Backend** kind was considered (tk-132) — resolved: a **Repository
-  Store** syncs with one **Backend** repository (ADR-0033), so a
-  cross-repository relationship is a near-always-wrong configuration tk does
-  not police; the external CLI's own failure is the diagnostic. Silently keeping
-  such a relationship local was rejected, since nothing would then tell the user
-  their request was dropped.
+  (ADR-0035, ADR-0039).
 - Whether a `done` **Epic** can still supply grouping context in **List
   Tree** was left open (tk-163, now gh-58) — resolved: **Lifecycle** and
   **Containment** are independent. A done Epic remains the containing
   Epic of its child **Tickets**; showing it as context does not make it
-  matching work. ADR-0025 records the list-view policy.
+  matching work.

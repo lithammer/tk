@@ -8,7 +8,7 @@ on:
 # Per ADR-0011, release builds cross-compile every supported triple on a single
 # Linux host (cargo-zigbuild keeps Zig as the C cross-compiler/linker for the
 # bundled SQLite) and the smoke matrix verifies the artifacts on native runners.
-# ADR-0012 fixes the per-triple linkage. The five-triple matrix is the supported
+# The release matrix defines per-triple linkage. The five-triple matrix is the supported
 # install surface; ARM64 Windows is deferred (ADR-0011 Consequences).
 #
 # Per ADR-0030 the annotated tag is the whole release spec: the tag name drives
@@ -43,7 +43,7 @@ env:
   ZIG_VERSION: "0.16.0"
   CARGO_ZIGBUILD_VERSION: "0.20.1"
   # macOS SDK for cross-linking aarch64-apple-darwin from Linux. A 14.x SDK
-  # targets back to MACOSX_DEPLOYMENT_TARGET=11.0 (ADR-0012); the checksum turns
+  # targets back to MACOSX_DEPLOYMENT_TARGET=11.0 (ADR-0011); the checksum turns
   # a wrong or tampered download into a loud failure instead of a bad artifact.
   MACOS_SDK_VERSION: "14.5"
   MACOS_SDK_SHA256: "6e146275d19f027faa2e8354da5e0267513abf013b8f16ad65a231653a2b1c5d"

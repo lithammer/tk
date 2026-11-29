@@ -7,7 +7,7 @@
 The GitHub Backend Adapter's fixtures and failure classifier draw on live
 `gh` probes and the source for the versions named below. The rule for using
 that evidence is in
-[ADR-0016](../adr/0016-mutation-failure-is-a-flat-classified-record.md).
+[ADR-0009](../adr/0009-sync-failure-taxonomy.md).
 
 - **Base probe gh version:** 2.94.0 (2026-06-10)
 - **Bug Promotion probe gh version:** 2.98.0 (2026-08-20)
@@ -19,7 +19,7 @@ that evidence is in
 
 ## Read / Backend Pull — `gh issue view <n> --json …`
 
-Current Adapter field set: `number,title,body,state,issueType,labels,url`. The
+Field set at the time of this probe: `number,title,body,state,issueType,labels,url`. The
 original issue #1 probe, before the Adapter requested `labels`, returned:
 
 ```
@@ -161,6 +161,30 @@ organization repository has no fallback. The mutation sends exactly one of
 representation as one effect. The Adapter never creates or renames repository
 taxonomy.
 
+### Native fields on personal accounts
+
+On 2026-10-21, `gh` 2.100.0 returned native Issue Types and the Priority and
+Effort starter fields on two personal repositories enrolled in GitHub's
+preview. Both repositories returned the same type and field IDs. These reads
+show what the enrolled account exposed at the time.
+
+The CLI help exposed `--type` and no field flag, and `gh issue view --json
+issueFieldValues` rejected the field name. GraphQL `CreateIssueInput` exposed
+`issueTypeId` and `issueFields` in one operation. Playground issue #25 was
+created with Priority and Effort in that call. On 2026-10-24, clearing Effort
+on playground #26 reported success both when the value existed and when it
+was already unset. The same probe showed an untyped issue could accept
+Effort. These are observations of GitHub's behavior at the time.
+
+### GraphQL transport
+
+In `cli/cli` v2.98.0, `pkg/cmd/api/api.go` reads `--input -` from stdin
+and selects the API host before sending the request. `pkg/cmd/api/http.go`
+chooses that host's GraphQL endpoint. The GraphQL error case in
+`pkg/cmd/api/api_test.go` verifies that `gh` writes the response body to
+stdout and the error to stderr. A nonzero exit can therefore arrive with a
+complete GraphQL response.
+
 ## Relationships — `--parent` / `--remove-parent` / `--remove-sub-issue`
 
 Probed 2026-08-10 on `gh` 2.97.0 before choosing the Epic-membership removal
@@ -188,11 +212,14 @@ value, matching the argv the Adapter builds from stored Backend keys.
   be detected from the exit code. `--remove-sub-issue` names the Epic tk
   expected and therefore leaves a *different* parent attached while reporting
   success; `--remove-parent` clears whichever parent the issue has and
-  converges on tk's cleared `container_id`. The Adapter uses `--remove-parent`
-  (ADR-0021).
-- Read-back of `parent` / `subIssues` is available but unused: Backend Pull
-  stays field-only, so this is the mechanism a future reconciliation slice
-  would build on.
+  converges on tk's cleared `container_id`. The Adapter uses `--remove-parent`.
+
+Later Pull reads `blockedBy` and `parent` through GraphQL for known Issues.
+On 2026-10-26, reads of lithammer/tk#77 and JavaZeroo/termforge#47 included
+closed blockers. On 2026-10-29, a read of lithammer/tk-gh-playground returned
+canonical issue URLs under `parent`. These observations support the adapter's
+read path. [ADR-0056](../adr/0056-backend-pull-reads-back-dependencies-between-bound-items.md)
+gives the rule for what tk imports.
 
 ### Dependencies — `--add-blocked-by` / `--remove-blocked-by`
 

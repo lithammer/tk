@@ -9,7 +9,7 @@
 //!
 //! Expected domain outcomes (item not found, scope misses, etc.) ride on
 //! enum *return values* — `Result::Err` is reserved for genuine SQLite or
-//! discovery faults that should surface as exit-code 3 (ADR-0017). This
+//! discovery faults that should surface as exit-code 3. This
 //! split lets command handlers render the user-facing diagnostic for an
 //! expected miss without having to discriminate against a generic `Err`.
 
@@ -208,7 +208,7 @@ impl Store {
 /// foreign file, future schema) that render at exit 1, the forwarded
 /// discovery failure, and the genuine SQLite faults. The command layer picks
 /// the exit code and phrasing per variant (see `resolver::open_error`);
-/// each `#[error]` string is the stable user-facing line (ADR-0017), so an
+/// each `#[error]` string is the stable user-facing line, so an
 /// arg-free renderer can print it directly.
 #[derive(Debug, Error)]
 pub enum OpenError {
@@ -236,7 +236,7 @@ pub enum OpenError {
     /// because the fault is an upgrade failure, not a plain read.
     #[error("failed to apply pending migrations to the Repository Store")]
     MigrationFailed(rusqlite::Error),
-    /// A forward migration that rebuilds a table (ADR-0028) left a dangling
+    /// A forward migration that rebuilds a table left a dangling
     /// foreign key and rolled back. A backstop for a migration-SQL bug, not a
     /// state a healthy store reaches.
     #[error("a forward migration left a dangling foreign key in table `{0}`")]

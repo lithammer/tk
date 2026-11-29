@@ -1,5 +1,5 @@
 //! Typed data describing what a Backend Adapter can represent under Promotion
-//! (ADR-0036, ADR-0021).
+//! (ADR-0036).
 //!
 //! Pure domain data: no SQLite, subprocess, or rendering. Pure graph analysis
 //! produces [`PromotionRequirements`]; an Adapter resolves those requirements

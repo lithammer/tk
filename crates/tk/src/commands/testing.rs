@@ -73,7 +73,7 @@ impl<'a> Harness<'a> {
 
     /// `Deps` with colour off.
     ///
-    /// Scenario-test default per ADR-0014: both streams stay no-colour so
+    /// Scenario-test default: both streams stay no-colour so
     /// byte-exact output assertions hold without TTY mocking.
     pub fn deps(&mut self) -> Deps<'_> {
         self.deps_with(Styler::plain())

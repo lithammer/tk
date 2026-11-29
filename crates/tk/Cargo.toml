@@ -29,22 +29,16 @@ workspace = true
 [dependencies]
 dirs = "6" # Platform-local user data root (ADR-0053).
 # clap (derive API) owns top-level dispatch and per-command help.
-# ADR-0018 pins this as the dispatch idiom.
 clap = { version = "4", features = ["derive"] }
 
-# Styled output: anstyle defines the palette of named `Style` constants
-# (ADR-0014); anstream::AutoStream wraps the real stdout/stderr so the
-# resolved policy gates SGR codes the styler emits. anstyle's universal
-# `Reset` is intentionally NOT used for our own spans — see the
-# family-specific close logic in `render::styler` for the ADR-0014
-# disjoint-family invariant.
+# anstream wraps the real output streams. The styler closes each SGR family
+# on its own so a nested span does not reset the outer style.
 #
 # The `wincon` default feature is dropped: tk emits SGR only and would
 # never use the wincon SGR → Win32-console-API translation path.
 # Instead, `anstyle-query` is pulled directly so `resolve_styler_from_env`
 # can call `enable_ansi_colors()` on Windows and downgrade legacy
-# (pre-VT) consoles to plain output, matching ADR-0014's "legacy
-# console → no-color" arm.
+# (pre-VT) consoles to plain output.
 anstyle = "1"
 anstream = { version = "1", default-features = false, features = ["auto"] }
 anstyle-query = "1"
@@ -55,7 +49,7 @@ anstyle-query = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 # thiserror covers the typed domain/store/sync layers. anyhow/eyre/color-eyre
-# are declined per ADR-0018 — tk owns its curated stderr contract.
+# are left to test glue so tk owns its public diagnostics.
 thiserror = "1"
 
 # jiff is the date/time library; Andrew Gallant's Temporal-inspired API. tk

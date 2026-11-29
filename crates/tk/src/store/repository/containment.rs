@@ -16,7 +16,7 @@ use crate::store::repository::{current_display_id, dependency};
 
 /// Why a Ticket cannot be held by the named Container. Each variant is an
 /// expected outcome: `tk add` and `tk update` render it at exit 1, and
-/// Backend Pull skips the Containment and warns with it (ADR-0057).
+/// Backend Pull skips the Containment and warns with it (ADR-0056).
 #[derive(Debug, Error)]
 pub enum ContainmentError {
     /// The Ticket names itself.

@@ -178,7 +178,7 @@ pub(crate) struct WithdrawalCandidate {
 
 impl WithdrawalCandidate {
     /// The Item ID this Mutation addresses beyond its own target, per its
-    /// Mutation Type (ADR-0038).
+    /// Mutation Type (ADR-0039).
     pub(crate) fn addressed_counterpart_id(&self) -> Result<Option<String>, serde_json::Error> {
         addressed_counterpart_id(self.mutation_type, &self.payload_json)
     }
@@ -471,7 +471,7 @@ pub enum BackendBindingError {
 /// Mutation for it in a nonterminal state. An `applied` Promotion has already
 /// converted the Item to Backend Origin, and a `cancelled` one is withdrawn
 /// intent, so neither keeps the Item pending — which is the whole of what
-/// returns a cancelled item to Local Backend Binding (ADR-0038).
+/// returns a cancelled item to Local Backend Binding.
 ///
 /// The Backend of a Pending Promotion comes from that Mutation's payload, not
 /// from the configured Remote: the target Backend is intent frozen at commit
@@ -843,7 +843,7 @@ mod tests {
         // `applied` has already moved its Item to Backend Origin and
         // `cancelled` is withdrawn intent; a Local Item behind either is plain
         // Local. A Promotion never reaches `skipped` — the `mutations` CHECK
-        // forbids it (ADR-0038).
+        // forbids it (ADR-0039).
         for state in [MutationState::Applied, MutationState::Cancelled] {
             let conn = open_seeded();
             seed_local_ticket(&conn, "t1", "tk-1");

@@ -18,7 +18,7 @@
 //! shared fields, instead of a second Item appearing for one Backend object
 //! (ADR-0047).
 //!
-//! Per ADR-0032, [`run`] returns `Result<Exit, CommandError>` and the dispatch
+//! [`run`] returns `Result<Exit, CommandError>` and the dispatch
 //! seam frames failures as `tk adopt: <body>`.
 
 use std::fmt::Write as _;
@@ -367,7 +367,7 @@ mod tests {
     }
 
     /// Drive `run` and frame any error exactly as the dispatch seam does
-    /// (ADR-0032: `tk adopt: <body>`), so a test asserts the framed bytes.
+    /// (`tk adopt: <body>`), so a test asserts the framed bytes.
     fn run_rendered(h: &mut Harness<'_>, key: &str) -> Exit {
         let mut deps = h.deps();
         match run(&mut deps, Args { key: key.into() }) {

@@ -1,4 +1,4 @@
-//! `tk search` title-substring lookup (ADR-0025).
+//! `tk search` title-substring lookup (ADR-0026).
 //!
 //! Finds Tickets and Epics whose title contains the query as a
 //! case-insensitive literal substring, across the whole Repository Store
@@ -222,7 +222,7 @@ mod tests {
     fn done_match_still_reports_its_unresolved_blocker() {
         // The store reports `has_unresolved_blocker` truthfully even for a
         // `done` item; suppressing the `⊘` for done rows is the renderer's job
-        // (ADR-0025), not the query's.
+        // (ADR-0026), not the query's.
         let store = open_seeded();
         seed_ticket(
             &store,
@@ -242,7 +242,7 @@ mod tests {
     fn done_match_still_reports_its_pending_mutation() {
         // Same split as `done_match_still_reports_its_unresolved_blocker`: a
         // `done` Backend Item can carry a queued Mutation the Backend has not
-        // received (ADR-0040), and the store reports that truthfully;
+        // received, and the store reports that truthfully;
         // suppressing it for done rows is the renderer's job.
         let store = open_seeded();
         seed_ticket(

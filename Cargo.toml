@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/lithammer/tk"
 
 # Workspace-wide lint posture. `pedantic` is enabled from day one (cheap on
-# greenfield, expensive to retrofit) per ADR-0018. The levels are `deny` so
+# greenfield, expensive to retrofit). The levels are `deny` so
 # `cargo clippy` (and `cargo build` for `[lints.rust]`) hard-fails locally and
 # in CI without needing a `-D warnings` flag on the command line.
 #
@@ -40,7 +40,7 @@ doc_markdown = "allow"
 
 # Typed errors are already `thiserror`-annotated; the function-level
 # `# Errors` section duplicates the `#[error("…")]` strings. Same for
-# `# Panics`: command-side stderr (ADR-0017) is the user-facing failure
+# `# Panics`: command-side stderr is the user-facing failure
 # contract, and library panics are reserved for truly unreachable invariants
 # documented inline. Revisit if we expose tk as a library to third parties.
 missing_errors_doc = "allow"

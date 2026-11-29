@@ -7,7 +7,7 @@ fallible operations. When a SQL column has a CHECK constraint, represent
 its values with a Rust enum whose `text()` method owns the SQL spelling.
 
 When a type depends on evidence from a future Backend Adapter, defer its
-shape until that consumer exists (ADR-0016).
+shape until that consumer exists.
 
 ## Timestamps
 
@@ -18,6 +18,11 @@ check stored bytes may assert raw strings.
 
 In review, check timestamp fields added to read models for `String` or `&str`
 and check that new timestamp reads use the shared parser.
+
+## Store indexes
+
+Name a query whose `EXPLAIN QUERY PLAN` uses the index before adding one.
+Drop an unused index so future table rebuilds do not carry it forward.
 
 ## Shared APIs
 
@@ -36,7 +41,7 @@ Review behavior against GLOSSARY.md, ARCHITECTURE.md, and the relevant ADRs.
 A change's Ticket (`tk show <id>`) records its agreed design; read it before
 flagging a behavior the Ticket chose.
 
-CLI output, exit codes, SQL schema, and ADR-0017 messages are contracts.
+CLI output, exit codes, SQL schema, and stable diagnostics are contracts.
 Change them deliberately. When a change revises a recorded decision,
 update its ADR in the same change.
 

@@ -88,7 +88,7 @@ fn main() -> ExitCode {
         Ok(exit) => exit,
         Err(err) => {
             // Internal/unexpected error: surface the type as a last-resort
-            // diagnostic and exit 3. Per ADR-0017, command-side stderr already
+            // diagnostic and exit 3. Command-side stderr already
             // covers the curated error paths; this fallback only fires when a
             // command bubbles an `io::Error` or `rusqlite::Error` that wasn't
             // mapped.
@@ -103,7 +103,7 @@ fn main() -> ExitCode {
 }
 
 /// Translate tk's resolved [`ColorChoice`] into the `anstream`
-/// equivalent. ADR-0014 keeps tk to SGR escape codes, so [`Always`]
+/// equivalent. tk uses SGR escape codes, so [`Always`]
 /// maps to [`anstream::ColorChoice::AlwaysAnsi`] (which guarantees raw
 /// SGR passthrough on every platform) rather than
 /// [`anstream::ColorChoice::Always`] (which on Windows enables the

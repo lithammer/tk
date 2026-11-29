@@ -23,7 +23,7 @@
 //!
 //! Two shapes are deliberately not modelled as standalone types here:
 //!
-//! - `Diagnostic` — ADR-0018 folds diagnostics into `Result<T, E>`; captured
+//! - `Diagnostic` — typed errors carry diagnostics through `Result<T, E>`; captured
 //!   stderr and SQLite errmsgs ride on typed error payloads instead.
 //! - `MutationFailure` — the persisted record is [`backend_outcome::Failure`]
 //!   rather than a second wrapper with the same fields.

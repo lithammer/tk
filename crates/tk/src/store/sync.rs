@@ -160,7 +160,7 @@ pub struct SkippedDependency {
 }
 
 /// A Containment the Backend lists that Pull did not import, because tk
-/// refuses it (ADR-0057).
+/// refuses it (ADR-0056).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedContainment {
     pub ticket_display_id: String,
@@ -1228,7 +1228,7 @@ pub enum MarkSkippedError {
     /// skipping it would leave those Mutations with no key to apply against.
     ///
     /// Withdrawing a Promotion is operation-wide and spans those Mutations, so
-    /// it is Promotion Cancellation's job, not Sync Skip's (ADR-0038). The
+    /// it is Promotion Cancellation's job, not Sync Skip's (ADR-0039). The
     /// refusal names the command that does it.
     #[error("mutation {0} is a Promotion and cannot be skipped")]
     CannotSkipPromotion(i64),
@@ -1310,7 +1310,7 @@ pub fn mark_mutation_skipped(
     // added later has to answer whether Sync Skip may curate it, instead of
     // landing in a blanket "not failed" refusal nobody decided on.
     //
-    // `failed`-only is ADR-0038's rule. `mutations::transition` refuses every
+    // `failed`-only is ADR-0039's rule. `mutations::transition` refuses every
     // other edge into `skipped` on its own, so this gate is not what holds the
     // edge; it is what names the refusal. A row that reached `transition`
     // instead comes back as `MarkSkippedError::Transition`, which the operator
@@ -1531,7 +1531,7 @@ pub fn unresolved_mutation_counts(conn: &Connection) -> rusqlite::Result<Unresol
     )
 }
 
-/// Count every non-applied Mutation state, including withdrawn intent (ADR-0052).
+/// Count every non-applied Mutation state, including withdrawn intent.
 /// Absent states have no row; an empty result means the Mutation Log is clean.
 pub(crate) fn mutation_state_counts(
     conn: &Connection,
@@ -1542,7 +1542,7 @@ pub(crate) fn mutation_state_counts(
         .collect()
 }
 
-/// Return the Adopted working set's Backend keys after checking that the
+/// Return the working set's Backend keys after checking that the
 /// Store's Backend kind matches the Adapter.
 pub fn working_set_keys(
     conn: &Connection,
@@ -1571,7 +1571,7 @@ pub fn working_set_keys(
 /// Item Class.
 ///
 /// Returns the relationships the Backend lists that the merge skipped
-/// because tk refuses them (ADR-0056, ADR-0057).
+/// because tk refuses them (ADR-0056).
 pub fn merge_backend_refreshes(
     conn: &mut Connection,
     expected_kind: BackendKind,
@@ -1647,7 +1647,7 @@ pub fn merge_backend_refreshes(
         };
         // Pull never imports Work State. A Backend close still clears it as a
         // local consequence, while an open refresh must not undo `tk start`
-        // (ADR-0043, ADR-0021). Title/body shielding does not affect Lifecycle
+        // (ADR-0043). Title/body shielding does not affect Lifecycle
         // or Ticket Kind (ADR-0058). Only Tickets carry Priority and Effort;
         // Selection State does not constrain either field.
         tx.execute(
@@ -1666,7 +1666,7 @@ pub fn merge_backend_refreshes(
     // Every removal and clear above lands before any addition. Dependencies
     // go before Containment, so when both arrive in this Pull and together
     // would close a cycle, Pull drops the Containment, which costs only
-    // grouping (ADR-0057).
+    // grouping (ADR-0056).
     let skipped = SkippedRelationships {
         dependencies: add_backend_edges(&tx, &additions, now)?,
         containments: set_backend_containers(&tx, &containments)?,
@@ -1681,12 +1681,12 @@ struct QueuedContainer {
     ticket_id: String,
     container_id: String,
     /// Put back if tk refuses `container_id`, so a refused parent leaves a
-    /// Local Container as it was (ADR-0057).
+    /// Local Container as it was (ADR-0056).
     local: Option<String>,
 }
 
 /// Bring one refreshed Ticket's Containment in line with the Backend
-/// (ADR-0057): clear a bound Container the Backend no longer lists, and queue
+/// (ADR-0056): clear a bound Container the Backend no longer lists, and queue
 /// in `containments` a bound Container it lists that tk lacks. A Local
 /// Container stays until the Backend lists a bound one, which replaces it.
 ///
@@ -1888,7 +1888,7 @@ struct LocalShields {
     /// shields (ADR-0056).
     dependencies: HashSet<(String, String)>,
     /// Tickets whose unresolved Containment Mutation shields their Container
-    /// (ADR-0057).
+    /// (ADR-0056).
     containers: HashSet<String>,
 }
 
@@ -2140,7 +2140,7 @@ pub enum ClearRemoteError {
     WouldOrphan(i64),
     /// The same refusal with a Promotion among the in-flight rows. Sync Skip
     /// refuses a Promotion, so the guidance names the operation that can
-    /// actually clear it (ADR-0038).
+    /// actually clear it (ADR-0039).
     #[error(
         "{count} pending or failed Mutation(s) would be orphaned, including Promotion Mutation {promotion}; resolve them before clearing the Remote. Run 'tk promote cancel <id>' to withdraw a Promotion Operation the Backend will never accept"
     )]
@@ -2813,7 +2813,7 @@ mod tests {
 
     /// GitHub cannot hold a Local Container, so a Pull that lists no parent
     /// must keep it. If this fails, every sync drops the Local Container of
-    /// a Backend Ticket (ADR-0057).
+    /// a Backend Ticket (ADR-0056).
     #[test]
     fn pull_keeps_a_local_container_when_the_backend_lists_no_parent() {
         let mut conn = open_seeded();
@@ -2851,7 +2851,7 @@ mod tests {
 
     /// An unresolved Containment Mutation shields the Ticket's whole
     /// Containment. If this fails, Pull moves the Ticket while its own move
-    /// waits to apply, and the next Apply moves it back (ADR-0057).
+    /// waits to apply, and the next Apply moves it back (ADR-0056).
     #[test]
     fn pull_containment_shield_covers_the_whole_ticket() {
         for mutation_type in [
@@ -3071,7 +3071,7 @@ mod tests {
     #[test]
     fn refresh_priority_shield_follows_unresolved_set_ticket_priority_only() {
         // A pending or failed `set_ticket_priority` keeps the local Priority
-        // against a Backend value (ADR-0054, ADR-0044). Once it is applied or
+        // against a Backend value (ADR-0054, ADR-0058). Once it is applied or
         // skipped the Backend value lands. Moving the type out of the shield
         // in `local_shields` compiles and breaks the first two rows.
         for (state, failure, imported) in [
@@ -4981,7 +4981,7 @@ mod tests {
             let (verdict, why) = match state {
                 MutationState::Failed => (
                     SkipVerdict::Bypassed,
-                    "a certified rejection is the one state Sync Skip curates (ADR-0038)",
+                    "a certified rejection is the one state Sync Skip curates (ADR-0039)",
                 ),
                 MutationState::Pending => (
                     SkipVerdict::NotFailed,
@@ -4993,7 +4993,7 @@ mod tests {
                 ),
                 MutationState::Applying | MutationState::Abandoned => (
                     SkipVerdict::Promotion,
-                    "withdrawing a Promotion is Promotion Cancellation's job (ADR-0038)",
+                    "withdrawing a Promotion is Promotion Cancellation's job (ADR-0039)",
                 ),
             };
 
@@ -5400,7 +5400,7 @@ mod tests {
     #[test]
     fn mark_skipped_reports_a_trigger_refusal_as_its_own_invariant_break() {
         // Migrations 015 and 016 have each recreated `items_no_escape_from_done`
-        // from scratch, and the object inventory an ADR-0028 rebuild is checked
+        // from scratch, and the object inventory a rebuild is checked
         // against names triggers without comparing their bodies. A future
         // rebuild that copies an older body therefore drops the ADR-0046
         // conjunct silently. Stand in for that with the bare done-terminal
@@ -5876,7 +5876,7 @@ mod tests {
 
     #[test]
     fn list_default_returns_every_state_but_applied_with_failure_detail() {
-        // A withdrawal is visible without a flag (ADR-0038).
+        // A withdrawal is visible without a flag (ADR-0039).
         let conn = open_seeded();
         seed_log_fixture(&conn);
 

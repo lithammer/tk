@@ -42,7 +42,7 @@ pub struct SyncReport {
     /// fields the Store merges.
     pub pulled_count: usize,
     /// Relationships the Backend lists that Pull left out because tk refuses
-    /// each one (ADR-0056, ADR-0057). The caller warns about each one.
+    /// each one (ADR-0056). The caller warns about each one.
     pub skipped: SkippedRelationships,
     /// Number of Mutations that transitioned to `applied` during this run.
     pub applied_count: usize,
@@ -92,8 +92,8 @@ pub enum RunSyncError {
 /// Command-independent meaning of a [`RunSyncError`].
 ///
 /// The sync engine owns this exhaustive classification under ADR-0009. Command
-/// modules retain their own message bodies and framing under ADR-0017 and
-/// ADR-0032, so categories carry evidence rather than rendered prose.
+/// modules retain their own message bodies so categories carry evidence
+/// rather than rendered prose.
 #[derive(Debug)]
 pub(crate) enum RunSyncErrorCategory<'a> {
     BackendDetail(&'a str),

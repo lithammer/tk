@@ -1,5 +1,7 @@
-//! GitHub Backend Adapter over the `gh` CLI (ADR-0021 fields, ADR-0034 opt-in,
-//! ADR-0054 native Issue Types and issue fields).
+//! GitHub Backend Adapter over the `gh` CLI.
+//!
+//! ADR-0034 defines the Pull working set, ADR-0054 the native taxonomy,
+//! and ADR-0056 the relationship authority.
 //!
 //! Implements [`Adapter`] by shelling out to `gh` through an injected
 //! [`ProcRunner`] (ADR-0031: the real subprocess only in production, a
@@ -9,7 +11,7 @@
 //! Priority and Effort go through GraphQL, because `gh` has no issue field
 //! support.
 //!
-//! Pull is exact-key batching: the engine hands the Adapter the Adopted working
+//! Pull is exact-key batching: the engine hands the Adapter the open working
 //! set, which the Adapter groups by host and reads through bounded GraphQL
 //! operations. There is no issue listing or discovery (ADR-0034).
 
@@ -215,7 +217,7 @@ impl Adapter for GithubAdapter<'_> {
                     "cannot push a target Lifecycle of 'open': v1 has no remote reopen",
                 )),
             },
-            // Relationship sync (ADR-0021, ADR-0055): every arm edits the
+            // Relationship sync (ADR-0056): every arm edits the
             // Mutation's own item, and any counterpart address is resolved
             // store-side onto the operation's identity. All four flags below are native to `gh issue edit` as of
             // `gh` 2.94.0, which the adapter therefore requires; an older `gh`
@@ -866,7 +868,7 @@ struct PullItemError {
 }
 
 /// Preserve the CLI-backed Adapter's environment error contract without
-/// exposing [`crate::proc::ProcError`] through the ADR-0042 transport port.
+/// exposing [`crate::proc::ProcError`] through the private GraphQL transport.
 fn start_failure_as_proc_error(failure: &GraphqlStartFailure) -> crate::proc::ProcError {
     match failure {
         GraphqlStartFailure::Unavailable(_) => crate::proc::ProcError::ExecutableNotFound,
@@ -1118,7 +1120,7 @@ impl GhIssue {
         let status = self.lifecycle()?;
         let blocked_by = blocking_keys(self.number, self.blocked_by)?;
         // The Repository Store clears a bound Container GitHub does not name,
-        // so a response without the key fails the Pull instead (ADR-0057).
+        // so a response without the key fails the Pull instead (ADR-0056).
         let container = self.parent.ok_or_else(|| {
             AdapterReadError::Failed(format!(
                 "#{}: GitHub returned no parent field for it",
@@ -3227,7 +3229,7 @@ mod tests {
 
     /// A null parent reads as none, but a response without the `parent` key
     /// must fail the Pull: the merge clears every bound Container GitHub does
-    /// not name (ADR-0057).
+    /// not name (ADR-0056).
     #[test]
     fn pull_reads_a_null_parent_as_none_and_fails_without_the_key() {
         let pull = |item| {

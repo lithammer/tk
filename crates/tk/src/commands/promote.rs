@@ -16,7 +16,7 @@
 //! Display ID in place and keeps the outgoing one as an Alias, so re-resolving
 //! what was captured before sync is what yields the old-to-new mapping.
 //!
-//! Per ADR-0032, [`run`] returns `Result<Exit, CommandError>` and the dispatch
+//! [`run`] returns `Result<Exit, CommandError>` and the dispatch
 //! seam frames failures as `tk promote: <body>`.
 
 use std::collections::HashSet;
@@ -174,7 +174,7 @@ fn run_retry(deps: &mut Deps<'_>, args: RetryArgs) -> Result<Exit, CommandError>
 /// Withdraw a Promotion Operation.
 ///
 /// Unlike reconcile and retry this opens no Backend Adapter and runs no nested
-/// sync (ADR-0038), so it works with a broken, unimplemented, or already-cleared
+/// sync (ADR-0039), so it works with a broken, unimplemented, or already-cleared
 /// Remote — which is the point of an exit of last resort.
 fn run_cancel(deps: &mut Deps<'_>, args: CancelArgs) -> Result<Exit, CommandError> {
     let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
@@ -337,7 +337,7 @@ fn capability_error(err: AdapterReadError) -> CommandError {
     ))
 }
 
-/// Recovery result vocabulary whose rendering stays verbatim under ADR-0017.
+/// Recovery result vocabulary whose rendering stays verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryAction {
     Reconcile,
@@ -889,7 +889,7 @@ fn recovery_guidance(mutation: &MutationSummary) -> String {
 
 /// Refuse the operation with every preflight finding.
 ///
-/// The seam frames only the first line (ADR-0032), so the headline leads and
+/// The seam frames only the first line, so the headline leads and
 /// each finding follows on its own line, in the order the planner collected
 /// them: Item findings in creation order, then relationship findings in
 /// endpoint order.
@@ -1084,7 +1084,7 @@ fn render_withdrawn_dependency(edge: &UnrepresentableDependency) -> String {
 
 /// Report one withdrawal.
 ///
-/// Enumerate what surprises, count what does not (ADR-0038): every withdrawn
+/// Enumerate what surprises, count what does not (ADR-0039): every withdrawn
 /// Promotion, every Promotion the Backend already accepted, and every withdrawn
 /// Mutation whose target survives — that last group is intent lost for an object
 /// that really exists upstream. Mutations targeting a withdrawn item follow
@@ -1229,7 +1229,7 @@ mod tests {
     }
 
     /// Drive `run` and frame any error exactly as the dispatch seam does
-    /// (ADR-0032: `tk promote: <body>`), so a test asserts the framed bytes.
+    /// (`tk promote: <body>`), so a test asserts the framed bytes.
     fn run_rendered(h: &mut Harness<'_>, id: &str, children: bool) -> Exit {
         let mut deps = h.deps();
         let args = Args {
@@ -1388,7 +1388,7 @@ mod tests {
 
     /// Drive `tk promote cancel` end to end, framing any error as the dispatch
     /// seam does. No Adapter is threaded through, because cancellation opens
-    /// none (ADR-0038).
+    /// none (ADR-0039).
     fn cancel_rendered(h: &mut Harness<'_>, id: &str) -> Exit {
         let mut deps = h.deps();
         match run_cancel(&mut deps, CancelArgs { id: id.into() }) {

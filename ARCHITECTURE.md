@@ -2,10 +2,7 @@
 
 This document maps how the tk codebase is organized — which directory
 owns which role, and the durable invariants the Repository Store preserves.
-It is intentionally compact: per [ADR
-0008](./docs/adr/0008-keep-implementation-doc-compact.md), shipped slice
-checklists should not live here once code, tests, command help, `GLOSSARY.md`,
-and ADRs carry the durable contracts. Onboarding pointers live in
+Onboarding pointers live in
 `README.md`; review conventions live in `CODING_STANDARDS.md`; agent
 navigation lives in `AGENTS.md`; domain vocabulary lives in `GLOSSARY.md`; the
 command reference lives in `tk --help`, `tk <command> --help`, and
@@ -53,7 +50,11 @@ small boundary module after the second caller proves the shape.
   `cli::run_argv`, maps unexpected propagated errors to exit code `3`, and does
   not own command logic.
 - `cli.rs` owns top-level routing only. The `Command` enum is the single place
-  to register a command module; clap derives help text and dispatch from it.
+  to register a command module. Clap derives help text and dispatch from it.
+  Dispatch frames command errors once with `tk <command>:` and maps their
+  exit codes. Keep the stable message body as a literal in the owning error
+  so a reader can find it by exact-string search. The renderer styles the
+  prefix and writes any forwarded subprocess stderr as separate bytes.
 - `commands/<cmd>.rs` owns that command's clap-derive `Args` struct,
   command-specific validation, rendering, and calls into
   store/worktree/git/remote/sync helpers. It also writes its own blank
@@ -75,6 +76,10 @@ small boundary module after the second caller proves the shape.
   infrastructure-free sync contract types shared by `store/`, `remote/`,
   and `sync`. Its relationship planner classifies the resulting graph and
   builds ordered Mutation drafts for both Promotion and Re-Adopt.
+- `render/palette.rs` owns named styles so commands share one palette.
+  The process entry point resolves colour policy once per stream and passes it
+  in `Deps`. Nested styles touch distinct SGR families so closing an inner span
+  leaves the outer span in effect.
 - `proc.rs` captures subprocess output for callers to classify. Commands should
   not stream Git or Backend Adapter subprocess output directly to user writers.
 - `git/` classifies Git discovery outcomes and keeps shared Git diagnostic
@@ -115,7 +120,9 @@ small boundary module after the second caller proves the shape.
 - `remote/` owns the type-erased Backend Adapter trait (mirroring
   `ProcRunner`), the factory that dispatches by configured backend kind, and
   the FakeAdapter used by engine tests. It imports `store/`, `proc`, and
-  `domain/` but never `sync`.
+  `domain/` but never `sync`. GitHub GraphQL uses a private wire
+  transport. It retains response bytes and delivery evidence separately
+  because a failed invocation can still return a creation receipt.
 - `sync.rs` owns the engine that composes Adapter Pull and Apply with the
   store's sync helpers. Single entry point `sync::run_sync`; the engine
   reaches the database only through `store/sync.rs` helpers, never via raw
@@ -185,6 +192,13 @@ Important stable contracts:
 - `schema_migrations` and `PRAGMA user_version` track migrations.
   `schema_migrations` is authoritative and `PRAGMA user_version` mirrors it;
   both are written in the migration's own transaction.
+- A table rebuild opts into foreign keys off before the transaction because
+  dropping the source table would otherwise hit its incoming references.
+  Run `foreign_key_check` before commit and restore enforcement on every exit.
+  Recreate affected indexes and triggers, including triggers on other tables
+  that refer to the temporarily absent table. Before merge, verify a rebuild
+  against a Store one version back. Compare distinct values in each copied
+  column and check that affected schema objects survive.
 - Directories tk creates under the local data root are tightened to `0700`
   where the host has Unix-style permissions. Only a directory tk created in
   that same call is tightened; one that already existed keeps the permissions
@@ -212,8 +226,8 @@ Important stable contracts:
   Ticket holds nothing) and the cycle rule (a Ticket Container must not wait
   on itself) inside the transaction that sets the Container, and owns that
   write for both `tk update` and Backend Pull
-  ([ADR 0055](./docs/adr/0055-a-ticket-can-be-a-container.md),
-  [ADR 0057](./docs/adr/0057-backend-pull-reads-back-containment-between-bound-items.md)).
+  ([Containment](./docs/adr/0055-a-ticket-can-be-a-container.md) and
+  [relationship authority](./docs/adr/0056-backend-pull-reads-back-dependencies-between-bound-items.md)).
 - `plan_members` holds the single local Plan's Ticket identities. Its composite
   foreign key restricts membership to Tickets. `store/repository/plan.rs`
   owns atomic batch validation and a consistent read of members and blockers;
@@ -261,8 +275,7 @@ Important stable contracts:
   operation-wide exit that opens no Adapter, so it is exempt from that ordering
   rule. The `skipped` clause is Mutation-Type-restricted in the same schema, so
   a Promotion never reaches it; whether a Promotion Operation has
-  resolved asks the nonterminal set rather than "not applied" ([ADR
-  0038](./docs/adr/0038-promotion-cancellation-withdraws-an-operation.md)).
+  resolved asks the nonterminal set rather than "not applied" ([ADR-0039](./docs/adr/0039-cancellation-withdraws-an-unobserved-promotion.md)).
   Withdrawing an `applying` Promotion records `abandoned` rather than
   `cancelled`, restricted by its own CHECK clause to Promotion Mutation Types,
   because tk recorded no Backend identity for that creation and may have left an
@@ -367,9 +380,8 @@ bundled SQLite):
 - `aarch64-apple-darwin` — dynamic `libSystem`, `MACOSX_DEPLOYMENT_TARGET=11.0`
 - `x86_64-pc-windows-gnu` — static libgcc with dynamic msvcrt
 
-Cross-compile rationale, linkage choices, and the L2 reproducibility level are
-recorded in [ADR
-0011](./docs/adr/0011-single-host-cross-compile-release.md). Smoke
-verification runs the cross-compiled artifact on a matching native GHA runner
+The reproducibility target is byte-identical builds of the same revision
+with pinned tools. See [ADR-0011](./docs/adr/0011-single-host-cross-compile-release.md)
+for the build decision. Smoke verification runs the cross-compiled artifact on a matching native GHA runner
 through a minimal `tk init / add / list` scenario; smoke failure gates artifact
 upload, so a given GitHub Release may omit a triple whose smoke job failed.

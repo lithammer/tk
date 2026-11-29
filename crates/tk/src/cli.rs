@@ -1,8 +1,8 @@
 //! Top-level CLI dispatch and shared dependencies.
 //!
-//! ADR-0018 names this seam: every command takes a `Deps` view carrying
-//! injectable I/O, clock, runner, RNG, and cwd so command-handler tests can
-//! substitute fakes without touching the global environment.
+//! Commands receive their dependencies through `Deps` so tests can
+//! substitute I/O, time, and subprocess results without changing the
+//! process environment.
 //!
 //! Dispatch + help/version/usage rendering are owned by `clap`'s derive API.
 //! Adding a new command is a matter of appending a variant to `Command` and
@@ -24,16 +24,13 @@ use crate::render::styler::SubStyler;
 
 /// Process exit status returned by every command handler.
 ///
-/// The numeric `code()` values are a frozen contract (ADR-0018, "CLI flags /
-/// stdout-stderr bytes / exit codes"): commands return the semantic variant and
-/// `main` maps it to [`std::process::ExitCode`], so the magic `0`/`1`/`2`
-/// literals never leak into command control flow.
+/// Exit codes are part of the CLI contract. Commands return a semantic
+/// variant and the process boundary maps it to [`std::process::ExitCode`].
 ///
 /// - [`Exit::Ok`] (`0`) — success.
-/// - [`Exit::Failure`] (`1`) — a curated command failure carrying a stderr
-///   diagnostic. A command converted to the ADR-0032 seam returns a
-///   [`CommandError`] that [`run_argv`] frames; an unconverted command writes
-///   the diagnostic itself and returns this directly.
+/// - [`Exit::Failure`] (`1`) — a command failure.
+///   Dispatch frames diagnostics carried by [`CommandError`]. A command
+///   can also report a failed workflow through its normal output.
 /// - [`Exit::NoMatch`] (`1`) — a query subcommand's "no result" verdict, not a
 ///   failure: `tk grep` overloads `1` as the negative half of a `grep -q`-style
 ///   predicate (ADR-0026, ARCHITECTURE.md). Distinct from [`Exit::Failure`]
@@ -68,13 +65,10 @@ impl Exit {
     }
 }
 
-/// A command failure, framed once at the dispatch seam (ADR-0032).
+/// A command diagnostic with its exit disposition.
 ///
-/// A converted command handler returns `Err(CommandError)` instead of writing
-/// its own stderr. The seam ([`run_argv`]) supplies the `tk <command>:` prefix
-/// and the exit code; the variant carries only the message *body* — never the
-/// prefix (ADR-0032 narrows ADR-0017's grep-able unit to the body, which lives
-/// verbatim in each typed error's `#[error]`).
+/// [`run_argv`] supplies the `tk <command>:` frame. Keep the message body
+/// verbatim in the owning error so a reader can find it by exact-string search.
 #[derive(Debug)]
 pub enum CommandError {
     /// Operation failed (exit 1). `tail` carries a subprocess's own stderr
@@ -165,7 +159,7 @@ pub struct Deps<'a> {
     /// Platform-local data root; tests supply an isolated absolute path.
     pub data_root: Option<&'a Path>,
     pub cwd: &'a Path,
-    /// Resolved per-stream colour choice (ADR-0014). Commands emitting
+    /// Resolved per-stream colour choice. Commands emitting
     /// styled output reach for `deps.styler.for_stdout()` /
     /// `for_stderr()` and let the returned `SubStyler` gate emission.
     /// The choice is resolved once at process startup from `NO_COLOR`,
@@ -386,7 +380,7 @@ pub fn run_argv(mut deps: Deps<'_>, argv: &[String]) -> std::io::Result<Exit> {
 
 /// Render a returned [`CommandError`] at the dispatch seam and surface its exit
 /// code. The single place the `tk <command>:` frame is applied for converted
-/// commands (ADR-0032); a successful command's [`Exit`] passes straight
+/// commands; a successful command's [`Exit`] passes straight
 /// through.
 fn finish(deps: &mut Deps<'_>, command: &str, result: Result<Exit, CommandError>) -> Exit {
     match result {

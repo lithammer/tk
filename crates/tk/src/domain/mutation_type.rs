@@ -100,7 +100,7 @@ impl MutationType {
     }
 
     /// Which other item's Backend address this Mutation's delivery has to
-    /// resolve, beyond the target named by `mutations.item_id` (ADR-0038).
+    /// resolve, beyond the target named by `mutations.item_id` (ADR-0039).
     ///
     /// Promotion Cancellation asks this of every Mutation ordered behind a
     /// withdrawn Promotion: one whose counterpart loses its prospective
@@ -130,7 +130,7 @@ impl MutationType {
 }
 
 /// The counterpart role a Mutation's payload names, when its delivery needs
-/// that item's Backend address (ADR-0038).
+/// that item's Backend address (ADR-0039).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressedCounterpart {
     /// The Mutation addresses nothing beyond its own target.
@@ -149,7 +149,7 @@ impl fmt::Display for MutationType {
 
 /// Returned by [`MutationType::from_str`] when the SQL text does not match a
 /// known V1 Mutation kind. Carries the offending value so the caller can
-/// surface a verbatim diagnostic (ADR-0017 message contract).
+/// surface a verbatim diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("unknown mutation_type: {0}")]
 pub struct ParseMutationTypeError(pub String);
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn setting_a_container_addresses_it_and_clearing_does_not() {
-        // The asymmetry ADR-0038 turns on: withdrawing a Container's Promotion
+        // The asymmetry ADR-0039 turns on: withdrawing a Container's Promotion
         // withdraws the sets naming it, while a clear still applies because
         // the Backend clears a 0..1 slot without addressing the Container.
         assert_eq!(

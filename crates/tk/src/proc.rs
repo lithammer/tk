@@ -1,6 +1,6 @@
 //! Subprocess runner abstraction shared by every command that shells out.
 //!
-//! ADR-0018 models the subprocess seam as a Rust trait. Every
+//! Every
 //! subprocess in tk (git / gh / acli / curl) flows through this seam so tests
 //! can substitute a `FakeRunner` without per-call-site changes.
 

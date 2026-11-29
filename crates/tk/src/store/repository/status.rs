@@ -41,7 +41,7 @@ pub struct StatusChangedItem {
 ///
 /// This is the COMMAND-FACING surface: `commands::item_status` calls both
 /// writers, so every variant is reachable where it is matched, and the render
-/// match holding the ADR-0017 byte-identity contracts stays single-sourced.
+/// match holding the stable diagnostic bytes stays single-sourced.
 /// The Work State writer raises the narrower
 /// [`super::work_state::SetWorkStateError`], which flattens into this one.
 #[derive(Debug, thiserror::Error)]
@@ -62,12 +62,12 @@ pub enum SetStatusError {
     #[error("item is already done")]
     AlreadyClosed(ItemClass),
     /// Refused: cannot start a `triage` Ticket — only `accepted` work becomes
-    /// `active` (ADR-0029). The Ticket must be accepted first. Produced only by
+    /// `active` (ADR-0027). The Ticket must be accepted first. Produced only by
     /// the [`WorkState::Active`] target.
     #[error("triage Ticket cannot be started")]
     TriageNotStartable,
     /// Refused: cannot start a `parked` Ticket — only `accepted` work becomes
-    /// `active` (ADR-0029). The Ticket must be unparked first. Produced only by
+    /// `active` (ADR-0027). The Ticket must be unparked first. Produced only by
     /// the [`WorkState::Active`] target.
     #[error("parked Ticket cannot be started")]
     ParkedNotStartable,

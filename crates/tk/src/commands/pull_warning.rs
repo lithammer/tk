@@ -2,7 +2,7 @@
 //!
 //! A warning follows a Pull that committed, so the dispatch seam, which frames
 //! only failures, does not frame it; each line carries its own `tk <command>:`
-//! prefix (ADR-0032).
+//! prefix.
 
 use std::io::Write;
 
@@ -15,7 +15,7 @@ use crate::store::sync::{SkippedContainment, SkippedDependency, SkippedRelations
 use crate::sync::{self, RunSyncError, SyncReport};
 
 /// Run one sync, then warn about each relationship the Backend lists that
-/// Pull did not import because tk refuses it (ADR-0056, ADR-0057).
+/// Pull did not import because tk refuses it (ADR-0056).
 pub(crate) fn sync_and_warn<W: Write + ?Sized>(
     stderr: &mut W,
     command: &str,

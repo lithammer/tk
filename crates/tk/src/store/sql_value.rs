@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn from_sql_rejects_the_other_axis_spelling() {
         // Neither axis may quietly accept the other's spelling. `active` is
-        // what leaves `items.status` at migration 011, and an ADR-0028 rebuild
+        // what leaves `items.status` at migration 011, and a rebuild
         // that copied the old column verbatim is how `open` would reach
         // `work_state`. Both must decode as corruption, not as a valid value.
         let err = Lifecycle::column_result(ValueRef::Text(b"active")).unwrap_err();

@@ -20,7 +20,7 @@ use crate::store::repository::{ResolvedItemRef, Store};
 /// Container without the agent restating it on each call.
 const SCOPE_ENV: &str = "TK_SCOPE";
 
-/// Invalid input can be shown as context; a failed Store read cannot (ADR-0052).
+/// Invalid input can be shown as context; a failed Store read cannot (ADR-0020).
 #[derive(Debug, thiserror::Error)]
 pub enum ScopeError {
     #[error("scope '{0}' is not a known Display ID or Alias")]
@@ -40,7 +40,7 @@ impl From<ScopeError> for CommandError {
     }
 }
 
-/// Resolve the active Scope for a command (ADR-0032).
+/// Resolve the active Scope for a command.
 ///
 /// Reads the `<epic-id>` `arg` if present, else `TK_SCOPE`, else `None`, then
 /// resolves it as a Container. `Ok(None)` means no Scope was supplied.

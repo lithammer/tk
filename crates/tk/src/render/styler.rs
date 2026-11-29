@@ -5,13 +5,13 @@
 //! [`Styler::for_stdout`] / [`Styler::for_stderr`] and treat the returned
 //! [`SubStyler`] as the policy-aware emitter. The choice is resolved once
 //! at startup from the env/TTY chain and threaded through `Deps`; commands
-//! never re-resolve it. See ADR-0014.
+//! never re-resolve it.
 //!
 //! ## Disjoint-family close
 //!
 //! [`anstyle::Style::render_reset`] emits the universal `\x1b[0m` reset,
 //! which would clobber any outer span and silently break the
-//! disjoint-family nesting invariant ADR-0014 records. The [`Close`]
+//! disjoint-family nesting rule. The [`Close`]
 //! adapter emits family-specific SGR closes ([`Effects::BOLD`] /
 //! [`Effects::DIMMED`] → `22`, foreground colour → `39`, …) in reverse
 //! order of open so a multi-family style still nests safely.
@@ -22,22 +22,20 @@ use anstyle::{Effects, Style};
 
 /// Whether styled output is emitted for one stream.
 ///
-/// ADR-0014 ties tk to SGR escape codes only; the legacy Windows console
-/// path is therefore treated as plain output ([`ColorChoice::Never`])
-/// rather than carried as a third variant.
+/// tk emits SGR or plain output. Legacy Windows consoles use plain output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorChoice {
     /// Emit raw SGR escape codes.
     Always,
     /// Suppress SGR — the wrap/open/close path returns plain text and
     /// empty byte sequences. Scenario tests assert against this value
-    /// (the harness defaults TTY detection to false per ADR-0014).
+    /// (the harness defaults TTY detection to false).
     Never,
 }
 
 /// Resolve the per-stream colour choice from the env/TTY inputs.
 ///
-/// Precedence (matching ADR-0014's documented chain):
+/// Precedence:
 ///
 /// 1. `NO_COLOR` (any non-empty value) → [`ColorChoice::Never`].
 /// 2. `CLICOLOR_FORCE` (any non-empty value) → [`ColorChoice::Always`].
@@ -58,10 +56,8 @@ pub fn resolve_choice(no_color: bool, clicolor_force: bool, is_tty: bool) -> Col
     }
 }
 
-/// Honour ADR-0014's "legacy console → no-color" arm: an [`Always`]
-/// choice on a TTY that cannot render SGR escapes downgrades to
-/// [`Never`] so the user sees plain text rather than literal `^[[NNm`
-/// bytes.
+/// Use plain text when a TTY cannot render SGR escapes, even when the
+/// requested policy is [`Always`].
 ///
 /// `vt_enabled` is the result of `anstyle_query::windows::enable_ansi_colors()`
 /// (or any equivalent VT-mode probe) — `None` on non-Windows or when
@@ -107,10 +103,8 @@ pub fn apply_terminal_capability(
 /// Build a [`Styler`] from the current process env (`NO_COLOR`,
 /// `CLICOLOR_FORCE`) and per-stream `IsTerminal` probes, then apply
 /// platform-specific terminal-capability downgrades so legacy Windows
-/// consoles without VT support see plain output (ADR-0014's
-/// legacy-console → no-color arm). The process entrypoint calls this
-/// once before locking stdout/stderr; commands receive the resolved
-/// value via `Deps`.
+/// consoles without VT support see plain output. Resolve once in the process
+/// entry point and pass the result to commands in `Deps`.
 #[must_use]
 pub fn resolve_styler_from_env() -> Styler {
     use std::io::IsTerminal;
@@ -253,7 +247,7 @@ impl fmt::Display for Styled<'_> {
 /// Family-specific SGR close adapter. Emits the per-family close codes
 /// matching the attributes set on the wrapped [`Style`], in reverse
 /// order of [`Style`]'s `Display` impl so nested spans still close
-/// inside-out. ADR-0014's disjoint-family invariant means well-written
+/// inside-out. The disjoint-family rule means well-written
 /// palette entries land in a single family and the output is the same
 /// single SGR pair the renderer would write by hand.
 #[derive(Debug, Clone, Copy)]
@@ -347,7 +341,7 @@ mod tests {
     #[test]
     fn capability_downgrade_forces_never_on_legacy_console() {
         // Legacy cmd.exe: TTY but VT could not be enabled and TERM
-        // doesn't advertise ANSI. ADR-0014 demands plain output.
+        // doesn't advertise ANSI. Expect plain output.
         assert_eq!(
             apply_terminal_capability(ColorChoice::Always, true, Some(false), false),
             ColorChoice::Never,
@@ -555,7 +549,7 @@ mod tests {
         Case {
             // Bright-black foreground, NOT dim: its close must be `39`
             // (reset foreground), not `22`, so nesting inside the dimmed
-            // BLOCKED_ROW span leaves the row dim intact (ADR-0014).
+            // BLOCKED_ROW span leaves the row dim intact.
             name: "selection_badge",
             style: palette::SELECTION_BADGE,
             on_open: "\x1b[90m",
@@ -656,7 +650,7 @@ mod tests {
         }
     }
 
-    /// ADR-0014's disjoint-family invariant, asserted pairwise.
+    /// The disjoint-family rule, asserted pairwise.
     ///
     /// A span's close resets its own SGR families to default; it cannot
     /// restore a value an enclosing span set. So an entry used to bracket a
@@ -715,7 +709,7 @@ mod tests {
                 assert!(
                     clash.is_empty(),
                     "`{}` shares {clash:?} with outer span `{outer_name}`: its \
-                     close would cancel the outer style mid-row (ADR-0014)",
+                     close would cancel the outer style mid-row",
                     case.name,
                 );
             }
