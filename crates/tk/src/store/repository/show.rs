@@ -101,15 +101,15 @@ pub struct ItemDetail {
     pub mutations: Vec<ItemMutation>,
 }
 
-/// Read one item's full current state. Returns `Ok(None)` when the
-/// supplied Display ID or Alias does not resolve.
+/// Read an item's detail from one Store snapshot. Returns `Ok(None)` when
+/// the supplied Display ID or Alias does not resolve.
 pub fn show_item(store: &Store, display_arg: &str) -> Result<Option<ItemDetail>, rusqlite::Error> {
-    let Some(reference) = resolve_item_ref(&store.conn, display_arg)? else {
+    let tx = store.conn.unchecked_transaction()?;
+    let Some(reference) = resolve_item_ref(&tx, display_arg)? else {
         return Ok(None);
     };
 
-    let row = store
-        .conn
+    let row = tx
         .query_row(
             concat!(
                 "select display_value, item_class, ticket_kind, priority, selection_state, title, \
@@ -163,16 +163,16 @@ pub fn show_item(store: &Store, display_arg: &str) -> Result<Option<ItemDetail>,
 
     let parent = container_id
         .as_deref()
-        .map(|cid| read_item_summary_by_id(&store.conn, cid))
+        .map(|cid| read_item_summary_by_id(&tx, cid))
         .transpose()?
         .flatten();
 
-    let children = read_children(&store.conn, &reference.id)?;
-    let blocked_by = read_blocked_by(&store.conn, &reference.id)?;
-    let blocking = read_blocking(&store.conn, &reference.id)?;
-    let external_blockers = read_external_blockers(&store.conn, &reference.id)?;
-    let former_backend_identities = read_former_backend_identities(&store.conn, &reference.id)?;
-    let mutations = read_mutations(&store.conn, &reference.id)?;
+    let children = read_children(&tx, &reference.id)?;
+    let blocked_by = read_blocked_by(&tx, &reference.id)?;
+    let blocking = read_blocking(&tx, &reference.id)?;
+    let external_blockers = read_external_blockers(&tx, &reference.id)?;
+    let former_backend_identities = read_former_backend_identities(&tx, &reference.id)?;
+    let mutations = read_mutations(&tx, &reference.id)?;
 
     Ok(Some(ItemDetail {
         has_pending_promotion,
@@ -350,12 +350,15 @@ fn item_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummar
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::FakeClock;
     use crate::store::migrations;
+    use crate::store::repository::update::{FieldEdit, UpdateRequest, update_item};
     use crate::store::testing::{
         FixtureItem, FixtureMutation, insert_dependency, insert_external_blocker,
         insert_fixture_item, insert_fixture_mutation,
     };
     use rusqlite::Connection;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
     fn open_seeded() -> Store {
         let mut conn = Connection::open_in_memory().expect("open :memory:");
@@ -458,6 +461,69 @@ mod tests {
                 .map(|c| c.display_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["tk-2", "tk-3"]
+        );
+    }
+
+    #[test]
+    fn child_priority_agrees_across_sections_during_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tk.db");
+        let mut conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "wal").unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        migrations::apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
+        let store = Store::for_test(conn);
+        seed_epic(&store, "epic", "tk-1", 1);
+        insert_fixture_item(
+            &store.conn,
+            FixtureItem {
+                id: "child",
+                display: "tk-2",
+                title: "Child",
+                priority: Some("P3"),
+                container_id: Some("epic"),
+                created_seq: 2,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        insert_dependency(&store.conn, "child", "epic").unwrap();
+
+        let mut writer = Some(Store::for_test(Connection::open(&path).unwrap()));
+        // SQLite prepares the Dependency query after Show reads the children.
+        store.conn.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "dependencies",
+                    ..
+                }
+            ) && let Some(mut writer) = writer.take()
+            {
+                update_item(
+                    &mut writer,
+                    &FakeClock::new(1_900_000_000_000),
+                    UpdateRequest {
+                        id: "child",
+                        priority: FieldEdit::Set(Priority::P1),
+                        ..UpdateRequest::default()
+                    },
+                )
+                .expect("commit the Priority change during Show");
+            }
+            Authorization::Allow
+        }));
+
+        let detail = show_item(&store, "tk-1").unwrap().unwrap();
+        assert_eq!(
+            detail.children[0].priority, detail.blocked_by[0].priority,
+            "Show must report the same Priority for the child and blocker"
+        );
+        let next = show_item(&store, "tk-1").unwrap().unwrap();
+        assert_eq!(
+            next.children[0].priority,
+            Some(Priority::P1),
+            "the Priority change must be visible in the next Show"
         );
     }
 

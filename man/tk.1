@@ -473,22 +473,24 @@ filters by item class \(em it shows Epics instead of Tickets.
 .I epic-id
 is a Scope \(em it narrows the listing to one Epic or Ticket Container and the Tickets it holds.
 .PP
-A Ticket row shows its Priority as
-.BR "● P2" .
-When the Ticket has an Effort, the Priority gains
-.BR /L ,
-.BR /M ,
+A Ticket row puts Priority and Effort in one badge, such as
+.BR "[P2/L]" .
+With one field set, the row shows a badge such as
+.B "[P2]"
 or
-.B /H
-for low, medium, or high, as in
-.BR "● P2/L" .
-Unset Priority appears as
-.BR "● unset" ,
-or
-.B "● unset/L"
-with low Effort, in any Selection State.
+.BR "[L]" .
+Effort uses
+.BR L ,
+.BR M ,
+and
+.B H
+for low, medium, and high.
+Rows with neither field set omit the badge.
 Rows in search, plan, and prime, and the related
 Item rows in show, use the same form.
+Each of these rows places
+.B "●"
+before the title.
 .PP
 When a Scope is active,
 .B tk list
@@ -579,7 +581,7 @@ prints:
 .PP
 .RS 4
 .nf
-○ project-1 ● P2 ~ [pending promotion] Investigate flaky login retry
+○ project-1 [P2] ~ [pending promotion] ● Investigate flaky login retry
 --------------------------------------------------------------------------------
 Total: 1 item (1 open)
 
@@ -948,9 +950,9 @@ marker \(em closing it locally does not mean the Backend agrees yet:
 .PP
 .RS 4
 .nf
-○ project-1 [epic] Auth rework
-◐ project-2 ● P2 Add auth middleware
-✓ project-3 ● P2 ~ Auth token refresh
+○ project-1 [epic] ● Auth rework
+◐ project-2 [P2] ● Add auth middleware
+✓ project-3 [P2] ~ ● Auth token refresh
 --------------------------------------------------------------------------------
 Total: 3 items (1 open, 1 active, 1 done)
 

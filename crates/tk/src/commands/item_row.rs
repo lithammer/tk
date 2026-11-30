@@ -1,13 +1,6 @@
-//! Shared item-row rendering for `tk list` and `tk search`, with Ticket
-//! markers also used by the dedicated Plan view.
-//!
-//! Both commands render the same compact, unaligned row — status glyph,
-//! Display ID, optional blocked indicator, priority/effort/kind markers, title —
-//! and the same summary chrome (separator, totals, status/blocked legend).
-//! `tk list` walks a List Tree and passes a tree prefix per row; `tk search`
-//! lays its matches out flat with an empty prefix. Keeping the
-//! row and chrome here means a single source of truth, so list output can
-//! never drift from search output.
+//! Shared rows and summaries for `tk list` and `tk search`.
+//! `tk plan` and related rows in `tk show` share the title separator and
+//! the Priority and Effort badge.
 
 use std::io::Write;
 
@@ -34,35 +27,35 @@ pub(crate) fn selection_badge(selection_state: Option<SelectionState>) -> Option
     }
 }
 
-fn priority_token(priority: Option<Priority>, effort: Option<Effort>) -> String {
-    let letter = match effort {
-        None => "",
-        Some(Effort::Low) => "/L",
-        Some(Effort::Medium) => "/M",
-        Some(Effort::High) => "/H",
-    };
-    format!("{}{letter}", priority.map_or("unset", Priority::text))
-}
-
-pub(crate) fn render_ticket_markers<W: Write + ?Sized>(
+pub(crate) fn render_ticket_badges<W: Write + ?Sized>(
     out: &mut W,
     priority: Option<Priority>,
     effort: Option<Effort>,
     kind: Option<TicketKind>,
     styler: SubStyler,
 ) -> std::io::Result<()> {
-    let style = priority.map_or_else(Default::default, palette::priority_style);
-    write!(
-        out,
-        " {} {}",
-        styler.wrap(style, "●"),
-        styler.wrap(style, &priority_token(priority, effort))
-    )?;
+    if let Some(badge) = priority_effort_badge(priority, effort) {
+        let style = priority.map_or_else(Default::default, palette::priority_style);
+        write!(out, " {}", styler.wrap(style, &badge))?;
+    }
 
     if kind == Some(TicketKind::Bug) {
         write!(out, " {}", styler.wrap(palette::KIND_BUG, "[bug]"))?;
     }
     Ok(())
+}
+
+fn priority_effort_badge(priority: Option<Priority>, effort: Option<Effort>) -> Option<String> {
+    let letter = effort.map(|effort| match effort {
+        Effort::Low => "L",
+        Effort::Medium => "M",
+        Effort::High => "H",
+    });
+    match (priority.map(Priority::text), letter) {
+        (Some(priority), Some(letter)) => Some(format!("[{priority}/{letter}]")),
+        (Some(value), None) | (None, Some(value)) => Some(format!("[{value}]")),
+        (None, None) => None,
+    }
 }
 
 /// Pending Promotion label before a compact Item row's title (ADR-0041).
@@ -74,6 +67,17 @@ pub(crate) fn render_pending_promotion<W: Write + ?Sized>(
         out.write_all(b"[pending promotion] ")?;
     }
     Ok(())
+}
+
+pub(crate) fn render_title<W: Write + ?Sized>(
+    out: &mut W,
+    title: &str,
+    has_pending_promotion: bool,
+) -> std::io::Result<()> {
+    out.write_all(b" ")?;
+    render_pending_promotion(out, has_pending_promotion)?;
+    out.write_all("● ".as_bytes())?;
+    sanitize::write_sanitized_line(out, title.as_bytes())
 }
 
 /// Which Mutation marker glyphs [`render_row`] actually put on a row.
@@ -141,7 +145,7 @@ pub(crate) fn render_row<W: Write + ?Sized>(
 
     match row.item_class {
         ItemClass::Ticket => {
-            render_ticket_markers(stdout, row.priority, row.effort, row.ticket_kind, styler)?;
+            render_ticket_badges(stdout, row.priority, row.effort, row.ticket_kind, styler)?;
             if let Some(badge) = selection_badge(row.selection_state) {
                 write!(stdout, " {}", styler.wrap(palette::SELECTION_BADGE, badge))?;
             }
@@ -166,9 +170,7 @@ pub(crate) fn render_row<W: Write + ?Sized>(
         write!(stdout, " {}", styler.wrap(palette::MUTATION_PENDING, "~"))?;
         markers.pending = true;
     }
-    stdout.write_all(b" ")?;
-    render_pending_promotion(stdout, row.has_pending_promotion)?;
-    sanitize::write_sanitized_line(stdout, row.title.as_bytes())?;
+    render_title(stdout, &row.title, row.has_pending_promotion)?;
 
     if show_blocked {
         write!(stdout, "{}", styler.close(palette::BLOCKED_ROW))?;

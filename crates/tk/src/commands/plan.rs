@@ -128,16 +128,14 @@ pub(crate) fn render(
                 styler.wrap(palette::status_style(ticket.status), ticket.status.glyph()),
                 styler.wrap(palette::ID_TICKET, &ticket.display_id)
             )?;
-            item_row::render_ticket_markers(
+            item_row::render_ticket_badges(
                 out,
                 ticket.priority,
                 ticket.effort,
                 Some(ticket.ticket_kind),
                 styler,
             )?;
-            write!(out, " ")?;
-            item_row::render_pending_promotion(out, ticket.has_pending_promotion)?;
-            sanitize::write_sanitized_line(out, ticket.title.as_bytes())?;
+            item_row::render_title(out, &ticket.title, ticket.has_pending_promotion)?;
             if ticket.status != ItemStatus::Done {
                 if let Some(badge) = item_row::selection_badge(Some(ticket.selection)) {
                     write!(out, " {}", styler.wrap(palette::SELECTION_BADGE, badge))?;
@@ -246,7 +244,7 @@ mod tests {
         run(&mut h.deps(), Args { command: None }).unwrap();
         insta::assert_snapshot!(h.out(), @r"
         Waiting
-          ○ tk-1 ● P1 [bug] Title\x1b[31m next [parked] [external blocker: Await\x07 review]
+          ○ tk-1 [P1] [bug] ● Title\x1b[31m next [parked] [external blocker: Await\x07 review]
 
         1 remaining · 0/1 done
         ");
@@ -287,7 +285,7 @@ mod tests {
                 let output = String::from_utf8(colored).unwrap();
                 assert!(output.contains("\x1b[36mtk-1\x1b[39m"), "{output:?}");
                 assert!(output.contains("\x1b[31m[bug]\x1b[39m"), "{output:?}");
-                assert_eq!(output.contains("\x1b[33mP1\x1b[39m"), priority.is_some());
+                assert_eq!(output.contains("\x1b[33m[P1]\x1b[39m"), priority.is_some());
                 assert_eq!(output.contains("\x1b[2m"), status != ItemStatus::Done);
                 let row = output
                     .lines()

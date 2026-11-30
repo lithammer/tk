@@ -85,6 +85,7 @@ regex = { version = "1", default-features = false, features = ["std", "perf-lite
 
 [dev-dependencies]
 tempfile = "3"
+rusqlite = { version = "0.32", features = ["hooks"] }
 # CLI scenarios run the command seam in isolated child processes (ADR-0053).
 # insta captures stdout/stderr/exit; shlex splits command strings.
 # `filters` enables regex redaction (the init refusal surfaces git's

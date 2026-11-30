@@ -103,7 +103,7 @@ fn plan_identifies_pending_promotion_even_when_the_ticket_is_done() {
     run(&store, &["plan", "add", "tk-1"]);
     let output = run(&store, &["plan"]);
     assert!(
-        output.contains("Done\n  ✓ tk-1 ● P2 [pending promotion] Work\n"),
+        output.contains("Done\n  ✓ tk-1 [P2] [pending promotion] ● Work\n"),
         "{output}"
     );
 }
@@ -161,9 +161,9 @@ fn show_labels_each_related_items_own_pending_promotion() {
 
     let output = run(&store, &["show", "tk-2"]);
     for expected in [
-        "tk-1: (Epic) [pending promotion] Epic",
-        "tk-3: [pending promotion] Before",
-        "tk-4: [pending promotion] After",
+        "tk-1 (Epic) [pending promotion] ● Epic",
+        "tk-3 [P2] [pending promotion] ● Before",
+        "tk-4 [P2] [pending promotion] ● After",
     ] {
         assert!(
             output.contains(expected),
@@ -172,10 +172,10 @@ fn show_labels_each_related_items_own_pending_promotion() {
     }
     let output = run(&store, &["show", "tk-1"]);
     assert!(
-        output.contains("tk-2: [pending promotion] Work"),
+        output.contains("tk-2 [P2] [pending promotion] ● Work"),
         "{output}"
     );
-    assert!(output.contains("tk-5: Local"), "{output}");
+    assert!(output.contains("tk-5 [P2] ● Local"), "{output}");
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn recorded_identity_removes_binding_label_while_queued_edits_stay_visible() {
         },
     )
     .unwrap();
-    assert!(run(&store, &["search", "Work"]).contains("~ [pending promotion] Work"));
+    assert!(run(&store, &["search", "Work"]).contains("~ [pending promotion] ● Work"));
     let tx = conn.transaction().unwrap();
     let now = "2026-05-09T00:00:00.000Z";
     crate::store::promotion::apply_receipt(
@@ -249,7 +249,7 @@ fn recorded_identity_removes_binding_label_while_queued_edits_stay_visible() {
     tx.commit().unwrap();
     drop(conn);
     let output = run(&store, &["search", "Work"]);
-    assert!(output.contains("gh-1 ● P2 ~ Work"), "{output}");
+    assert!(output.contains("gh-1 [P2] ~ ● Work"), "{output}");
     assert!(!output.contains("[pending promotion]"), "{output}");
     let output = run(&store, &["show", "tk-1"]);
     assert!(output.starts_with("○ gh-1 · Work\n"), "{output}");
