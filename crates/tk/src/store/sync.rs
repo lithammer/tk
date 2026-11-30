@@ -2116,7 +2116,7 @@ pub enum SetRemoteOutcome {
     Unchanged,
 }
 
-/// Error returned by [`set_remote`].
+/// A failure to configure or restore the Remote.
 #[derive(Debug, Error)]
 pub enum SetRemoteError {
     #[error(transparent)]
