@@ -12,7 +12,7 @@
 //! <reason...>                                                    (done items)
 //!
 //! PARENT / TICKETS / BLOCKED BY / BLOCKING / EXTERNAL BLOCKERS
-//!   <glyph> <status-glyph> <display-id>: [(Epic) ]<title>[ ● <priority>]
+//!   <glyph> <status-glyph> <display-id> [<badges> ]● <title>
 //!
 //! FORMER BACKEND IDENTITIES
 //!   • <backend-kind> <backend-key>
@@ -241,22 +241,17 @@ fn render_sub_row<W: Write + ?Sized>(
     write!(stdout, "  {glyph} ")?;
     write!(
         stdout,
-        "{} ",
-        styler.wrap(palette::status_style(item.status), item.status.glyph())
-    )?;
-    write!(
-        stdout,
-        "{}: ",
+        "{} {}",
+        styler.wrap(palette::status_style(item.status), item.status.glyph()),
         styler.wrap(palette::id_style(item.item_class), &item.display_id)
     )?;
-    if item.item_class == ItemClass::Epic {
-        write!(stdout, "{} ", styler.wrap(palette::KIND_EPIC, "(Epic)"))?;
+    match item.item_class {
+        ItemClass::Epic => write!(stdout, " {}", styler.wrap(palette::KIND_EPIC, "(Epic)"))?,
+        ItemClass::Ticket => {
+            item_row::render_ticket_badges(stdout, item.priority, item.effort, None, styler)?;
+        }
     }
-    item_row::render_pending_promotion(stdout, item.has_pending_promotion)?;
-    sanitize::write_sanitized_line(stdout, item.title.as_bytes())?;
-    if item.item_class == ItemClass::Ticket {
-        item_row::render_ticket_markers(stdout, item.priority, item.effort, None, styler)?;
-    }
+    item_row::render_title(stdout, &item.title, item.has_pending_promotion)?;
     stdout.write_all(b"\n")
 }
 
@@ -534,10 +529,6 @@ mod tests {
             stdout.contains("  Priority: unset \u{b7} Task \u{b7} Created: 2026-05-09 00:00\n  Selection: triage\n"),
             "stdout={stdout:?}"
         );
-        assert!(
-            !stdout.contains('\u{25cf}'),
-            "no priority bullet: {stdout:?}"
-        );
     }
 
     #[test]
@@ -624,7 +615,7 @@ mod tests {
             stdout.contains("  Epic \u{b7} Created: 2026-05-09 00:00\n\nTICKETS\n  \u{2193} "),
             "stdout={stdout:?}"
         );
-        assert!(stdout.contains("tk-2: Child ticket"));
+        assert!(stdout.contains("tk-2 [P2] ● Child ticket"));
     }
 
     #[test]
@@ -793,16 +784,16 @@ mod tests {
         Shipped in PR #42
 
         PARENT
-          ↑ ○ tk-9: (Epic) Parent epic
+          ↑ ○ tk-9 (Epic) ● Parent epic
 
         TICKETS
-          ↓ ○ tk-2: Child ticket ● P2
+          ↓ ○ tk-2 [P2] ● Child ticket
 
         BLOCKED BY
-          → ✓ tk-3: Prerequisite ● P0
+          → ✓ tk-3 [P0] ● Prerequisite
 
         BLOCKING
-          ← ◐ tk-4: Downstream work ● P3
+          ← ◐ tk-4 [P3] ● Downstream work
 
         EXTERNAL BLOCKERS
           • WAITING-ON-123: upstream fix

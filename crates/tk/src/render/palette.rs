@@ -59,12 +59,9 @@ pub const KIND_EPIC: Style = fg(AnsiColor::Magenta);
 /// family — its close (`39`) must not reset the outer dim.
 pub const SELECTION_BADGE: Style = fg(AnsiColor::BrightBlack);
 
-/// A Mutation the Backend failed to apply, rendered as `⚑` beside a list
-/// row's title. Bright red, not the red `KIND_BUG` / `PRIORITY_P0` already
-/// use — sharing their SGR would let the glyph read as one of those badges,
-/// and `⚑`, `[bug]`, and `● P0` can all appear on the same row. A foreground
-/// colour, not `dimmed()`: it renders inside the dimmed `BLOCKED_ROW` span on
-/// a blocked row, so its close (`39`) must not reset the outer dim.
+/// `⚑` marks a failed Mutation. Bright red distinguishes it from
+/// `[bug]` and `[P0]` on the same row. The foreground reset (`39`)
+/// leaves `BLOCKED_ROW` dimming in place.
 pub const MUTATION_FAILED: Style = fg(AnsiColor::BrightRed);
 
 /// A Mutation still queued for the Backend, rendered as `~` beside a list

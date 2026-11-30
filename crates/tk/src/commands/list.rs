@@ -539,7 +539,7 @@ mod tests {
         );
         assert_eq!(code, Exit::Ok);
         let stdout = String::from_utf8(h.stdout).unwrap();
-        assert!(stdout.contains("[epic] Epic"), "stdout={stdout:?}");
+        assert!(stdout.contains("[epic] ● Epic"), "stdout={stdout:?}");
         assert!(!stdout.contains("tk-2"), "stdout={stdout:?}");
     }
 
@@ -655,8 +655,8 @@ mod tests {
         insta::assert_snapshot!(stdout, @"
         Scope: tk-1 (Epic + child Tickets)
 
-        ✓ tk-1 [epic] Epic
-        └── ○ tk-2 ● P2 Child
+        ✓ tk-1 [epic] ● Epic
+        └── ○ tk-2 [P2] ● Child
         --------------------------------------------------------------------------------
         Total: 2 items (1 open, 1 done)
 
@@ -750,8 +750,8 @@ mod tests {
         assert_eq!(code, Exit::Ok);
         let stdout = String::from_utf8(h.stdout).unwrap();
         insta::assert_snapshot!(stdout, @"
-        ○ tk-1 [epic] Open epic
-        └── ○ tk-2 ● P2 ~ Open child
+        ○ tk-1 [epic] ● Open epic
+        └── ○ tk-2 [P2] ~ ● Open child
         --------------------------------------------------------------------------------
         Total: 2 items (2 open)
 
@@ -846,14 +846,12 @@ mod tests {
         let code = run_rendered(&mut h, default_args());
         assert_eq!(code, Exit::Ok);
         let stdout = String::from_utf8(h.stdout).unwrap();
-        // tk-1 carries no Mutation; a marker on its row would mean the
-        // rollup joined on the wrong key. The snapshot below pins its
-        // bytes as `○ tk-1 ● P2 Clean row` with no `~`/`⚑`.
+        // A Mutation marker on tk-1 would mean the rollup joined on the wrong key.
         insta::assert_snapshot!(stdout, @"
-        ○ tk-1 ● P2 Clean row
-        ○ tk-2 ● P2 ~ Pending row
-        ○ tk-3 ● P2 ⚑ Failed row
-        ○ tk-4 ● P2 ⚑ ~ Both markers
+        ○ tk-1 [P2] ● Clean row
+        ○ tk-2 [P2] ~ ● Pending row
+        ○ tk-3 [P2] ⚑ ● Failed row
+        ○ tk-4 [P2] ⚑ ~ ● Both markers
         --------------------------------------------------------------------------------
         Total: 4 items (4 open)
 
@@ -901,7 +899,7 @@ mod tests {
         assert_eq!(code, Exit::Ok);
         let stdout = String::from_utf8(h.stdout).unwrap();
         assert!(
-            stdout.contains("[epic] \u{2691} Epic with unsent work"),
+            stdout.contains("[epic] \u{2691} ● Epic with unsent work"),
             "marker should sit between [epic] and the title: {stdout:?}"
         );
     }
@@ -1044,12 +1042,12 @@ mod tests {
                 .to_owned()
         };
         assert!(
-            line_of("tk-1").contains(" ~ [pending promotion] Edit queued"),
+            line_of("tk-1").contains(" ~ [pending promotion] ● Edit queued"),
             "a queued edit behind a Pending Promotion is genuinely unsent \
              and must still mark: {stdout:?}"
         );
         let promotion_only_line = line_of("tk-2");
-        assert!(promotion_only_line.contains("[pending promotion] Promotion pending"));
+        assert!(promotion_only_line.contains("[pending promotion] ● Promotion pending"));
         assert!(
             !promotion_only_line.contains('~') && !promotion_only_line.contains('\u{2691}'),
             "a Pending Promotion is the Item's own creation, not a queued \
@@ -1121,7 +1119,7 @@ mod tests {
             .lines()
             .find(|l| l.contains("tk-2"))
             .unwrap_or_else(|| panic!("no row for tk-2 in {stdout:?}"));
-        assert!(line.contains(" ~ Open child"), "stdout={stdout:?}");
+        assert!(line.contains(" ~ ● Open child"), "stdout={stdout:?}");
         assert!(
             stdout.contains("Mutations: ~ pending\n"),
             "the child's flags must reach the legend even though its parent \
@@ -1241,7 +1239,7 @@ mod tests {
         insta::assert_snapshot!(stdout, @"
         Sync: Mutation 1 failed on tk-1 (tk sync log 1)
 
-        ○ tk-1 ● P2 [pending promotion] Row
+        ○ tk-1 [P2] [pending promotion] ● Row
         --------------------------------------------------------------------------------
         Total: 1 item (1 open)
 
@@ -1368,7 +1366,7 @@ mod tests {
             assert_eq!(
                 stdout,
                 format!(
-                    "○ tk-2 ● P2 Open row\n--------------------------------------------------------------------------------\nTotal: 1 item (1 open)\n\nStatus: ○ open  ◐ active  ✓ done\nBlocked: ⊘ blocked\n\nMutation Log: {counts}\n"
+                    "○ tk-2 [P2] ● Open row\n--------------------------------------------------------------------------------\nTotal: 1 item (1 open)\n\nStatus: ○ open  ◐ active  ✓ done\nBlocked: ⊘ blocked\n\nMutation Log: {counts}\n"
                 )
             );
         }
@@ -1441,8 +1439,8 @@ mod tests {
         Scope: tk-1 (Epic + child Tickets)
         Sync: Mutation 1 failed on tk-3 (tk sync log 1)
 
-        ○ tk-1 [epic] Epic
-        └── ○ tk-2 ● P2 Child
+        ○ tk-1 [epic] ● Epic
+        └── ○ tk-2 [P2] ● Child
         --------------------------------------------------------------------------------
         Total: 2 items (2 open)
 

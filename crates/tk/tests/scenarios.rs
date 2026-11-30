@@ -141,7 +141,7 @@ fn plan_membership_is_local_and_explicit() {
     assert_eq!(repo.run("plan add plan-1"), "Added to Plan: plan-1\n");
     assert_eq!(
         repo.run("plan"),
-        "Ready\n  ○ plan-1 ● unset First release work\n\n1 remaining · 0/1 done\n"
+        "Ready\n  ○ plan-1 ● First release work\n\n1 remaining · 0/1 done\n"
     );
     assert_eq!(
         repo.run("plan remove plan-1"),
@@ -176,18 +176,18 @@ fn plan_view_covers_every_state_and_ignores_scope() {
     repo.run("plan add plan-1 plan-2 plan-4 plan-5 plan-6 plan-7");
     insta::assert_snapshot!(repo.run_env("plan", &[("TK_SCOPE", "not-an-epic")]), @"
     Ready
-      ○ plan-1 ● unset Ready work
+      ○ plan-1 ● Ready work
 
     In progress
-      ◐ plan-2 ● unset Active work
+      ◐ plan-2 ● Active work
 
     Waiting
-      ○ plan-4 ● unset Blocked work [blocked by plan-3 (outside Plan)]
-      ○ plan-5 ● unset Parked work [parked]
-      ○ plan-6 ● unset Needs triage [triage]
+      ○ plan-4 ● Blocked work [blocked by plan-3 (outside Plan)]
+      ○ plan-5 ● Parked work [parked]
+      ○ plan-6 ● Needs triage [triage]
 
     Done
-      ✓ plan-7 ● unset Finished work
+      ✓ plan-7 ● Finished work
 
     5 remaining · 1/6 done
     ");
@@ -197,7 +197,7 @@ fn plan_view_covers_every_state_and_ignores_scope() {
     repo.run("plan add plan-7");
     insta::assert_snapshot!(repo.run("plan"), @"
     Done
-      ✓ plan-7 ● unset Finished work
+      ✓ plan-7 ● Finished work
 
     0 remaining · 1/1 done
     ");
@@ -731,8 +731,8 @@ fn create_epic_child() {
     Parent: project-1
     ");
     tk!(p, "list", @"
-    ○ project-1 [epic] Feature Epic
-    └── ○ project-2 ● unset Build child Ticket
+    ○ project-1 [epic] ● Feature Epic
+    └── ○ project-2 ● Build child Ticket
     --------------------------------------------------------------------------------
     Total: 2 items (2 open)
 
@@ -756,8 +756,8 @@ fn list_scoped_to_an_epic_fences_the_scope_hint_from_the_tree() {
     tk!(p, "list project-1", @"
     Scope: project-1 (Epic + child Tickets)
 
-    ○ project-1 [epic] Feature Epic
-    └── ○ project-2 ● unset Build child Ticket
+    ○ project-1 [epic] ● Feature Epic
+    └── ○ project-2 ● Build child Ticket
     --------------------------------------------------------------------------------
     Total: 2 items (2 open)
 
@@ -790,8 +790,8 @@ fn list_fences_a_stacked_scope_and_sync_banner_block_from_the_tree() {
     Scope: project-1 (Epic + child Tickets)
     Sync: Mutation 1 failed on project-2 (tk sync log 1)
 
-    ○ project-1 [epic] Feature Epic
-    └── ○ project-2 ● unset ⚑ Build child Ticket
+    ○ project-1 [epic] ● Feature Epic
+    └── ○ project-2 ⚑ ● Build child Ticket
     --------------------------------------------------------------------------------
     Total: 2 items (2 open)
 
@@ -907,7 +907,7 @@ fn show_separates_the_first_section_from_the_header_block() {
       Selection: accepted
 
     PARENT
-      ↑ ○ project-1: (Epic) Big work
+      ↑ ○ project-1 (Epic) ● Big work
     ");
 
     tk!(dated: p, "show project-1", @"
@@ -915,7 +915,7 @@ fn show_separates_the_first_section_from_the_header_block() {
       Epic · Created: [DATE]
 
     TICKETS
-      ↓ ○ project-2: Small step ● unset
+      ↓ ○ project-2 ● Small step
     ");
 }
 
@@ -1106,9 +1106,9 @@ fn plain_list_badges_every_selection_state() {
     p.run("block project-2 project-1"); // triage Ticket carries an unresolved blocker
 
     tk!(p, "list", @"
-    ○ project-1 ● unset Accepted work
-    ○ project-2 ⊘ ● unset [triage] Captured idea
-    ○ project-3 ● unset [parked] Held work
+    ○ project-1 ● Accepted work
+    ○ project-2 ⊘ [triage] ● Captured idea
+    ○ project-3 [parked] ● Held work
     --------------------------------------------------------------------------------
     Total: 3 items (3 open)
 
@@ -1135,7 +1135,7 @@ fn a_ticket_is_started_stopped_restarted_and_then_closed() {
 
     tk!(p, "start project-1", @"Started Ticket: project-1 - Auth rework");
     tk!(p, "list", @"
-    ◐ project-1 ● unset Auth rework
+    ◐ project-1 ● Auth rework
     --------------------------------------------------------------------------------
     Total: 1 item (1 active)
 
@@ -1145,7 +1145,7 @@ fn a_ticket_is_started_stopped_restarted_and_then_closed() {
 
     tk!(p, "stop project-1", @"Stopped Ticket: project-1 - Auth rework");
     tk!(p, "list", @"
-    ○ project-1 ● unset Auth rework
+    ○ project-1 ● Auth rework
     --------------------------------------------------------------------------------
     Total: 1 item (1 open)
 
@@ -1159,7 +1159,7 @@ fn a_ticket_is_started_stopped_restarted_and_then_closed() {
 
     tk!(p, "done project-1", @"Done Ticket: project-1 - Auth rework");
     tk!(p, "search auth", @"
-    ✓ project-1 ● unset Auth rework
+    ✓ project-1 ● Auth rework
     --------------------------------------------------------------------------------
     Total: 1 item (1 done)
 
@@ -1307,8 +1307,8 @@ fn prime_selects_from_the_plan_and_shows_all_progress() {
         "{current}"
     );
     assert!(current.contains("`tk start repo-2`"));
-    assert!(current.contains("◐ repo-4 [epic] Active Epic"));
-    assert!(current.contains("◐ repo-5 ● unset Active child"));
+    assert!(current.contains("◐ repo-4 [epic] ● Active Epic"));
+    assert!(current.contains("◐ repo-5 ● Active child"));
     assert!(current.contains(&p.run("plan")));
     assert!(!current.contains("Unplanned"));
     p.run("block repo-1 repo-3");
@@ -1342,7 +1342,7 @@ fn prime_scope_limits_current_work_but_keeps_the_whole_plan() {
         "{output}"
     );
     assert!(output.contains("Next in Plan within Scope repo-1: repo-2: Child\n"));
-    assert!(output.contains("◐ repo-4 ● unset Busy child"));
+    assert!(output.contains("◐ repo-4 ● Busy child"));
     assert!(!output.contains("Busy outside"));
     assert!(output.contains(&p.run("plan")));
     p.run("plan clear");
@@ -1697,10 +1697,10 @@ fn search_matches_titles_across_statuses() {
     p.run("done project-3 -m 'shipped'");
 
     tk!(p, "search auth", @"
-    ○ project-1 [epic] Auth rework
-    ◐ project-2 ● unset Add auth middleware
-    ✓ project-3 ● unset Auth token refresh
-    ○ project-5 ● unset Auth login form
+    ○ project-1 [epic] ● Auth rework
+    ◐ project-2 ● Add auth middleware
+    ✓ project-3 ● Auth token refresh
+    ○ project-5 ● Auth login form
     --------------------------------------------------------------------------------
     Total: 4 items (2 open, 1 active, 1 done)
 
@@ -1730,7 +1730,7 @@ fn search_requires_a_query_and_double_dash_escapes_it() {
     For more information, try '--help'.
     ");
     tk!(p, "search -- -v", @"
-    ○ project-1 ● unset Investigate the -v verbose flag
+    ○ project-1 ● Investigate the -v verbose flag
     --------------------------------------------------------------------------------
     Total: 1 item (1 open)
 
