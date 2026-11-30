@@ -35,6 +35,11 @@ Only a `main` build may open the live Store: a branch build that adds a
 migration upgrades it on first open, and every older binary then refuses it
 (ADR-0024).
 
+If `scripts/tk-main` reports a newer Store schema after fetching
+`origin/main`, record each pending Ticket edit in the handoff with its
+Ticket ID and exact change. Replay the edits with `scripts/tk-main` when
+a compatible build lands on `origin/main`.
+
 ## Evidence About External Tools
 
 tk shells out to external CLIs, and they are open source — `gh` is `cli/cli`
