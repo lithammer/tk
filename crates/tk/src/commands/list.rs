@@ -70,6 +70,11 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
         .map_err(|err| resolver::open_error(&err))?;
 
+    // Read every part of the view from one snapshot before writing anything.
+    let tx = store
+        .conn()
+        .unchecked_transaction()
+        .map_err(|err| resolver::storage_error(&err))?;
     let scope_item = scope::resolve(&store, args.epic_id.as_deref())?;
 
     let options = ListOptions {
@@ -81,16 +86,12 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
     let rows = list::list_rows(&store, options).map_err(|err| resolver::storage_error(&err))?;
 
-    // Read before writing anything: a storage failure here must not leave a
-    // Scope hint on stdout promising a tree that never arrives.
-    let banner_head = earliest_applicable_mutation(store.conn())
+    let banner_head = earliest_applicable_mutation(&tx)
         .map_err(|err| resolver::storage_error(&err))?
         .filter(banner_worthy);
-
-    // Same read-before-write rule: the trailer is written last, so reading it
-    // where it is written would put a whole List Tree on stdout and then fail.
     let unresolved =
-        unresolved_mutation_counts(store.conn()).map_err(|err| resolver::storage_error(&err))?;
+        unresolved_mutation_counts(&tx).map_err(|err| resolver::storage_error(&err))?;
+    drop(tx);
 
     let out = deps.styler.for_stdout();
 
