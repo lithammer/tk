@@ -1,25 +1,8 @@
-//! `tk adopt` — bring one existing Backend issue into the Repository Store as a
-//! Backend Ticket (ADR-0034: Adopt is the sole Backend → tk intake path in v1).
+//! Bring one Backend issue into the Repository Store (ADR-0034).
 //!
-//! `tk adopt <key>` eagerly fetches the single issue named by `<key>` through
-//! the configured Backend Adapter and inserts it as an `accepted` Backend
-//! Ticket (Display ID `gh-<n>` for GitHub). It is the inverse intake direction
-//! to Promotion and records the Backend's current state without a Mutation.
-//!
-//! `<key>` is the backend-native identifier (a bare issue number for GitHub),
-//! passed to the adapter verbatim — tk does not normalise URLs or `#`-prefixes,
-//! because the command is backend-agnostic and the Adapter owns
-//! canonicalization. The Store checks canonical Backend identity under the
-//! insertion transaction.
-//!
-//! Canonical identity ownership spans former history too: when `<key>`
-//! canonicalizes to a Former Backend Identity, intake is Re-Adopt — the
-//! original Item is rebound to that Backend object and takes its current
-//! shared fields, instead of a second Item appearing for one Backend object
-//! (ADR-0047).
-//!
-//! [`run`] returns `Result<Exit, CommandError>` and the dispatch
-//! seam frames failures as `tk adopt: <body>`.
+//! The Adapter turns a Backend-native key into a canonical identity. The
+//! Store uses that identity to insert an accepted Ticket or restore the Item
+//! that holds the exact Former Backend Identity (ADR-0047).
 
 use std::fmt::Write as _;
 
@@ -29,16 +12,13 @@ use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::resolver;
 use crate::domain::dependency_rule::DependencyRejection;
 use crate::domain::relationship_plan::{RelationshipFinding, RelationshipItem};
-use crate::remote::adapter::AdapterReadError;
-use crate::remote::factory::{self, OpenError as FactoryOpenError};
+use crate::remote::factory;
 use crate::store::sync::{self as store_sync, AdoptOutcome, AdoptStoreError, BackendCohortError};
 
 /// Flags for `tk adopt`.
 #[derive(Debug, ClapArgs)]
 pub struct Args {
-    /// Backend-native key of the issue to adopt (a bare issue number for
-    /// GitHub). Passed to the Backend Adapter verbatim — tk does not normalise
-    /// URLs or `#`-prefixes before Adapter canonicalization.
+    /// Backend issue key (a GitHub issue number or Jira key such as PROJ-123).
     #[arg(value_name = "KEY")]
     pub key: String,
 }
@@ -55,7 +35,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let Some(expected) = store_sync::configured_remote_kind(store.conn())
         .map_err(|err| resolver::storage_error(&err))?
     else {
-        return Err(no_remote());
+        return Err(resolver::no_remote());
     };
     if let Some(row) = store_sync::find_adopted_ticket(store.conn(), expected, &args.key)
         .map_err(adopt_store_error)?
@@ -64,31 +44,27 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         return Ok(Exit::Ok);
     }
 
-    let adapter_opt = match factory::open_configured(store.conn(), deps.runner, deps.cwd) {
-        Ok(adapter) => adapter,
-        Err(err @ FactoryOpenError::NotImplemented) => return Err(CommandError::failure(err)),
-        Err(FactoryOpenError::Storage(err)) => return Err(resolver::storage_error(&err)),
-    };
-    let Some(mut adapter) = adapter_opt else {
-        return Err(no_remote());
-    };
+    let mut adapter = resolver::require_adapter(factory::open_configured(
+        store.conn(),
+        deps.runner,
+        deps.cwd,
+    ))?;
 
-    // Canonicalize the single issue through its Backend Adapter. Adopt does not
-    // trust raw input for idempotence because Backends may accept aliases.
-    // A non-existent issue or a PR (tk-34's guard) surfaces verbatim.
+    // The Adapter can resolve a Backend-native key to a Binding the
+    // Store knows by its canonical key.
     let adopted = adapter
-        .adopt_ticket(&args.key)
-        .map_err(adapter_read_error)?;
+        .read_for_adopt(&args.key)
+        .map_err(CommandError::failure)?;
     let capabilities = match store_sync::readopt_requirements(store.conn(), expected, &adopted)
         .map_err(adopt_store_error)?
     {
         Some(requirements) => adapter
             .resolve_promotion_capabilities(requirements)
-            .map_err(adapter_read_error)?,
+            .map_err(CommandError::failure)?,
         None => crate::domain::promotion_capability::PromotionCapabilities::none(),
     };
 
-    let outcome = store_sync::adopt_backend_ticket(
+    let outcome = store_sync::adopt_backend_item(
         store.conn_mut(),
         expected,
         &mut *deps.rng,
@@ -109,10 +85,6 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         }
     };
 
-    // The Status line carries the allow-closed signal: a closed issue is
-    // adopted as a `done` Backend Ticket
-    // (held out of `tk next`/`tk list` and never refreshed), so `Status: done`
-    // is how Adopt avoids silently inserting an inert Ticket.
     let _ = writeln!(
         deps.stdout,
         "Adopted Ticket: {} - {}",
@@ -126,6 +98,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     } else {
         let _ = writeln!(deps.stdout, "Priority: unset");
     }
+    // Report imported Done status because tk next leaves done Items out.
     let _ = writeln!(deps.stdout, "Status: {}", stored.status);
     Ok(Exit::Ok)
 }
@@ -176,32 +149,16 @@ fn render_readopt(stdout: &mut dyn std::io::Write, report: &store_sync::ReadoptR
     }
 }
 
-/// The no-Remote diagnostic returned when the Adapter factory finds none.
-fn no_remote() -> CommandError {
-    CommandError::failure("no Remote configured; run 'tk remote set <kind>' first")
-}
-
-/// Map an [`AdapterReadError`] to a seam-framed failure.
-///
-/// Both arms preserve the Adapter boundary's body: `Failed` carries the
-/// Backend CLI stderr or Adapter validation diagnostic, while `Env` carries
-/// the subprocess environment failure.
-fn adapter_read_error(err: AdapterReadError) -> CommandError {
-    match err {
-        AdapterReadError::Failed(detail) => CommandError::failure(detail),
-        AdapterReadError::Env(e) => CommandError::failure(e),
-    }
-}
-
 /// Map an [`AdoptStoreError`] to a seam-framed failure.
 fn adopt_store_error(err: AdoptStoreError) -> CommandError {
     match err {
         AdoptStoreError::DisplayIdCollision(id) => CommandError::failure(format!(
             "Display ID '{id}' already claimed by an existing Item"
         )),
-        AdoptStoreError::BackendItemIsEpic(id) => {
-            CommandError::failure(format!("{id} is a Backend Epic, not a Ticket"))
-        }
+        err @ (AdoptStoreError::BackendItemIsEpic(_)
+        | AdoptStoreError::UnknownBackendEpic(_)
+        | AdoptStoreError::BackendDisplayIdChanged { .. }
+        | AdoptStoreError::BackendClassChanged(_)) => CommandError::failure(err),
         AdoptStoreError::RemoteChanged { .. } => CommandError::failure(
             "the configured Remote changed while contacting the Backend; retry 'tk adopt'",
         ),
@@ -337,6 +294,7 @@ mod tests {
         item_axes, item_count, mutation_count,
     };
     use rusqlite::Connection;
+    use serde_json::{Value, json};
 
     fn ok(stdout: &str) -> RunOutput {
         RunOutput {
@@ -613,14 +571,14 @@ mod tests {
     }
 
     #[test]
-    fn jira_remote_is_not_implemented() {
+    fn invalid_jira_remote_config_blocks_adopt() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_remote(
             &conn,
             FixtureRemote {
                 backend_kind: "jira",
-                config_json: r#"{"site":"x","project":"P"}"#,
+                config_json: r#"{"site":"example.atlassian.net","project":"PROJ"}"#,
                 ..FixtureRemote::default()
             },
         )
@@ -629,15 +587,199 @@ mod tests {
         let mut h = Harness::with_seed(&cwd_path, &store, 7);
         expect_git(&h, &store);
 
-        let code = run_rendered(&mut h, "42");
+        let code = run_rendered(&mut h, "PROJ-42");
         assert_eq!(code, Exit::Failure);
         let stderr = String::from_utf8(h.stderr).unwrap();
         assert!(
-            stderr.contains(
-                "tk adopt: the configured Remote's adapter is not implemented in this build"
-            ),
+            stderr.contains("tk adopt: invalid stored Jira Remote configuration"),
             "{stderr}"
         );
+    }
+
+    #[test]
+    fn jira_target_stays_pinned_until_the_last_ticket_is_detached() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        let original = jira_remote_args("example.atlassian.net", "PROJ");
+        let other_project = jira_remote_args("example.atlassian.net", "OTHER");
+        let other_site = jira_remote_args("other.atlassian.net", "PROJ");
+
+        local_command(&mut h, &store, &original, Exit::Ok);
+        let adopted = adopt_jira_issue(&mut h, &store, "PROJ-42", Value::Null, Exit::Ok);
+        assert!(adopted.contains("Status: done"), "{adopted}");
+
+        for changed_target in [&other_project, &other_site] {
+            let error = local_command(&mut h, &store, changed_target, Exit::Failure);
+            assert!(
+                error.contains("Jira target is pinned to example.atlassian.net / PROJ"),
+                "{error}"
+            );
+        }
+
+        local_command(&mut h, &store, &["remote", "clear"], Exit::Ok);
+        assert_eq!(
+            local_command(&mut h, &store, &["remote"], Exit::Ok),
+            "No Remote configured.\n"
+        );
+        let error = local_command(&mut h, &store, &other_project, Exit::Failure);
+        assert!(
+            error.contains("Jira target is pinned to example.atlassian.net / PROJ"),
+            "{error}"
+        );
+
+        local_command(&mut h, &store, &original, Exit::Ok);
+        let remote = local_command(&mut h, &store, &["remote"], Exit::Ok);
+        assert!(remote.contains("example.atlassian.net / PROJ"), "{remote}");
+        local_command(&mut h, &store, &["detach", "PROJ-42"], Exit::Ok);
+        local_command(&mut h, &store, &["remote", "clear"], Exit::Ok);
+        local_command(&mut h, &store, &other_project, Exit::Ok);
+        let remote = local_command(&mut h, &store, &["remote"], Exit::Ok);
+        assert!(remote.contains("example.atlassian.net / OTHER"), "{remote}");
+    }
+
+    #[test]
+    fn jira_adopt_refuses_a_reply_for_a_different_issue_key() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        let remote = jira_remote_args("example.atlassian.net", "PROJ");
+        local_command(&mut h, &store, &remote, Exit::Ok);
+
+        let error = adopt_jira_issue(&mut h, &store, "PROJ-99", Value::Null, Exit::Failure);
+        assert!(
+            error.contains("Jira returned a different issue key (PROJ-99)"),
+            "{error}"
+        );
+        for key in ["PROJ-42", "PROJ-99"] {
+            let error = local_command(&mut h, &store, &["show", key], Exit::Failure);
+            assert!(
+                error.contains("is not a known Display ID or Alias"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn jira_readopt_keeps_the_detached_ticket_when_description_is_unsupported() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        let remote = jira_remote_args("example.atlassian.net", "PROJ");
+        local_command(&mut h, &store, &remote, Exit::Ok);
+        adopt_jira_issue(&mut h, &store, "PROJ-42", Value::Null, Exit::Ok);
+        local_command(&mut h, &store, &["detach", "PROJ-42"], Exit::Ok);
+        local_command(
+            &mut h,
+            &store,
+            &[
+                "update",
+                "tk-1",
+                "--title",
+                "Local title",
+                "--body",
+                "Local notes",
+            ],
+            Exit::Ok,
+        );
+        let before = local_command(&mut h, &store, &["show", "tk-1"], Exit::Ok);
+        let description = json!({
+            "type": "doc",
+            "version": 1,
+            "content": [{
+                "type": "paragraph",
+                "content": [
+                    {"type": "text", "text": "Jira notes"},
+                    {"type": "inlineCard", "attrs": {"url": "https://example.com"}}
+                ]
+            }]
+        });
+
+        let error = adopt_jira_issue(&mut h, &store, "PROJ-42", description, Exit::Failure);
+
+        assert!(
+            error.contains("PROJ-42: unsupported Jira description content"),
+            "{error}"
+        );
+        assert_eq!(
+            local_command(&mut h, &store, &["show", "tk-1"], Exit::Ok),
+            before
+        );
+        let restored = adopt_jira_issue(&mut h, &store, "PROJ-42", Value::Null, Exit::Ok);
+        assert!(
+            restored.contains("Re-adopted Ticket: PROJ-42"),
+            "{restored}"
+        );
+    }
+
+    fn jira_remote_args<'a>(site: &'a str, project: &'a str) -> [&'a str; 9] {
+        [
+            "remote",
+            "set",
+            "jira",
+            "--site",
+            site,
+            "--project",
+            project,
+            "--done-status",
+            "Done",
+        ]
+    }
+
+    fn local_command(
+        h: &mut Harness<'_>,
+        store: &TmpStore,
+        args: &[&str],
+        expected: Exit,
+    ) -> String {
+        expect_git(h, store);
+        run_command(h, args, expected)
+    }
+
+    fn adopt_jira_issue(
+        h: &mut Harness<'_>,
+        store: &TmpStore,
+        returned_key: &str,
+        description: Value,
+        expected: Exit,
+    ) -> String {
+        expect_git(h, store);
+        h.runner.expect(&["twg", "--version"], ok("1.4.8\n"));
+        let reply = json!({
+            "apiVersion": "v2",
+            "command": "jira.workitem.get",
+            "request": {"site": "example.atlassian.net"},
+            "meta": {"sourceMode": "native"},
+            "data": [{
+                "id": "10042",
+                "key": returned_key,
+                "url": format!("https://example.atlassian.net/browse/{returned_key}"),
+                "summary": "Fix login",
+                "description": description,
+                "issuetype": {"name": "Bug", "hierarchyLevel": 0, "subtask": false},
+                "status": {"statusCategory": {"key": "done"}},
+                "project": {"key": "PROJ"}
+            }]
+        });
+        h.runner.expect(
+            &["twg", "jira", "workitem", "get", "PROJ-42"],
+            ok(&reply.to_string()),
+        );
+        run_command(h, &["adopt", "PROJ-42"], expected)
+    }
+
+    fn run_command(h: &mut Harness<'_>, args: &[&str], expected: Exit) -> String {
+        h.stdout.clear();
+        h.stderr.clear();
+        let argv = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let exit = crate::cli::run_argv(h.deps(), &argv).unwrap();
+        let output = format!("{}{}", h.out(), h.err());
+        assert_eq!(exit, expected, "tk {}\n{output}", args.join(" "));
+        h.runner.assert_all_consumed();
+        output
     }
 
     #[test]
@@ -1130,6 +1272,7 @@ mod tests {
             remote::Args {
                 subcommand: Some(remote::Sub::Set(remote::SetArgs {
                     kind: "github".to_owned(),
+                    ..remote::SetArgs::default()
                 })),
             },
         )

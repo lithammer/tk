@@ -15,9 +15,12 @@ use thiserror::Error;
 use crate::cli::CommandError;
 use crate::clock::Clock;
 use crate::proc::ProcRunner;
+use crate::remote::adapter::Adapter;
+use crate::remote::factory::OpenError as AdapterOpenError;
 use crate::store::mutations;
 use crate::store::repository::containment::ContainmentError;
 use crate::store::repository::{self, ResolvedItemRef, Store};
+use crate::store::sync::ReadRemoteError;
 
 /// Errors re-exported from the store layer, where the operations that produce
 /// them live. [`OpenError`] is turned into a [`CommandError`] by [`open_error`];
@@ -62,6 +65,21 @@ pub fn resolve_container(
     arg: &str,
 ) -> Result<ResolvedItemRef, ResolveContainerError> {
     repository::resolve_as_container(store.conn(), arg)
+}
+
+pub(crate) fn require_adapter(
+    opened: Result<Option<Box<dyn Adapter + '_>>, AdapterOpenError>,
+) -> Result<Box<dyn Adapter + '_>, CommandError> {
+    match opened {
+        Ok(Some(adapter)) => Ok(adapter),
+        Ok(None) => Err(no_remote()),
+        Err(AdapterOpenError::Remote(ReadRemoteError::Storage(err))) => Err(storage_error(&err)),
+        Err(err) => Err(CommandError::failure(err)),
+    }
+}
+
+pub(crate) fn no_remote() -> CommandError {
+    CommandError::failure("no Remote configured; run 'tk remote set <kind>' first")
 }
 
 /// Build the [`CommandError`] for an [`OpenError`]. The body is the

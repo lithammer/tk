@@ -147,7 +147,7 @@ impl Adapter for FakeAdapter {
         BackendKind::Github
     }
 
-    fn adopt_ticket(&mut self, _input: &str) -> Result<AdoptedItem, AdapterReadError> {
+    fn read_for_adopt(&mut self, _input: &str) -> Result<AdoptedItem, AdapterReadError> {
         panic!("FakeAdapter: unexpected Adopt call");
     }
 

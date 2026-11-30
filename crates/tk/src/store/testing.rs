@@ -422,8 +422,12 @@ pub fn commit_promotion(conn: &mut Connection, id: &str) {
         .expect("read fixture Remote")
         .is_none()
     {
-        crate::store::sync::set_remote(conn, BackendKind::Github, "{}", "2026-05-09T00:00:00.000Z")
-            .expect("configure fixture Remote");
+        crate::store::sync::set_remote(
+            conn,
+            &crate::store::sync::RemoteConfig::Github,
+            "2026-05-09T00:00:00.000Z",
+        )
+        .expect("configure fixture Remote");
     }
     crate::store::promotion::commit_plan(
         conn,

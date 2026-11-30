@@ -1,12 +1,4 @@
-//! Backend Adapter factory.
-//!
-//! [`open_configured`] reads the singleton Remote's kind via
-//! `configured_remote_kind` and returns the concrete Adapter for it:
-//! [`GithubAdapter`] for `github`, [`OpenError::NotImplemented`] for `jira`
-//! (tk-35). The repository is resolved by `gh` from the command cwd (ADR-0033),
-//! so the adapter is built from the injected runner and cwd rather than from
-//! stored config. The engine's tests bypass the factory and substitute
-//! `crate::remote::fake::FakeAdapter` directly.
+//! Open the Backend Adapter for the configured Remote.
 
 use std::path::Path;
 
@@ -15,37 +7,46 @@ use thiserror::Error;
 
 use super::adapter::Adapter;
 use super::github::GithubAdapter;
-use crate::domain::backend_kind::BackendKind;
+use super::jira::JiraAdapter;
 use crate::proc::ProcRunner;
-use crate::store::sync::configured_remote_kind;
+use crate::store::sync::{ReadRemoteError, RemoteConfig, configured_remote};
 
-/// Error returned by [`open_configured`].
 #[derive(Debug, Error)]
 pub enum OpenError {
     #[error(transparent)]
-    Storage(#[from] rusqlite::Error),
-    /// The configured Remote's backend kind has no Adapter in this build —
-    /// `jira` (tk-35). `tk sync` renders this as a verbatim diagnostic and
-    /// exits 1.
-    #[error("the configured Remote's adapter is not implemented in this build")]
-    NotImplemented,
+    Remote(#[from] ReadRemoteError),
+    #[error("Jira sync is unavailable in this build")]
+    SyncUnavailable,
 }
 
-/// Look up the configured Remote and return an Adapter for it, borrowing the
-/// `runner` and `cwd` the adapter drives `gh` through. Returns `Ok(None)` when
-/// no Remote is configured.
 pub fn open_configured<'a>(
     conn: &Connection,
     runner: &'a dyn ProcRunner,
     cwd: &'a Path,
 ) -> Result<Option<Box<dyn Adapter + 'a>>, OpenError> {
-    let Some(kind) = configured_remote_kind(conn)? else {
-        return Ok(None);
-    };
-    match kind {
-        BackendKind::Github => Ok(Some(Box::new(GithubAdapter::new(runner, cwd)))),
-        // Jira has no adapter yet (tk-35).
-        BackendKind::Jira => Err(OpenError::NotImplemented),
+    Ok(configured_remote(conn)?.map(|config| adapter(config, runner, cwd)))
+}
+
+/// Refuse adoption-only Adapters before the caller drains the Mutation Log.
+pub fn open_configured_for_sync<'a>(
+    conn: &Connection,
+    runner: &'a dyn ProcRunner,
+    cwd: &'a Path,
+) -> Result<Option<Box<dyn Adapter + 'a>>, OpenError> {
+    match configured_remote(conn)? {
+        Some(RemoteConfig::Jira(_)) => Err(OpenError::SyncUnavailable),
+        config => Ok(config.map(|config| adapter(config, runner, cwd))),
+    }
+}
+
+fn adapter<'a>(
+    config: RemoteConfig,
+    runner: &'a dyn ProcRunner,
+    cwd: &'a Path,
+) -> Box<dyn Adapter + 'a> {
+    match config {
+        RemoteConfig::Github => Box::new(GithubAdapter::new(runner, cwd)),
+        RemoteConfig::Jira(config) => Box::new(JiraAdapter::new(config, runner, cwd)),
     }
 }
 
@@ -95,13 +96,13 @@ mod tests {
     }
 
     #[test]
-    fn jira_remote_returns_not_implemented() {
+    fn invalid_stored_jira_config_refuses_to_open() {
         let conn = open_seeded();
         insert_fixture_remote(
             &conn,
             FixtureRemote {
                 backend_kind: "jira",
-                config_json: r#"{"site":"x","project":"P"}"#,
+                config_json: r#"{"site":"example.atlassian.net","project":"PROJ"}"#,
                 ..FixtureRemote::default()
             },
         )
@@ -109,7 +110,7 @@ mod tests {
         let runner = FakeRunner::new();
         assert!(matches!(
             open_configured(&conn, &runner, Path::new("/tmp")),
-            Err(OpenError::NotImplemented)
+            Err(OpenError::Remote(ReadRemoteError::InvalidConfig(_)))
         ));
     }
 }

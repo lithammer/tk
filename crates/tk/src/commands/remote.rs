@@ -1,26 +1,14 @@
-//! `tk remote` — configure the Primary Backend (ADR-0033).
-//!
-//! - `tk remote set github` records that the Primary Backend is GitHub
-//!   (`config_json = {}`). The GitHub repository is not stored; the Backend
-//!   Adapter resolves it from the checkout for each Backend operation
-//!   (ADR-0033). The command takes no repo argument and is idempotent.
-//! - `tk remote set jira` is refused in v1 — `jira` parses to a real
-//!   [`BackendKind`] but no Jira Backend Adapter exists yet (Usage, exit 2).
-//! - `tk remote clear` removes the Remote only when no pending or failed
-//!   Mutations would be orphaned (GLOSSARY.md).
-//! - bare `tk remote` shows the configured kind.
-//!
-//! [`run`] returns `Result<Exit, CommandError>` and the dispatch
-//! seam frames failures as `tk remote: <body>`. Verbatim message bodies live
-//! in each typed error's `#[error]`.
+//! Configure or show the Remote.
 
 use clap::{Args as ClapArgs, Subcommand};
 
 use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::resolver;
 use crate::domain::backend_kind::BackendKind;
+use crate::domain::jira_remote::JiraRemote;
 use crate::store::sync::{
-    self as store_sync, BackendCohortError, ClearRemoteError, SetRemoteError, SetRemoteOutcome,
+    self as store_sync, BackendCohortError, ClearRemoteError, ReadRemoteError, RemoteConfig,
+    SetRemoteError, SetRemoteOutcome,
 };
 
 /// Flags for `tk remote`; absent a subcommand, the command shows the Remote.
@@ -32,68 +20,88 @@ pub struct Args {
 
 #[derive(Debug, Subcommand)]
 pub enum Sub {
-    /// Configure the Primary Backend (v1: `github` only).
+    /// Configure GitHub or one Jira site and project.
     Set(SetArgs),
     /// Remove the configured Remote.
     Clear,
 }
 
 /// Flags for `tk remote set`.
-#[derive(Debug, ClapArgs)]
+#[derive(Debug, Default, ClapArgs)]
 pub struct SetArgs {
-    /// Backend kind. v1 supports `github`; `jira` is reserved but not yet
-    /// settable.
+    /// Backend kind (github or jira).
     #[arg(value_name = "KIND")]
     pub kind: String,
+    /// Jira site hostname, such as example.atlassian.net.
+    #[arg(long, value_name = "HOST")]
+    pub site: Option<String>,
+    /// Jira project key, such as PROJ.
+    #[arg(long, value_name = "KEY")]
+    pub project: Option<String>,
+    /// Jira status name to use when closing work.
+    #[arg(long, value_name = "NAME")]
+    pub done_status: Option<String>,
 }
 
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     match args.subcommand {
-        Some(Sub::Set(set)) => run_set(deps, &set.kind),
+        Some(Sub::Set(set)) => run_set(deps, set),
         Some(Sub::Clear) => run_clear(deps),
         None => run_show(deps),
     }
 }
 
-fn run_set(deps: &mut Deps<'_>, raw_kind: &str) -> Result<Exit, CommandError> {
-    // Validate the kind before opening the store: an unsupported kind is a
-    // usage error caught from arguments alone.
-    let kind = parse_set_kind(raw_kind)?;
+fn run_set(deps: &mut Deps<'_>, args: SetArgs) -> Result<Exit, CommandError> {
+    let config = parse_config(args)?;
     let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
         .map_err(|err| resolver::open_error(&err))?;
     let now = deps.clock.now_iso();
     let _workflow = store
         .lock_remote_workflow()
         .map_err(CommandError::failure)?;
-
-    // A v1 GitHub Remote stores an empty config: the Adapter resolves the
-    // repository from the checkout for each Backend operation (ADR-0033).
-    match store_sync::set_remote(store.conn_mut(), kind, "{}", &now) {
-        Ok(SetRemoteOutcome::Created) => {
-            let _ = writeln!(deps.stdout, "Configured Remote: {kind}");
-            Ok(Exit::Ok)
-        }
-        Ok(SetRemoteOutcome::Unchanged) => {
-            let _ = writeln!(deps.stdout, "Remote already configured: {kind}");
-            Ok(Exit::Ok)
-        }
+    let action = match store_sync::set_remote(store.conn_mut(), &config, &now) {
+        Ok(SetRemoteOutcome::Configured) => "Configured Remote",
+        Ok(SetRemoteOutcome::Updated) => "Updated Remote",
+        Ok(SetRemoteOutcome::Unchanged) => "Remote already configured",
         Err(
             SetRemoteError::Storage(err)
             | SetRemoteError::BackendCohort(BackendCohortError::Storage(err)),
-        ) => Err(resolver::storage_error(&err)),
-        Err(other) => Err(CommandError::failure(other)),
-    }
+        ) => return Err(resolver::storage_error(&err)),
+        Err(other) => return Err(CommandError::failure(other)),
+    };
+    let _ = writeln!(deps.stdout, "{action}: {config}");
+    Ok(Exit::Ok)
 }
 
-/// Map the raw `<kind>` to a settable [`BackendKind`]. `jira` parses but is
-/// refused in v1 (ADR-0033); an unknown token is an unknown-kind error. Both
-/// are Usage (exit 2) — the same code a value-restricted argument would yield.
-fn parse_set_kind(raw: &str) -> Result<BackendKind, CommandError> {
-    match raw.parse::<BackendKind>() {
-        Ok(BackendKind::Github) => Ok(BackendKind::Github),
-        Ok(BackendKind::Jira) => Err(CommandError::usage("Jira Remotes are not supported in v1")),
+fn parse_config(args: SetArgs) -> Result<RemoteConfig, CommandError> {
+    let SetArgs {
+        kind,
+        site,
+        project,
+        done_status,
+    } = args;
+    match kind.parse::<BackendKind>() {
+        Ok(BackendKind::Github) => {
+            if site.is_some() || project.is_some() || done_status.is_some() {
+                return Err(CommandError::usage(
+                    "--site, --project and --done-status apply to Jira Remotes",
+                ));
+            }
+            Ok(RemoteConfig::Github)
+        }
+        Ok(BackendKind::Jira) => {
+            let (Some(site), Some(project), Some(done_status)) = (site, project, done_status)
+            else {
+                return Err(CommandError::usage(
+                    "Jira Remote requires --site, --project and --done-status",
+                ));
+            };
+            JiraRemote::new(&site, &project, &done_status)
+                .map(RemoteConfig::Jira)
+                .map_err(CommandError::usage)
+        }
         Err(_) => Err(CommandError::usage(format!(
-            "unknown backend kind '{raw}'; expected 'github'"
+            "unknown backend kind '{kind}'; expected 'github' or 'jira'"
         ))),
     }
 }
@@ -109,10 +117,7 @@ fn run_clear(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
             let _ = writeln!(deps.stdout, "Cleared the configured Remote.");
             Ok(Exit::Ok)
         }
-        // A storage fault routes through the busy-aware classifier.
         Err(ClearRemoteError::Storage(err)) => Err(resolver::storage_error(&err)),
-        // NotConfigured / WouldOrphan carry their verbatim body in their
-        // `#[error]`; forward it as the failure body for the seam to frame.
         Err(other) => Err(CommandError::failure(other)),
     }
 }
@@ -120,11 +125,9 @@ fn run_clear(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
 fn run_show(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
     let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
         .map_err(|err| resolver::open_error(&err))?;
-    match store_sync::configured_remote_kind(store.conn()) {
-        // Kind-only identity line (ADR-0033): the v1 config carries no repo, and
-        // the Sync Cursor belongs to `tk sync log`, not this config view.
-        Ok(Some(kind)) => {
-            let _ = writeln!(deps.stdout, "Remote: {kind}");
+    match store_sync::configured_remote(store.conn()) {
+        Ok(Some(config)) => {
+            let _ = writeln!(deps.stdout, "Remote: {config}");
             Ok(Exit::Ok)
         }
         // An absent Remote is a query result, not a failure.
@@ -132,7 +135,8 @@ fn run_show(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
             let _ = writeln!(deps.stdout, "No Remote configured.");
             Ok(Exit::Ok)
         }
-        Err(err) => Err(resolver::storage_error(&err)),
+        Err(ReadRemoteError::Storage(err)) => Err(resolver::storage_error(&err)),
+        Err(other) => Err(CommandError::failure(other)),
     }
 }
 
@@ -163,7 +167,10 @@ mod tests {
 
     fn set_args(kind: &str) -> Args {
         Args {
-            subcommand: Some(Sub::Set(SetArgs { kind: kind.into() })),
+            subcommand: Some(Sub::Set(SetArgs {
+                kind: kind.into(),
+                ..SetArgs::default()
+            })),
         }
     }
 
@@ -242,18 +249,18 @@ mod tests {
     }
 
     #[test]
-    fn set_jira_is_refused_as_usage() {
+    fn set_jira_without_configuration_is_refused_as_usage() {
         let store = TmpStore::new("repo");
         seed_store(&store);
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
-        // No git expectation: parse_set_kind rejects before the store opens.
+        // Opening the Store here would hide missing arguments behind a Store error.
 
         let code = run_rendered(&mut h, set_args("jira"));
         assert_eq!(code, Exit::Usage);
         let stderr = String::from_utf8(h.stderr).unwrap();
         assert!(
-            stderr.contains("tk remote: Jira Remotes are not supported in v1"),
+            stderr.contains("tk remote: Jira Remote requires --site, --project and --done-status"),
             "stderr={stderr:?}"
         );
     }
@@ -269,7 +276,8 @@ mod tests {
         assert_eq!(code, Exit::Usage);
         let stderr = String::from_utf8(h.stderr).unwrap();
         assert!(
-            stderr.contains("tk remote: unknown backend kind 'gitlab'; expected 'github'"),
+            stderr
+                .contains("tk remote: unknown backend kind 'gitlab'; expected 'github' or 'jira'"),
             "stderr={stderr:?}"
         );
     }

@@ -23,7 +23,7 @@ use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::pull_warning::sync_and_warn;
 use crate::commands::resolver;
 use crate::domain::backend_outcome::FailureClass;
-use crate::remote::factory::{self, OpenError as FactoryOpenError};
+use crate::remote::factory;
 use crate::render::palette;
 use crate::render::sanitize;
 use crate::render::styler::SubStyler;
@@ -129,19 +129,11 @@ fn run_sync(deps: &mut Deps<'_>, skip: Option<i64>) -> Result<Exit, Error> {
         render_skip_outcome(deps.stdout, seq, &outcome);
     }
 
-    let adapter_opt =
-        factory::open_configured(store.conn(), deps.runner, deps.cwd).map_err(|err| match err {
-            FactoryOpenError::NotImplemented => CommandError::failure(
-                "the configured Remote's adapter is not implemented in this build",
-            ),
-            FactoryOpenError::Storage(err) => resolver::storage_error(&err),
-        })?;
-    let Some(mut adapter) = adapter_opt else {
-        return Err(CommandError::failure(
-            "no Remote configured; run 'tk remote set <kind>' first",
-        )
-        .into());
-    };
+    let mut adapter = resolver::require_adapter(factory::open_configured_for_sync(
+        store.conn(),
+        deps.runner,
+        deps.cwd,
+    ))?;
 
     let report = sync_and_warn(
         deps.stderr,

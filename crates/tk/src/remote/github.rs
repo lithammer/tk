@@ -22,8 +22,9 @@ use serde::Deserialize;
 
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, BackendCreate, BackendEdit, BackendItemAddress, BackendItemIdentity,
-    BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem, BackendTicketFields,
+    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemAddress,
+    BackendItemIdentity, BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem,
+    BackendTicketFields,
 };
 use crate::domain::backend_outcome::{
     BackendCreateOutcome, BackendEditOutcome, Failure, FailureClass,
@@ -157,7 +158,7 @@ impl Adapter for GithubAdapter<'_> {
         BackendKind::Github
     }
 
-    fn adopt_ticket(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError> {
+    fn read_for_adopt(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError> {
         let issue = self.view_issue(input)?;
         let identity = issue.validated_identity()?;
         let ticket_kind = classify_ticket_kind(&issue);
@@ -595,7 +596,7 @@ impl GithubAdapter<'_> {
             self.cwd,
         )?;
         if !output.succeeded() {
-            return Err(AdapterReadError::Failed(stderr_string(&output)));
+            return Err(AdapterReadError::Failed(output.stderr_text()));
         }
         serde_json::from_slice(&output.stdout).map_err(|e| {
             AdapterReadError::Failed(format!("could not parse gh issue JSON for #{key}: {e}"))
@@ -617,7 +618,7 @@ impl GithubAdapter<'_> {
             self.cwd,
         )?;
         if !output.succeeded() {
-            return Err(AdapterReadError::Failed(stderr_string(&output)));
+            return Err(AdapterReadError::Failed(output.stderr_text()));
         }
         serde_json::from_slice(&output.stdout).map_err(|error| {
             AdapterReadError::Failed(format!(
@@ -1103,9 +1104,8 @@ impl GhIssue {
     ) -> Result<AdoptedItem, AdapterReadError> {
         let status = self.lifecycle()?;
         Ok(AdoptedItem {
-            display_id: identity.display_id,
-            backend_key: identity.backend_key,
-            ticket_kind,
+            identity,
+            class: AdoptionClass::TicketKindOnly(ticket_kind),
             title: self.title,
             body: self.body,
             status,
@@ -1277,16 +1277,12 @@ fn classify(detail: &str) -> FailureClass {
     }
 }
 
-fn stderr_string(output: &RunOutput) -> String {
-    String::from_utf8_lossy(&output.stderr).trim().to_string()
-}
-
 fn edit_outcome(output: &RunOutput) -> BackendEditOutcome {
     // `gh issue close` can report "already closed" on stderr and still succeed.
     if output.succeeded() {
         return BackendEditOutcome::Acknowledged;
     }
-    let detail = stderr_string(output);
+    let detail = output.stderr_text();
     BackendEditOutcome::Rejected(Failure {
         class: classify(&detail),
         detail,
@@ -2243,10 +2239,10 @@ mod tests {
             )),
         );
         let mut adapter = GithubAdapter::new(&runner, cwd());
-        let s = adapter.adopt_ticket("42").unwrap();
-        assert_eq!(s.backend_key, "https://github.com/o/r/issues/42");
-        assert_eq!(s.display_id, "gh-42");
-        assert_eq!(s.ticket_kind, TicketKind::Task);
+        let s = adapter.read_for_adopt("42").unwrap();
+        assert_eq!(s.identity.backend_key, "https://github.com/o/r/issues/42");
+        assert_eq!(s.identity.display_id, "gh-42");
+        assert_eq!(s.class, AdoptionClass::TicketKindOnly(TicketKind::Task));
         assert_eq!(s.status, Lifecycle::Open);
         assert_eq!(s.title, "T42");
         runner.assert_all_consumed();
@@ -2450,7 +2446,7 @@ mod tests {
             )),
         );
         let mut adapter = GithubAdapter::new(&runner, cwd());
-        match adapter.adopt_ticket("99").unwrap_err() {
+        match adapter.read_for_adopt("99").unwrap_err() {
             AdapterReadError::Failed(d) => assert!(d.contains("#99 is a pull request"), "{d}"),
             AdapterReadError::Env(e) => panic!("expected Failed, got Env({e:?})"),
         }

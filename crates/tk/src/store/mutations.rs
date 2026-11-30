@@ -521,7 +521,6 @@ pub fn resolve_backend_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::backend_kind::BackendKind;
     use crate::domain::backend_outcome::FailureClass;
     use crate::domain::mutation_payload::ContentEdit;
     use crate::store::migrations;
@@ -1342,7 +1341,8 @@ mod tests {
     #[test]
     fn marking_applied_advances_the_sync_cursor_monotonically() {
         let mut conn = open_seeded();
-        crate::store::sync::set_remote(&mut conn, BackendKind::Github, "{}", LATER).unwrap();
+        crate::store::sync::set_remote(&mut conn, &crate::store::sync::RemoteConfig::Github, LATER)
+            .unwrap();
         seed_backend_ticket(&conn, "t1", "tk-1", 1);
         for sequence in [4, 9] {
             insert_fixture_mutation(
