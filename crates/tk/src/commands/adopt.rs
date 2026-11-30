@@ -294,6 +294,7 @@ mod tests {
         item_axes, item_count, mutation_count,
     };
     use rusqlite::Connection;
+    use serde_json::{Value, json};
 
     fn ok(stdout: &str) -> RunOutput {
         RunOutput {
@@ -593,6 +594,192 @@ mod tests {
             stderr.contains("tk adopt: invalid stored Jira Remote configuration"),
             "{stderr}"
         );
+    }
+
+    #[test]
+    fn jira_target_stays_pinned_until_the_last_ticket_is_detached() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        let original = jira_remote_args("example.atlassian.net", "PROJ");
+        let other_project = jira_remote_args("example.atlassian.net", "OTHER");
+        let other_site = jira_remote_args("other.atlassian.net", "PROJ");
+
+        local_command(&mut h, &store, &original, Exit::Ok);
+        let adopted = adopt_jira_issue(&mut h, &store, "PROJ-42", Value::Null, Exit::Ok);
+        assert!(adopted.contains("Status: done"), "{adopted}");
+
+        for changed_target in [&other_project, &other_site] {
+            let error = local_command(&mut h, &store, changed_target, Exit::Failure);
+            assert!(
+                error.contains("Jira target is pinned to example.atlassian.net / PROJ"),
+                "{error}"
+            );
+        }
+
+        local_command(&mut h, &store, &["remote", "clear"], Exit::Ok);
+        assert_eq!(
+            local_command(&mut h, &store, &["remote"], Exit::Ok),
+            "No Remote configured.\n"
+        );
+        let error = local_command(&mut h, &store, &other_project, Exit::Failure);
+        assert!(
+            error.contains("Jira target is pinned to example.atlassian.net / PROJ"),
+            "{error}"
+        );
+
+        local_command(&mut h, &store, &original, Exit::Ok);
+        let remote = local_command(&mut h, &store, &["remote"], Exit::Ok);
+        assert!(remote.contains("example.atlassian.net / PROJ"), "{remote}");
+        local_command(&mut h, &store, &["detach", "PROJ-42"], Exit::Ok);
+        local_command(&mut h, &store, &["remote", "clear"], Exit::Ok);
+        local_command(&mut h, &store, &other_project, Exit::Ok);
+        let remote = local_command(&mut h, &store, &["remote"], Exit::Ok);
+        assert!(remote.contains("example.atlassian.net / OTHER"), "{remote}");
+    }
+
+    #[test]
+    fn jira_adopt_refuses_a_reply_for_a_different_issue_key() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        let remote = jira_remote_args("example.atlassian.net", "PROJ");
+        local_command(&mut h, &store, &remote, Exit::Ok);
+
+        let error = adopt_jira_issue(&mut h, &store, "PROJ-99", Value::Null, Exit::Failure);
+        assert!(
+            error.contains("Jira returned a different issue key (PROJ-99)"),
+            "{error}"
+        );
+        for key in ["PROJ-42", "PROJ-99"] {
+            let error = local_command(&mut h, &store, &["show", key], Exit::Failure);
+            assert!(
+                error.contains("is not a known Display ID or Alias"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn jira_readopt_keeps_the_detached_ticket_when_description_is_unsupported() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        let remote = jira_remote_args("example.atlassian.net", "PROJ");
+        local_command(&mut h, &store, &remote, Exit::Ok);
+        adopt_jira_issue(&mut h, &store, "PROJ-42", Value::Null, Exit::Ok);
+        local_command(&mut h, &store, &["detach", "PROJ-42"], Exit::Ok);
+        local_command(
+            &mut h,
+            &store,
+            &[
+                "update",
+                "tk-1",
+                "--title",
+                "Local title",
+                "--body",
+                "Local notes",
+            ],
+            Exit::Ok,
+        );
+        let before = local_command(&mut h, &store, &["show", "tk-1"], Exit::Ok);
+        let description = json!({
+            "type": "doc",
+            "version": 1,
+            "content": [{
+                "type": "paragraph",
+                "content": [
+                    {"type": "text", "text": "Jira notes"},
+                    {"type": "inlineCard", "attrs": {"url": "https://example.com"}}
+                ]
+            }]
+        });
+
+        let error = adopt_jira_issue(&mut h, &store, "PROJ-42", description, Exit::Failure);
+
+        assert!(
+            error.contains("PROJ-42: unsupported Jira description content"),
+            "{error}"
+        );
+        assert_eq!(
+            local_command(&mut h, &store, &["show", "tk-1"], Exit::Ok),
+            before
+        );
+        let restored = adopt_jira_issue(&mut h, &store, "PROJ-42", Value::Null, Exit::Ok);
+        assert!(
+            restored.contains("Re-adopted Ticket: PROJ-42"),
+            "{restored}"
+        );
+    }
+
+    fn jira_remote_args<'a>(site: &'a str, project: &'a str) -> [&'a str; 9] {
+        [
+            "remote",
+            "set",
+            "jira",
+            "--site",
+            site,
+            "--project",
+            project,
+            "--done-status",
+            "Done",
+        ]
+    }
+
+    fn local_command(
+        h: &mut Harness<'_>,
+        store: &TmpStore,
+        args: &[&str],
+        expected: Exit,
+    ) -> String {
+        expect_git(h, store);
+        run_command(h, args, expected)
+    }
+
+    fn adopt_jira_issue(
+        h: &mut Harness<'_>,
+        store: &TmpStore,
+        returned_key: &str,
+        description: Value,
+        expected: Exit,
+    ) -> String {
+        expect_git(h, store);
+        h.runner.expect(&["twg", "--version"], ok("1.4.8\n"));
+        let reply = json!({
+            "apiVersion": "v2",
+            "command": "jira.workitem.get",
+            "request": {"site": "example.atlassian.net"},
+            "meta": {"sourceMode": "native"},
+            "data": [{
+                "id": "10042",
+                "key": returned_key,
+                "url": format!("https://example.atlassian.net/browse/{returned_key}"),
+                "summary": "Fix login",
+                "description": description,
+                "issuetype": {"name": "Bug", "hierarchyLevel": 0, "subtask": false},
+                "status": {"statusCategory": {"key": "done"}},
+                "project": {"key": "PROJ"}
+            }]
+        });
+        h.runner.expect(
+            &["twg", "jira", "workitem", "get", "PROJ-42"],
+            ok(&reply.to_string()),
+        );
+        run_command(h, &["adopt", "PROJ-42"], expected)
+    }
+
+    fn run_command(h: &mut Harness<'_>, args: &[&str], expected: Exit) -> String {
+        h.stdout.clear();
+        h.stderr.clear();
+        let argv = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let exit = crate::cli::run_argv(h.deps(), &argv).unwrap();
+        let output = format!("{}{}", h.out(), h.err());
+        assert_eq!(exit, expected, "tk {}\n{output}", args.join(" "));
+        h.runner.assert_all_consumed();
+        output
     }
 
     #[test]
