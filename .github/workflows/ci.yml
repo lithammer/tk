@@ -23,8 +23,7 @@ jobs:
       # needed — the first `cargo` invocation installs via rustup.
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets
-      - run: cargo doc --no-deps
+      - run: make lint
       - run: make check-manpage
       - run: cargo test
 

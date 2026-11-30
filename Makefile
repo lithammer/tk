@@ -10,6 +10,7 @@ test:
 
 lint:
 	cargo clippy --all-targets
+	cargo doc --no-deps
 
 run:
 	cargo run --bin tk -- $(ARGS)
