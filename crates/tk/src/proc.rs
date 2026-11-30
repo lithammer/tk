@@ -1,8 +1,4 @@
-//! Subprocess runner abstraction shared by every command that shells out.
-//!
-//! Every
-//! subprocess in tk (git / gh / acli / curl) flows through this seam so tests
-//! can substitute a `FakeRunner` without per-call-site changes.
+//! Run subprocesses through a shared boundary so tests can supply their output.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -25,6 +21,11 @@ impl RunOutput {
     #[must_use]
     pub fn succeeded(&self) -> bool {
         self.exit_code == 0
+    }
+
+    #[must_use]
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).trim().to_owned()
     }
 }
 

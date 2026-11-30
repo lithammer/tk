@@ -1,4 +1,7 @@
-Clearing refuses while pending, failed, or applying Mutations would lose
-their Remote. Resolve those Mutations before clearing it. For Promotions,
-use the recovery commands under
+tk refuses to clear a Remote with pending, failed, or applying Mutations.
+Resolve them first. For Promotions, use the recovery commands under
 .BR "tk promote" .
+.PP
+Clearing a Jira Remote keeps its target pinned while any Item remains
+bound. Detach those Items before changing the site or project. You can
+keep Former Backend Identities in the Repository Store.

@@ -1,7 +1,7 @@
 //! Directional Backend Adapter operation contracts.
 //!
-//! [`AdoptedItem`] is complete intake data for the one Backend Ticket an
-//! Adapter canonicalizes. [`BackendItemRefresh`] only carries backend-owned
+//! [`AdoptedItem`] is complete intake data for the Backend Item an Adapter
+//! canonicalizes. [`BackendItemRefresh`] only carries backend-owned
 //! fields for an existing Backend Item, so a Backend Pull cannot redefine its
 //! Repository Store identity or Item Class (ADR-0034).
 
@@ -17,7 +17,7 @@ use thiserror::Error;
 /// Backend-owned identity assigned to one Backend Item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendItemIdentity {
-    /// Backend-native identifier used to address the object.
+    /// Canonical Backend key the Adapter uses to address the object.
     pub backend_key: String,
     /// Adapter-owned Display ID used after Adopt or Promotion.
     pub display_id: String,
@@ -47,7 +47,7 @@ pub struct BackendItemInspection {
     pub ticket_kind: TicketKind,
 }
 
-/// Backend-native address of an object that already exists remotely.
+/// The Adapter receives this canonical key for Pull and Apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendItemAddress {
     pub backend_key: String,
@@ -121,20 +121,25 @@ pub enum BackendOperation {
     Create(BackendCreate),
 }
 
-/// Canonical Backend Ticket data returned by an Adapter Adopt operation.
+/// Backend snapshot for Adopt. A classified Epic can only restore an Item
+/// with its exact Former Backend Identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdoptedItem {
-    /// Adapter-canonical backend key for the adopted Ticket.
-    pub backend_key: String,
-    /// Adapter-owned Display ID for the Backend Ticket.
-    pub display_id: String,
-    /// Ticket Kind mapped from the Backend's issue classification.
-    pub ticket_kind: TicketKind,
+    pub identity: BackendItemIdentity,
+    pub class: AdoptionClass,
     pub title: String,
     pub body: String,
     /// Backend Lifecycle: the only Item Status axis an Adapter observes
     /// (ADR-0043).
     pub status: Lifecycle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdoptionClass {
+    /// Fresh Adopt creates a Ticket. Re-Adopt keeps the existing Item Class.
+    TicketKindOnly(TicketKind),
+    Ticket(TicketKind),
+    Epic,
 }
 
 /// Backend-owned fields returned by one Backend Pull refresh.

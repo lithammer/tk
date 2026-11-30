@@ -1,10 +1,20 @@
-Adopt fetches one existing issue through the configured Remote. A new
-Backend Ticket starts accepted with unset Priority and Effort. Adoption records the current
-Backend state without queuing a Mutation.
+Adopt brings one existing issue from the configured Remote into the working
+set. Fresh Adopt writes only to the Repository Store. A new Backend Ticket
+starts accepted with unset Priority and Effort.
 .PP
-If the Backend identity belongs to an Item previously detached, Re-Adopt
-binds that same Item again and takes the Backend's current Shared Fields.
-It preserves Selection State and Plan membership, and keeps Priority and
-Effort until the next Pull. Pull imports Priority and supported Effort;
-unsupported Effort stays local. A Backend close
-clears Work State; a Backend reopen clears an obsolete Closing Reason.
+Re-Adopt restores a detached Item's Backend Binding. It imports title,
+body, and Lifecycle, plus Ticket Kind for a Ticket. It keeps Selection State,
+Plan membership, Priority, and Effort. Pull imports Priority and any Effort
+the Backend supports. A done snapshot clears Work State. An open snapshot
+clears an obsolete Closing Reason. Re-Adopt can queue Mutations for
+relationships that become shared with the Backend.
+.PP
+For Jira, pass the issue key as in
+.BR "tk adopt PROJ-123" .
+The issue must belong to the configured site and project. Adopt supports
+Task, Story, Bug, and existing Sub-tasks. Re-Adopt can restore an Epic with
+an exact Former Backend Identity. The Jira key becomes the Display ID.
+An issue in Jira's Done category enters the Store as done.
+.PP
+tk names the issue and the unsupported content when it cannot convert a
+Jira description. Edit the description in Jira and retry.

@@ -21,7 +21,7 @@ use thiserror::Error;
 use crate::domain::backend_binding::BackendBinding;
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, BackendCreate, BackendEdit, BackendItemAddress, BackendItemRefresh,
+    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemAddress, BackendItemRefresh,
     BackendOperation, BackendTicketFields,
 };
 use crate::domain::backend_outcome::{
@@ -30,6 +30,7 @@ use crate::domain::backend_outcome::{
 use crate::domain::binding_display_provenance::BindingDisplayProvenance;
 use crate::domain::effort::{BackendEffort, Effort};
 use crate::domain::item_class::ItemClass;
+use crate::domain::jira_remote::JiraRemote;
 use crate::domain::lifecycle::Lifecycle;
 use crate::domain::mutation_payload::{MutationPayload, Promotion, TitleBody};
 use crate::domain::mutation_state::MutationState;
@@ -96,6 +97,14 @@ pub enum AdoptStoreError {
     ApplyingMutation(i64),
     #[error("{0} is a Backend Epic, not a Ticket")]
     BackendItemIsEpic(String),
+    #[error("{0} is a Backend Epic; only an exact Former Backend Identity can be re-adopted")]
+    UnknownBackendEpic(String),
+    #[error(
+        "Backend Display ID changed from {stored} to {received}; detach {stored} before adopting the new Display ID"
+    )]
+    BackendDisplayIdChanged { stored: String, received: String },
+    #[error("Backend Item {0} changed its Item Class since it was detached")]
+    BackendClassChanged(String),
     /// The Item owning the Former Backend Identity already holds a different
     /// active Binding. An Item has at most one (ADR-0047).
     #[error("{backend_display_id} belongs to the Item now bound as {bound_display_id}")]
@@ -234,28 +243,11 @@ pub struct QueuedRelationshipMutation {
     pub target_display_id: String,
 }
 
-/// One canonical Backend identity an Item detached from, as
-/// `former_backend_identities` holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FormerIdentity {
-    /// Stable internal Item ID that owns the identity for its lifetime.
-    item_id: String,
-    /// Backend Display ID this identity carried while it was current.
-    backend_display_id: String,
-}
-
-/// Take canonical Adapter intake data into the Repository Store: ordinary
-/// intake inserts a Backend Ticket, while Re-Adopt restores the Ticket or Epic
-/// that already owns the identity (ADR-0047).
-///
-/// The Repository Store is the serialization point for canonical identity, and
-/// that ownership spans active and former history: duplicate
-/// `(BackendKind, backend_key)` input returns the stored row without changing
-/// it, and a Former Backend Identity restores its original Item rather than
-/// creating a second representation of one Backend object. The transaction
-/// rechecks the Remote before writing, closing the Adapter-read to Store-write
-/// configuration race.
-pub fn adopt_backend_ticket(
+/// Adopt a Ticket or restore a Former Backend Identity in one transaction
+/// (ADR-0047). Return an already bound Ticket when its canonical identity and
+/// Display ID match. Hold the Remote workflow lock from the Adapter read
+/// through this write. The transaction rechecks the Backend kind.
+pub fn adopt_backend_item(
     conn: &mut Connection,
     expected_kind: BackendKind,
     rng: &mut dyn rand::Rng,
@@ -267,16 +259,39 @@ pub fn adopt_backend_ticket(
     ensure_adopt_available(&tx)?;
     ensure_adopt_remote(&tx, expected_kind)?;
     ensure_backend_cohort(&tx, expected_kind)?;
-    if let Some(row) = find_adopted_ticket(&tx, expected_kind, &adopted.backend_key)? {
+    if let Some(row) = find_adopted_ticket(&tx, expected_kind, &adopted.identity.backend_key)? {
+        if row.display_id != adopted.identity.display_id {
+            return Err(AdoptStoreError::BackendDisplayIdChanged {
+                stored: row.display_id,
+                received: adopted.identity.display_id.clone(),
+            });
+        }
         return Ok(AdoptOutcome::AlreadyExists(row));
     }
     // Active identity first: an Item restored by an earlier Re-Adopt keeps the
     // matching row in history, so only a miss above makes this a former one.
-    if let Some(former) = find_former_backend_identity(&tx, expected_kind, &adopted.backend_key)? {
-        let report = readopt_backend_item(&tx, expected_kind, &former, adopted, capabilities, now)?;
+    if let Some(former_item_id) =
+        find_former_item_id(&tx, expected_kind, &adopted.identity.backend_key)?
+    {
+        let report = readopt_backend_item(
+            &tx,
+            expected_kind,
+            &former_item_id,
+            adopted,
+            capabilities,
+            now,
+        )?;
         tx.commit()?;
         return Ok(AdoptOutcome::Readopted(report));
     }
+    let ticket_kind = match adopted.class {
+        AdoptionClass::TicketKindOnly(kind) | AdoptionClass::Ticket(kind) => kind,
+        AdoptionClass::Epic => {
+            return Err(AdoptStoreError::UnknownBackendEpic(
+                adopted.identity.display_id.clone(),
+            ));
+        }
+    };
     let id = generate_internal_id(rng);
     let created_seq = sequences::next(&tx, Counter::ItemCreated)?;
     // Adopt inserts Backend Tickets as accepted; Epics stay outside Selection
@@ -291,14 +306,14 @@ pub fn adopt_backend_ticket(
              ) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'backend', ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
         params![
             id,
-            adopted.display_id,
+            adopted.identity.display_id,
             ItemClass::Ticket,
-            adopted.ticket_kind,
+            ticket_kind,
             None::<Priority>,
             adopted.title,
             adopted.body,
             expected_kind,
-            adopted.backend_key,
+            adopted.identity.backend_key,
             adopted.status,
             SelectionState::Accepted,
             created_seq,
@@ -307,10 +322,11 @@ pub fn adopt_backend_ticket(
     )?;
 
     // Dropping `tx` on an early return rolls back the orphaned `items` insert.
-    claim_display_id(&tx, &adopted.display_id, &id, now)?;
+    repository::insert_display_resolver(&tx, &adopted.identity.display_id, &id, now)
+        .map_err(|err| display_claim_error(err, &adopted.identity.display_id))?;
     tx.commit()?;
     Ok(AdoptOutcome::Inserted(
-        find_adopted_ticket(conn, expected_kind, &adopted.backend_key)?
+        find_adopted_ticket(conn, expected_kind, &adopted.identity.backend_key)?
             .expect("the adopted Backend Ticket was committed"),
     ))
 }
@@ -323,16 +339,17 @@ pub fn readopt_requirements(
     backend_kind: BackendKind,
     adopted: &AdoptedItem,
 ) -> Result<Option<PromotionRequirements>, AdoptStoreError> {
-    if find_adopted_ticket(conn, backend_kind, &adopted.backend_key)?.is_some() {
+    if find_adopted_ticket(conn, backend_kind, &adopted.identity.backend_key)?.is_some() {
         return Ok(None);
     }
-    let Some(former) = find_former_backend_identity(conn, backend_kind, &adopted.backend_key)?
+    let Some(former_item_id) =
+        find_former_item_id(conn, backend_kind, &adopted.identity.backend_key)?
     else {
         return Ok(None);
     };
     ensure_backend_cohort(conn, backend_kind)?;
-    let graph = readopt_graph(conn, &former.item_id)?;
-    let bound_ids = HashSet::from([former.item_id.as_str()]);
+    let graph = readopt_graph(conn, &former_item_id)?;
+    let bound_ids = HashSet::from([former_item_id.as_str()]);
     Ok(Some(relationship_plan::requirements(
         &graph.items,
         &graph.dependencies,
@@ -341,8 +358,8 @@ pub fn readopt_requirements(
     )))
 }
 
-/// Rebind the Item that owns `former` to that canonical identity, inside the
-/// caller's Adopt intake transaction (ADR-0047).
+/// Restore the Item's Former Backend Identity inside the caller's Adopt
+/// transaction (ADR-0047).
 ///
 /// The Backend snapshot replaces title, body, and Lifecycle. It also replaces
 /// Ticket Kind for a Ticket, while Item Class, the stable internal Item ID,
@@ -355,7 +372,7 @@ pub fn readopt_requirements(
 fn readopt_backend_item(
     conn: &Connection,
     backend_kind: BackendKind,
-    former: &FormerIdentity,
+    item_id: &str,
     adopted: &AdoptedItem,
     capabilities: PromotionCapabilities,
     now: &str,
@@ -368,31 +385,41 @@ fn readopt_backend_item(
     ) = conn.query_row(
         "select item_class, display_value, work_state, closing_reason \
            from items where id = ?1",
-        params![&former.item_id],
+        params![item_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
+    let ticket_kind = match (item_class, adopted.class) {
+        (ItemClass::Ticket, AdoptionClass::TicketKindOnly(kind) | AdoptionClass::Ticket(kind)) => {
+            Some(kind)
+        }
+        (ItemClass::Epic, AdoptionClass::TicketKindOnly(_) | AdoptionClass::Epic) => None,
+        _ => {
+            return Err(AdoptStoreError::BackendClassChanged(
+                adopted.identity.display_id.clone(),
+            ));
+        }
+    };
+    let backend_display_id = &adopted.identity.display_id;
 
-    // One question decides both remaining refusals, so the match asks it once
-    // and covers every answer: an Item holds at most one active Binding, and a
-    // Pending Promotion is still owed a Backend identity of its own that this
-    // rebind would leave no Local Item to bind (ADR-0036).
-    match mutations::resolve_backend_binding(conn, &former.item_id)? {
+    // Re-Adopt would leave a Pending Promotion without a Local Item to bind
+    // (ADR-0036).
+    match mutations::resolve_backend_binding(conn, item_id)? {
         BackendBinding::Backend { .. } => {
             return Err(AdoptStoreError::ReadoptBoundElsewhere {
-                backend_display_id: former.backend_display_id.clone(),
+                backend_display_id: backend_display_id.clone(),
                 bound_display_id: display_id,
             });
         }
         BackendBinding::PendingPromotion { .. } => {
             return Err(AdoptStoreError::ReadoptPendingPromotion {
-                backend_display_id: former.backend_display_id.clone(),
+                backend_display_id: backend_display_id.clone(),
                 local_display_id: display_id,
             });
         }
         BackendBinding::Local => {}
     }
-    let graph = readopt_graph(conn, &former.item_id)?;
-    let bound_ids = HashSet::from([former.item_id.as_str()]);
+    let graph = readopt_graph(conn, item_id)?;
+    let bound_ids = HashSet::from([item_id]);
     let relationship_drafts = relationship_plan::plan(
         &graph.items,
         &graph.dependencies,
@@ -401,8 +428,8 @@ fn readopt_backend_item(
         backend_kind,
     )
     .map_err(|findings| AdoptStoreError::ReadoptRelationships {
-        item_id: former.item_id.clone(),
-        backend_display_id: former.backend_display_id.clone(),
+        item_id: item_id.to_owned(),
+        backend_display_id: backend_display_id.clone(),
         backend_kind,
         findings,
     })?;
@@ -421,16 +448,8 @@ fn readopt_backend_item(
     let provenance = BindingDisplayProvenance::Known(display_id.clone());
     let (stored_provenance, displaced_display_id) = provenance.stored_values();
 
-    // Statement order is load-bearing for the same reason as
-    // `promotion::apply_receipt`: `item_ids_one_display_per_item` is a
-    // non-deferrable partial unique index, so the outgoing Display ID has to
-    // become an Alias before the Backend Display ID is inserted.
-    let ticket_kind = (item_class == ItemClass::Ticket).then_some(adopted.ticket_kind);
-    conn.execute(
-        "update item_ids set source = 'alias' where item_id = ?1 and source = 'display'",
-        params![&former.item_id],
-    )?;
-    claim_display_id(conn, &former.backend_display_id, &former.item_id, now)?;
+    repository::replace_display_resolver(conn, backend_display_id, item_id, now)
+        .map_err(|err| display_claim_error(err, backend_display_id))?;
     // One statement, because it is also what authorizes the reopen: migration
     // 015 admits `done` -> `open` only while a single update moves a Local
     // Item onto a canonical identity its own history reserves (ADR-0006).
@@ -442,10 +461,10 @@ fn readopt_backend_item(
                 binding_display_provenance = ?12, binding_local_display_value = ?13 \
           where id = ?1",
         params![
-            &former.item_id,
+            item_id,
             backend_kind,
-            adopted.backend_key,
-            &former.backend_display_id,
+            adopted.identity.backend_key,
+            backend_display_id,
             adopted.title,
             adopted.body,
             ticket_kind,
@@ -476,8 +495,8 @@ fn readopt_backend_item(
                 now_iso: now,
             },
         )?;
-        let target_display_id = if draft.item_id == former.item_id {
-            former.backend_display_id.clone()
+        let target_display_id = if draft.item_id == item_id {
+            backend_display_id.clone()
         } else {
             display_ids
                 .get(draft.item_id.as_str())
@@ -492,9 +511,9 @@ fn readopt_backend_item(
     }
 
     Ok(ReadoptReport {
-        backend_display_id: former.backend_display_id.clone(),
+        backend_display_id: backend_display_id.clone(),
         local_display_id: display_id,
-        backend_key: adopted.backend_key.clone(),
+        backend_key: adopted.identity.backend_key.clone(),
         title: adopted.title.clone(),
         ticket_kind,
         status: ItemStatus::of(adopted.status, work_state),
@@ -522,49 +541,28 @@ fn readopt_graph(
     }
 }
 
-/// Look up the Former Backend Identity that owns a canonical Backend key.
-fn find_former_backend_identity(
+fn find_former_item_id(
     conn: &Connection,
     backend_kind: BackendKind,
     backend_key: &str,
-) -> rusqlite::Result<Option<FormerIdentity>> {
+) -> rusqlite::Result<Option<String>> {
     conn.query_row(
-        "select item_id, backend_display_value \
-           from former_backend_identities \
-          where backend_kind = ?1 and backend_key = ?2",
+        "select item_id from former_backend_identities where backend_kind = ?1 and backend_key = ?2",
         params![backend_kind, backend_key],
-        |row| {
-            Ok(FormerIdentity {
-                item_id: row.get(0)?,
-                backend_display_id: row.get(1)?,
-            })
-        },
+        |row| row.get(0),
     )
     .optional()
 }
 
-/// Claim `display_id` as the Item's current Display ID.
-///
-/// The resolver row itself belongs to [`repository`]; what this adds is the
-/// classification. A unique/primary-key violation means another Item already
-/// claims the value as a Display ID or Alias, which is
-/// [`AdoptStoreError::DisplayIdCollision`] rather than a storage fault, and
-/// both Adopt intake paths mint an Adapter-owned Display ID.
-fn claim_display_id(
-    conn: &Connection,
-    display_id: &str,
-    item_id: &str,
-    now: &str,
-) -> Result<(), AdoptStoreError> {
-    match repository::insert_display_resolver(conn, display_id, item_id, now) {
-        Ok(()) => Ok(()),
-        Err(rusqlite::Error::SqliteFailure(e, _))
+fn display_claim_error(err: rusqlite::Error, display_id: &str) -> AdoptStoreError {
+    match err {
+        rusqlite::Error::SqliteFailure(e, _)
             if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
                 || e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
         {
-            Err(AdoptStoreError::DisplayIdCollision(display_id.to_owned()))
+            AdoptStoreError::DisplayIdCollision(display_id.to_owned())
         }
-        Err(other) => Err(other.into()),
+        other => other.into(),
     }
 }
 
@@ -2000,22 +1998,15 @@ fn retained_backend_kinds(conn: &Connection) -> Result<Vec<BackendKind>, Backend
     Ok(kinds)
 }
 
-/// The kind of the v1 singleton Remote, or `None` when none is configured.
-/// The only Remote read in the store: `remotes.config_json` carries nothing a
-/// reader needs under ADR-0033 (the repository is resolved by `gh` from the
-/// command cwd), and the Sync Cursor belongs to the Mutation Log views.
+/// The kind of the Remote that owns the Sync Cursor.
 pub(crate) fn configured_remote_kind(conn: &Connection) -> rusqlite::Result<Option<BackendKind>> {
-    let actual = conn
-        .query_row(
-            "select backend_kind from remotes where name = 'primary'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    Ok(actual.map(|kind| {
-        kind.parse()
-            .expect("remotes.backend_kind is protected by a CHECK constraint")
-    }))
+    conn.query_row(
+        "select r.backend_kind from remotes r join sync_cursors c on c.remote_name = r.name \
+          where r.name = 'primary'",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn ensure_adopt_remote(conn: &Connection, expected: BackendKind) -> Result<(), AdoptStoreError> {
@@ -2041,11 +2032,87 @@ fn ensure_refresh_remote(
 // Remote set / clear (tk remote set / tk remote clear)
 // ──────────────────────────────────────────────────────────────────────────
 
-/// Outcome of [`set_remote`]: whether a `remotes` row was created, or the call
-/// was an idempotent no-op because one already existed.
+#[derive(Debug)]
+pub(crate) enum RemoteConfig {
+    Github,
+    Jira(JiraRemote),
+}
+
+impl RemoteConfig {
+    fn kind(&self) -> BackendKind {
+        match self {
+            Self::Github => BackendKind::Github,
+            Self::Jira(_) => BackendKind::Jira,
+        }
+    }
+
+    fn from_stored(kind: BackendKind, json: &str) -> Result<Self, serde_json::Error> {
+        match kind {
+            BackendKind::Github => Ok(Self::Github),
+            BackendKind::Jira => serde_json::from_str(json).map(Self::Jira),
+        }
+    }
+}
+
+impl std::fmt::Display for RemoteConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Github => f.write_str("github"),
+            Self::Jira(config) => write!(
+                f,
+                "jira ({} / {}, Done status '{}')",
+                config.site(),
+                config.project(),
+                config.done_status()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ReadRemoteError {
+    #[error(transparent)]
+    Storage(#[from] rusqlite::Error),
+    #[error("invalid stored Jira Remote configuration: {0}")]
+    InvalidConfig(#[from] serde_json::Error),
+}
+
+pub(crate) fn configured_remote(
+    conn: &Connection,
+) -> Result<Option<RemoteConfig>, ReadRemoteError> {
+    remote_row(conn)?
+        .filter(|row| row.has_cursor)
+        .map(|row| RemoteConfig::from_stored(row.kind, &row.json).map_err(ReadRemoteError::from))
+        .transpose()
+}
+
+struct RemoteRow {
+    kind: BackendKind,
+    json: String,
+    has_cursor: bool,
+}
+
+fn remote_row(conn: &Connection) -> rusqlite::Result<Option<RemoteRow>> {
+    conn.query_row(
+        "select r.backend_kind, r.config_json, c.remote_name is not null \
+           from remotes r left join sync_cursors c on c.remote_name = r.name \
+          where r.name = 'primary'",
+        [],
+        |row| {
+            Ok(RemoteRow {
+                kind: row.get(0)?,
+                json: row.get(1)?,
+                has_cursor: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetRemoteOutcome {
-    Created,
+    Configured,
+    Updated,
     Unchanged,
 }
 
@@ -2056,6 +2123,18 @@ pub enum SetRemoteError {
     Storage(#[from] rusqlite::Error),
     #[error(transparent)]
     BackendCohort(#[from] BackendCohortError),
+    #[error(transparent)]
+    ReadRemote(#[from] ReadRemoteError),
+    #[error("Jira project '{0}' conflicts with the local Display ID prefix")]
+    JiraPrefixCollision(String),
+    #[error("Repository Store is missing the display_prefix seed")]
+    MissingDisplayPrefix,
+    #[error("Jira-bound Items or unresolved Promotions have no retained Remote target")]
+    MissingJiraTarget,
+    #[error(
+        "Jira target is pinned to {site} / {project}; detach bound Items and resolve or cancel Promotions before changing it"
+    )]
+    JiraTargetConflict { site: String, project: String },
     #[error(
         "cannot configure {requested} Remote while retained backend-bound state uses {retained}"
     )]
@@ -2070,47 +2149,84 @@ pub enum SetRemoteError {
     },
 }
 
-/// Configure the v1 singleton Remote (`name = 'primary'`) and seed its Sync
-/// Cursor at 0, inside one IMMEDIATE transaction.
-///
-/// Idempotent by the v1 model (ADR-0033) when the requested Backend kind is
-/// already configured. A v1 GitHub Remote stores no repository, so re-running
-/// `tk remote set github` changes nothing; replacing a Remote is therefore not
-/// modelled — switching Backends is `tk remote clear` (orphan-guarded) then
-/// `tk remote set`. Retained Backend Items and pending Promotions constrain the
-/// replacement to their single Backend kind. `config_json` is the caller's
-/// already-built Backend configuration (today always `{}` for GitHub).
-pub fn set_remote(
+/// Set or restore the Remote and its cursor in one transaction. Updating a
+/// configured Remote keeps its cursor.
+pub(crate) fn set_remote(
     conn: &mut Connection,
-    kind: BackendKind,
-    config_json: &str,
+    config: &RemoteConfig,
     now: &str,
 ) -> Result<SetRemoteOutcome, SetRemoteError> {
     let tx = crate::store::write_transaction(conn)?;
+    let kind = config.kind();
+    let retained = retained_backend_kind(&tx)?;
+    let existing = remote_row(&tx)?;
+    let configured = existing.as_ref().filter(|row| row.has_cursor);
 
-    if let Some(retained) = retained_backend_kind(&tx)? {
-        if retained != kind {
-            return Err(SetRemoteError::BackendKindConflict {
-                requested: kind,
-                retained,
-            });
-        }
+    if let Some(retained) = retained
+        && retained != kind
+    {
+        return Err(SetRemoteError::BackendKindConflict {
+            requested: kind,
+            retained,
+        });
     }
 
-    if let Some(existing) = configured_remote_kind(&tx)? {
-        return if existing == kind {
-            Ok(SetRemoteOutcome::Unchanged)
-        } else {
-            Err(SetRemoteError::RemoteKindConflict {
-                requested: kind,
-                existing,
-            })
-        };
+    if let Some(row) = configured
+        && row.kind != kind
+    {
+        return Err(SetRemoteError::RemoteKindConflict {
+            requested: kind,
+            existing: row.kind,
+        });
+    }
+
+    let config_json = match config {
+        RemoteConfig::Github if configured.is_some() => return Ok(SetRemoteOutcome::Unchanged),
+        RemoteConfig::Github => "{}".into(),
+        RemoteConfig::Jira(jira) => {
+            let prefix =
+                repository::display_prefix(&tx)?.ok_or(SetRemoteError::MissingDisplayPrefix)?;
+            if prefix.eq_ignore_ascii_case(jira.project()) {
+                return Err(SetRemoteError::JiraPrefixCollision(
+                    jira.project().to_owned(),
+                ));
+            }
+            if retained == Some(BackendKind::Jira) {
+                let row = existing
+                    .as_ref()
+                    .filter(|row| row.kind == kind)
+                    .ok_or(SetRemoteError::MissingJiraTarget)?;
+                let previous: JiraRemote =
+                    serde_json::from_str(&row.json).map_err(ReadRemoteError::from)?;
+                if !jira.same_target(&previous) {
+                    return Err(SetRemoteError::JiraTargetConflict {
+                        site: previous.site().to_owned(),
+                        project: previous.project().to_owned(),
+                    });
+                }
+            }
+            serde_json::to_string(jira).expect("Jira Remote contains only strings")
+        }
+    };
+
+    if let Some(row) = configured {
+        if row.json == config_json {
+            return Ok(SetRemoteOutcome::Unchanged);
+        }
+        tx.execute(
+            "update remotes set config_json = ?1, updated_at = ?2 where name = 'primary'",
+            params![config_json, now],
+        )?;
+        tx.commit()?;
+        return Ok(SetRemoteOutcome::Updated);
     }
 
     tx.execute(
         "insert into remotes(name, backend_kind, config_json, created_at, updated_at) \
-         values ('primary', ?1, ?2, ?3, ?3)",
+         values ('primary', ?1, ?2, ?3, ?3) \
+         on conflict(name) do update set backend_kind = excluded.backend_kind, \
+             config_json = excluded.config_json, created_at = excluded.created_at, \
+             updated_at = excluded.updated_at",
         params![kind, config_json, now],
     )?;
     tx.execute(
@@ -2120,7 +2236,7 @@ pub fn set_remote(
     )?;
 
     tx.commit()?;
-    Ok(SetRemoteOutcome::Created)
+    Ok(SetRemoteOutcome::Configured)
 }
 
 /// Error returned by [`clear_remote`].
@@ -2128,7 +2244,6 @@ pub fn set_remote(
 pub enum ClearRemoteError {
     #[error(transparent)]
     Storage(#[from] rusqlite::Error),
-    /// No `remotes` row to remove.
     #[error("no Remote configured")]
     NotConfigured,
     /// Pending or failed Mutations still target the Backend; removing the
@@ -2154,26 +2269,14 @@ pub enum ClearRemoteError {
     ApplyingMutation(i64),
 }
 
-/// Remove the v1 singleton Remote and its Sync Cursor, inside one IMMEDIATE
-/// transaction, but only when no pending or failed Mutations would be orphaned
-/// (ADR-0033, GLOSSARY.md).
-///
-/// Deletes `sync_cursors` before `remotes` because the
-/// `sync_cursors.remote_name` foreign key is `on delete restrict`. Backend
-/// `items` and applied/skipped Mutation history are left intact; clearing is
-/// not a Mutation. A refusal drops the transaction, so nothing is removed.
+/// Clear the Remote unless unresolved Mutations need it. Keep the Jira
+/// target pinned while any Item is still bound (ADR-0060).
 pub fn clear_remote(conn: &mut Connection) -> Result<(), ClearRemoteError> {
     let tx = crate::store::write_transaction(conn)?;
 
-    let exists = tx
-        .query_row("select 1 from remotes where name = 'primary'", [], |_| {
-            Ok(())
-        })
-        .optional()?
-        .is_some();
-    if !exists {
+    let Some(kind) = configured_remote_kind(&tx)? else {
         return Err(ClearRemoteError::NotConfigured);
-    }
+    };
 
     if let Some(sequence) = applying_mutation_sequence(&tx)? {
         return Err(ClearRemoteError::ApplyingMutation(sequence));
@@ -2191,7 +2294,15 @@ pub fn clear_remote(conn: &mut Connection) -> Result<(), ClearRemoteError> {
     }
 
     tx.execute("delete from sync_cursors where remote_name = 'primary'", [])?;
-    tx.execute("delete from remotes where name = 'primary'", [])?;
+    let keep_target = kind == BackendKind::Jira
+        && tx.query_row(
+            "select exists(select 1 from items where backend_kind = 'jira')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+    if !keep_target {
+        tx.execute("delete from remotes where name = 'primary'", [])?;
+    }
 
     tx.commit()?;
     Ok(())
@@ -2574,9 +2685,11 @@ mod tests {
 
     fn adopted(backend_key: &str, display_id: &str, title: &str, status: Lifecycle) -> AdoptedItem {
         AdoptedItem {
-            backend_key: backend_key.into(),
-            display_id: display_id.into(),
-            ticket_kind: TicketKind::Task,
+            identity: crate::domain::backend_operation::BackendItemIdentity {
+                backend_key: backend_key.into(),
+                display_id: display_id.into(),
+            },
+            class: AdoptionClass::TicketKindOnly(TicketKind::Task),
             title: title.into(),
             body: "Body".into(),
             status,
@@ -2590,7 +2703,7 @@ mod tests {
         item: &AdoptedItem,
         now: &str,
     ) -> Result<AdoptOutcome, AdoptStoreError> {
-        adopt_backend_ticket(
+        adopt_backend_item(
             conn,
             backend_kind,
             rng,
@@ -5498,14 +5611,17 @@ mod tests {
         assert_eq!(counts.total(), 0);
     }
 
+    fn jira_config() -> RemoteConfig {
+        RemoteConfig::Jira(JiraRemote::new("example.atlassian.net", "PROJ", "Done").unwrap())
+    }
+
     // ---- set_remote / clear_remote --------------------------------------
 
     #[test]
     fn set_remote_creates_row_then_no_ops() {
         let mut conn = open_seeded();
-        let outcome =
-            set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-17T00:00:00Z").unwrap();
-        assert_eq!(outcome, SetRemoteOutcome::Created);
+        let outcome = set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
+        assert_eq!(outcome, SetRemoteOutcome::Configured);
 
         assert_eq!(
             configured_remote_kind(&conn).unwrap(),
@@ -5537,8 +5653,7 @@ mod tests {
         .unwrap();
 
         // Repeating configuration must not reset an existing cursor.
-        let again =
-            set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-18T00:00:00Z").unwrap();
+        let again = set_remote(&mut conn, &RemoteConfig::Github, "2026-06-18T00:00:00Z").unwrap();
         assert_eq!(again, SetRemoteOutcome::Unchanged);
         let count: i64 = conn
             .query_row("select count(*) from remotes", [], |r| r.get(0))
@@ -5560,14 +5675,13 @@ mod tests {
     #[test]
     fn set_remote_restores_the_kind_retained_by_backend_items() {
         let mut conn = open_seeded();
-        set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-17T00:00:00Z").unwrap();
+        set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
         backend_ticket(&conn, "t1", "gh-1", "1", 1);
         clear_remote(&mut conn).unwrap();
 
-        let outcome =
-            set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-18T00:00:00Z").unwrap();
+        let outcome = set_remote(&mut conn, &RemoteConfig::Github, "2026-06-18T00:00:00Z").unwrap();
 
-        assert_eq!(outcome, SetRemoteOutcome::Created);
+        assert_eq!(outcome, SetRemoteOutcome::Configured);
         assert_eq!(
             configured_remote_kind(&conn).unwrap(),
             Some(BackendKind::Github)
@@ -5577,11 +5691,11 @@ mod tests {
     #[test]
     fn set_remote_rejects_a_kind_incompatible_with_retained_items() {
         let mut conn = open_seeded();
-        set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-17T00:00:00Z").unwrap();
+        set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
         backend_ticket(&conn, "t1", "gh-1", "1", 1);
         clear_remote(&mut conn).unwrap();
 
-        match set_remote(&mut conn, BackendKind::Jira, "{}", "2026-06-18T00:00:00Z").unwrap_err() {
+        match set_remote(&mut conn, &jira_config(), "2026-06-18T00:00:00Z").unwrap_err() {
             SetRemoteError::BackendKindConflict {
                 requested: BackendKind::Jira,
                 retained: BackendKind::Github,
@@ -5617,8 +5731,7 @@ mod tests {
         )
         .unwrap();
 
-        match set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-18T00:00:00Z").unwrap_err()
-        {
+        match set_remote(&mut conn, &RemoteConfig::Github, "2026-06-18T00:00:00Z").unwrap_err() {
             SetRemoteError::BackendCohort(BackendCohortError::MultipleBackendKinds) => {}
             other => panic!("expected mixed Backend cohort, got {other:?}"),
         }
@@ -5650,8 +5763,7 @@ mod tests {
         )
         .unwrap();
 
-        match set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-18T00:00:00Z").unwrap_err()
-        {
+        match set_remote(&mut conn, &RemoteConfig::Github, "2026-06-18T00:00:00Z").unwrap_err() {
             SetRemoteError::BackendCohort(BackendCohortError::UnknownBackendKind(kind)) => {
                 assert_eq!(kind, "gitlab");
             }
@@ -5663,9 +5775,9 @@ mod tests {
     #[test]
     fn set_remote_rejects_replacing_an_existing_remote_kind() {
         let mut conn = open_seeded();
-        set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-17T00:00:00Z").unwrap();
+        set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
 
-        match set_remote(&mut conn, BackendKind::Jira, "{}", "2026-06-18T00:00:00Z").unwrap_err() {
+        match set_remote(&mut conn, &jira_config(), "2026-06-18T00:00:00Z").unwrap_err() {
             SetRemoteError::RemoteKindConflict {
                 requested: BackendKind::Jira,
                 existing: BackendKind::Github,
@@ -5681,7 +5793,7 @@ mod tests {
     #[test]
     fn clear_remote_removes_remote_and_cursor_when_clean() {
         let mut conn = open_seeded();
-        set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-17T00:00:00Z").unwrap();
+        set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
 
         clear_remote(&mut conn).unwrap();
 
@@ -5708,7 +5820,7 @@ mod tests {
     fn clear_remote_refuses_when_pending_or_failed_would_orphan() {
         for state in [MutationState::Pending, MutationState::Failed] {
             let mut conn = open_seeded();
-            set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-17T00:00:00Z").unwrap();
+            set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
             backend_ticket(&conn, "t1", "gh-1", "1", 1);
             insert_fixture_mutation(
                 &conn,
@@ -5734,7 +5846,7 @@ mod tests {
     #[test]
     fn clear_remote_refuses_an_applying_creation() {
         let mut conn = open_seeded();
-        set_remote(&mut conn, BackendKind::Github, "{}", "2026-06-17T00:00:00Z").unwrap();
+        set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
         insert_fixture_item(
             &conn,
             FixtureItem {
@@ -6003,7 +6115,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(requirements.requires_dependencies());
-        let error = adopt_backend_ticket(
+        let error = adopt_backend_item(
             &mut conn,
             BackendKind::Github,
             &mut StdRng::seed_from_u64(7),
@@ -6077,7 +6189,7 @@ mod tests {
         .unwrap();
         let snapshot = adopted(URL_42, "gh-42", "Backend work", Lifecycle::Open);
 
-        let error = adopt_backend_ticket(
+        let error = adopt_backend_item(
             &mut conn,
             BackendKind::Github,
             &mut StdRng::seed_from_u64(7),
@@ -6297,7 +6409,7 @@ mod tests {
             let mut conn = Connection::open(&path).unwrap();
             conn.execute_batch("pragma foreign_keys = on").unwrap();
             migrations::apply_all(&mut conn, NOW).unwrap();
-            set_remote(&mut conn, BackendKind::Github, "{}", NOW).unwrap();
+            set_remote(&mut conn, &RemoteConfig::Github, NOW).unwrap();
         }
 
         let barrier = Arc::new(Barrier::new(2));
@@ -6386,9 +6498,14 @@ mod tests {
     #[test]
     fn canonical_adopt_refuses_when_the_remote_kind_changed_after_the_read() {
         let mut conn = open_seeded();
+        conn.execute(
+            "insert into store_config(key, value) values ('display_prefix', 'tk')",
+            [],
+        )
+        .unwrap();
         seed_remote(&conn);
         clear_remote(&mut conn).unwrap();
-        set_remote(&mut conn, BackendKind::Jira, "{}", NOW).unwrap();
+        set_remote(&mut conn, &jira_config(), NOW).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(7);
 
         let error = adopt_with_all_capabilities(

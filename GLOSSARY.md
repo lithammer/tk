@@ -264,17 +264,15 @@ An **Epic** whose **Origin** is a **Backend**.
 _Avoid_: Remote Epic, Synced Epic
 
 **Adopt**:
-The **`tk`** command intent for bringing an existing **Backend** issue into the **Repository Store** as a **Backend Ticket** to be worked locally and synced, without creating a new backend issue. The inverse intake direction to **Promotion**, which instead pushes a **Local** item up to a **Backend**.
-Re-Adopting an exact **Former Backend Identity** restores the **Backend
-Binding** to the same Item instead of creating another Item. This is the only
-way Adopt restores a **Backend Epic**; an unknown Backend object still enters
-as a Ticket. The Backend's current Display ID becomes the Item's Display ID
-again, and the current local Display ID becomes an **Alias**. The Backend
-snapshot replaces
-title, body, **Lifecycle**, and **Ticket Kind** for a Ticket; **Local Fields**,
-**Item Class**, and relationships stay local. An imported `done` Lifecycle
-clears **Work State**, while `open` preserves it and clears an incompatible
-**Closing Reason**. Re-Adopt preflights the resulting relationship graph like
+Bring an existing **Backend** issue into the **Repository Store** as a
+**Backend Ticket**. Re-Adopt restores the **Backend Binding** to the Item that
+holds the exact **Former Backend Identity**, including for a **Backend Epic**.
+The Backend's current **Display ID** replaces the local Display ID, which
+becomes an **Alias**. Re-Adopt imports title, body, and **Lifecycle**, plus
+**Ticket Kind** for a Ticket. Re-Adopt keeps **Item Class** and relationships.
+**Local Fields** carry over where the imported Lifecycle allows. An imported
+`done` clears **Work State**. An imported `open` preserves Work State and
+clears an obsolete **Closing Reason**. Re-Adopt checks relationships like
 **Promotion** and appends fresh Mutations for relationships that become
 Backend intent. It never revives Mutations withdrawn by **Detach**.
 The rebind and those Mutations commit atomically; Re-Adopt reports each queued
@@ -620,22 +618,27 @@ _Avoid_: ticket, tickets
 - **Remote** is the CLI-facing name for **Backend** configuration.
 - v1 supports zero or one configured **Remote**.
 - **`tk remote`** shows the configured **Remote**.
-- **`tk remote set <kind>`** configures an absent **Remote** or leaves the same **Backend** kind unchanged; switching kinds requires **`tk remote clear`** followed by **`tk remote set`**.
+- **`tk remote set <kind>`** configures a **Remote**. Switching kinds requires
+  **`tk remote clear`** followed by **`tk remote set`**. A Jira **Remote**
+  names a site, project, and Done status. Bound **Items** and unresolved
+  **Promotions** pin the site and project. The Done status can change
+  independently.
 - **`tk remote clear`** removes the configured **Remote** when no pending,
-  failed, or applying remote **Mutations** would be orphaned.
+  failed, or applying **Mutations** would be orphaned. A cleared Jira Remote
+  keeps its site and project pinned while any Item remains bound.
 - Configuring or clearing a **Remote** is not a **Mutation** and is never recorded in the **Mutation Log**.
 - **Remote** authentication is delegated to backend-specific external CLIs.
-- A **Backend Adapter** canonicalizes **Adopt** input, exposes per-item
-  **Backend Pull** refresh, edits existing Backend Items, and creates Backend
-  Items for **Promotion** through separate typed contracts. Adopt receives
-  complete Backend Ticket identity; Pull receives only fields for an
-  already-tracked Item.
+- A **Backend Adapter** reads canonical **Backend** identity and
+  **Item Class** evidence for **Adopt**. **Backend Pull** reads fields for
+  Items already bound to the Backend. Mutation Apply edits Backend Items
+  and creates objects for **Promotion**.
 - Sync runs **Backend Pull** before applying pending **Mutations** in v1.
 - **Adopt** and **Promotion** are the two intake directions across the
   local/**Backend** boundary. Ordinary Adopt yields a **Backend Ticket**;
   Re-Adopt of an exact **Former Backend Identity** may instead restore its
   **Backend Epic**. tk syncs only items that entered through one of them.
-- tk does not mirror or auto-discover a **Backend**; **Backend Pull** refreshes only the **Adopted** **Backend** items that are not `done`.
+- **Backend Pull** refreshes Items with a **Backend Binding** and an
+  `open` **Lifecycle**.
 - Retained **Backend** Items and non-terminal **Promotions** use one Backend kind. A Backend read or Promotion commit rechecks the configured **Remote** before writing; if it changed, retry the command.
 - An edit Apply returns acknowledgement or rejection; an environment failure
   aborts the run without changing the Mutation.

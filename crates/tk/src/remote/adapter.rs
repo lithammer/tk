@@ -28,20 +28,14 @@ use thiserror::Error;
 /// persist it without conflating it with Adapter unavailability (ADR-0009).
 pub type ApplyError = ProcError;
 
-/// Error returned by Backend Adapter read operations.
-///
-/// Extends the runner's environment failures with [`AdapterReadError::Failed`]
-/// for adapter-level rejection after the CLI ran. The payload carries the
-/// Adapter's diagnostic across the typed boundary; Adopt renders it directly,
-/// while Backend Pull stops before merging any collected refreshes.
+/// Adopt reports the read failure. Pull stops before merging any refreshes.
 #[derive(Debug, Error)]
 pub enum AdapterReadError {
     /// Adapter unavailable — the Backend CLI did not start or its outcome
     /// could not be observed.
     #[error(transparent)]
     Env(#[from] ProcError),
-    /// The backend CLI ran but rejected the read; the payload is the
-    /// Adapter-owned diagnostic rendered by the calling command.
+    /// Adapter diagnostic for a read it cannot complete or trust.
     #[error("{0}")]
     Failed(String),
 }
@@ -51,8 +45,8 @@ pub trait Adapter {
     /// Typed kind of the Backend this Adapter reaches.
     fn backend_kind(&self) -> BackendKind;
 
-    /// Canonicalize one Backend issue into full intake data for `tk adopt`.
-    fn adopt_ticket(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError>;
+    /// Resolve the input to a canonical identity and a snapshot for Adopt.
+    fn read_for_adopt(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError>;
 
     /// Refresh backend-owned fields for the exact requested working set.
     ///

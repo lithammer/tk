@@ -123,6 +123,21 @@ small boundary module after the second caller proves the shape.
   `domain/` but never `sync`. GitHub GraphQL uses a private wire
   transport. It retains response bytes and delivery evidence separately
   because a failed invocation can still return a creation receipt.
+  The [Jira Adapter](./crates/tk/src/remote/jira.rs) uses the authenticated
+  `twg` CLI and accepts versions 1.4.4 through 1.4.x. Adopt checks for a
+  native v2 reply with one issue in the configured site and project, with
+  the requested key and matching browse URL.
+  The Store binds the site-qualified numeric issue ID and shows the native
+  key as the Display ID ([ADR-0060](./docs/adr/0060-pin-jira-to-one-site-and-project.md)).
+  The [ADF reader](./crates/tk/src/remote/jira/adf.rs) maps absent or empty
+  descriptions to an empty body. It accepts paragraphs, headings, bullet
+  and ordered lists, blockquotes, rules, fenced code, hard breaks, and
+  strong, emphasis, inline code, and link marks. It refuses the description
+  if a node, mark, attribute, or combination cannot be rendered faithfully.
+  Adopt, Backend Pull, and recovery inspection require a complete Markdown
+  body because a later edit could overwrite omitted Jira content. A failed
+  read stops Pull before it merges the working set or applies Mutations
+  ([ADR-0034](./docs/adr/0034-sync-is-an-opt-in-working-set-not-a-backend-mirror.md)).
 - `sync.rs` owns the engine that composes Adapter Pull and Apply with the
   store's sync helpers. Single entry point `sync::run_sync`; the engine
   reaches the database only through `store/sync.rs` helpers, never via raw
@@ -292,7 +307,11 @@ Important stable contracts:
   Backend identity or Mutation Log state a concurrent sync could be draining,
   and each commits in one transaction. Sync Log and other local commands stay
   unlocked.
-- `remotes` and `sync_cursors` hold the v1 singleton Remote model.
+- The `remotes` row holds Backend configuration. A `sync_cursors` row marks
+  it configured. Clearing Jira with bound Items removes the cursor and keeps
+  the target pinned. Setting Jira checks for bound Items and unresolved
+  Promotions in the same transaction as the update. Changing the Done status
+  keeps the cursor.
 - `store_config.display_prefix` controls newly generated local Display IDs.
   Custom prefix configuration is tracked by `tk-22`.
 

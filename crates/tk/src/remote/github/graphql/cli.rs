@@ -38,7 +38,7 @@ impl GraphqlTransport for CliGraphqlTransport<'_> {
         ];
         match self.runner.run_with_stdin(&argv, self.cwd, &body) {
             Ok(output) => {
-                let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                let detail = output.stderr_text();
                 let completion = if output.succeeded() {
                     GraphqlCompletion::Succeeded { detail }
                 } else {

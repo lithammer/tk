@@ -52,6 +52,7 @@ pub mod containment_rule;
 pub mod dependency_rule;
 pub mod effort;
 pub mod item_class;
+pub(crate) mod jira_remote;
 pub mod lifecycle;
 pub mod mutation_payload;
 pub mod mutation_state;

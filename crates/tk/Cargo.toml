@@ -78,13 +78,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
-# `tk grep` matches a user-supplied regular expression per line in Rust
-# (ADR-0026). Default features are trimmed the jiff/rand way (ADR-0011 wants a
-# slim static binary): keep `unicode-case` so a future `-i` / `(?i)` does full
-# Unicode case folding, `unicode-perl` so `\b` / `\w` stay Unicode-aware, and
-# `perf-literal` for the aho-corasick/memchr literal prefilter; drop the large
-# `unicode-age` / `gencat` / `script` / `segment` tables tk never queries.
-regex = { version = "1", default-features = false, features = ["std", "perf-literal", "unicode-case", "unicode-perl"] }
+# `tk grep` uses Unicode case folding and word boundaries (ADR-0026) and
+# the literal prefilter. Jira's ADF reader uses Unicode general categories
+# for CommonMark delimiters. Keep the other tables out of the binary (ADR-0011).
+regex = { version = "1", default-features = false, features = ["std", "perf-literal", "unicode-case", "unicode-gencat", "unicode-perl"] }
 
 [dev-dependencies]
 tempfile = "3"

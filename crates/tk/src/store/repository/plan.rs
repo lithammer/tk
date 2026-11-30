@@ -237,7 +237,7 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
 mod tests {
     use super::*;
     use crate::domain::backend_kind::BackendKind;
-    use crate::domain::backend_operation::{AdoptedItem, BackendItemIdentity};
+    use crate::domain::backend_operation::{AdoptedItem, AdoptionClass, BackendItemIdentity};
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::promotion_capability::PromotionCapabilities;
     use crate::domain::ticket_kind::TicketKind;
@@ -294,14 +294,13 @@ mod tests {
         detach::detach(&mut store, "gh-42", "2026-05-11T00:00:00.000Z").unwrap();
         assert_eq!(read(&store).unwrap()[0].display_id, "tk-1");
         let mut rng = rand::rngs::StdRng::seed_from_u64(0);
-        crate::store::sync::adopt_backend_ticket(
+        crate::store::sync::adopt_backend_item(
             &mut store.conn,
             BackendKind::Github,
             &mut rng,
             &AdoptedItem {
-                backend_key: identity.backend_key,
-                display_id: identity.display_id,
-                ticket_kind: TicketKind::Task,
+                identity,
+                class: AdoptionClass::TicketKindOnly(TicketKind::Task),
                 title: "Updated remotely".into(),
                 body: String::new(),
                 status: Lifecycle::Done,

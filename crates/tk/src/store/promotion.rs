@@ -49,9 +49,8 @@ use crate::domain::promotion_graph::{GraphDependency, GraphItem, PromotionGraph}
 use crate::domain::promotion_plan::PromotionPlan;
 use crate::domain::ticket_kind::TicketKind;
 use crate::store::mutations;
-use crate::store::repository::RemoteWorkflowGuard;
 use crate::store::repository::create::generate_internal_id;
-use crate::store::repository::current_display_id;
+use crate::store::repository::{RemoteWorkflowGuard, current_display_id, replace_display_resolver};
 use crate::store::sync::MutationSummary;
 
 /// Error returned by [`read_graph`].
@@ -314,25 +313,9 @@ pub fn apply_receipt(
         }
         None => return Err(ApplyReceiptError::ItemNotFound(item_id.into())),
     };
-    // Statement order is load-bearing. `item_ids_one_display_per_item` is a
-    // plain partial unique index on (item_id) where source = 'display' and is
-    // not deferrable, so the outgoing row must be demoted to an Alias *before*
-    // the receipt's Display ID is inserted; the reverse order fails with
-    // `UNIQUE constraint failed: item_ids.item_id`. The composite foreign key
-    // from `items.display_value` into `item_ids` is deferred, which is what
-    // tolerates the window where `items` still points at a row that has just
-    // become an Alias.
     let provenance = BindingDisplayProvenance::Known(outgoing_display_id);
     let (stored_provenance, displaced_display_id) = provenance.stored_values();
-    conn.execute(
-        "update item_ids set source = 'alias' where item_id = ?1 and source = 'display'",
-        params![item_id],
-    )?;
-    conn.execute(
-        "insert into item_ids(value, source, item_id, created_at) \
-         values (?1, 'display', ?2, ?3)",
-        params![receipt.display_id, item_id, now],
-    )?;
+    replace_display_resolver(conn, &receipt.display_id, item_id, now)?;
     // The `items` Origin CHECK requires backend_kind and backend_key to be
     // non-null exactly when origin = 'backend', so all three move together.
     conn.execute(
@@ -1288,7 +1271,8 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("pragma foreign_keys = on").unwrap();
         migrations::apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
-        crate::store::sync::set_remote(&mut conn, BackendKind::Github, "{}", NOW).unwrap();
+        crate::store::sync::set_remote(&mut conn, &crate::store::sync::RemoteConfig::Github, NOW)
+            .unwrap();
         conn
     }
 

@@ -36,7 +36,7 @@ use crate::domain::promotion_graph::{GraphItem, PromotionGraph};
 use crate::domain::promotion_plan::PromotionPlan;
 use crate::promotion::plan::{PromotionFinding, plan_promotion, promotion_requirements};
 use crate::remote::adapter::{Adapter, AdapterReadError};
-use crate::remote::factory::{self, OpenError as FactoryOpenError};
+use crate::remote::factory;
 use crate::store::mutations::AppendError;
 use crate::store::promotion::{
     self as store_promotion, CancelPromotionError, CancellationReport, CommitPlanError,
@@ -123,7 +123,11 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
     let target = resolve_target(&store, &id)?;
 
-    let mut adapter = open_adapter(deps.runner, deps.cwd, &store)?;
+    let mut adapter = resolver::require_adapter(factory::open_configured_for_sync(
+        store.conn(),
+        deps.runner,
+        deps.cwd,
+    ))?;
     promote(
         deps,
         &mut store,
@@ -145,7 +149,11 @@ fn run_reconcile(deps: &mut Deps<'_>, args: ReconcileArgs) -> Result<Exit, Comma
     let target = resolve_target(&store, &args.id)?;
     let recovery = store_promotion::recoverable_promotion(store.conn(), &target.id)
         .map_err(|err| recovery_error(err, &target.display_id))?;
-    let mut adapter = open_adapter(deps.runner, deps.cwd, &store)?;
+    let mut adapter = resolver::require_adapter(factory::open_configured(
+        store.conn(),
+        deps.runner,
+        deps.cwd,
+    ))?;
     reconcile(
         deps,
         &mut store,
@@ -167,7 +175,11 @@ fn run_retry(deps: &mut Deps<'_>, args: RetryArgs) -> Result<Exit, CommandError>
     let target = resolve_target(&store, &args.id)?;
     let recovery = store_promotion::recoverable_promotion(store.conn(), &target.id)
         .map_err(|err| recovery_error(err, &target.display_id))?;
-    let mut adapter = open_adapter(deps.runner, deps.cwd, &store)?;
+    let mut adapter = resolver::require_adapter(factory::open_configured_for_sync(
+        store.conn(),
+        deps.runner,
+        deps.cwd,
+    ))?;
     retry(deps, &mut store, &mut *adapter, &workflow, &recovery, &now)
 }
 
@@ -197,19 +209,6 @@ fn resolve_target(store: &Store, id: &str) -> Result<ResolvedItemRef, CommandErr
             "'{id}' is not a known Display ID or Alias"
         ))),
         Err(resolver::ResolveError::Storage(err)) => Err(resolver::storage_error(&err)),
-    }
-}
-
-fn open_adapter<'a>(
-    runner: &'a dyn crate::proc::ProcRunner,
-    cwd: &'a std::path::Path,
-    store: &Store,
-) -> Result<Box<dyn Adapter + 'a>, CommandError> {
-    match factory::open_configured(store.conn(), runner, cwd) {
-        Ok(Some(adapter)) => Ok(adapter),
-        Ok(None) => Err(no_remote()),
-        Err(err @ FactoryOpenError::NotImplemented) => Err(CommandError::failure(err)),
-        Err(FactoryOpenError::Storage(err)) => Err(resolver::storage_error(&err)),
     }
 }
 
@@ -956,11 +955,6 @@ fn render_finding(finding: &PromotionFinding, backend: BackendKind) -> String {
     }
 }
 
-/// The no-Remote diagnostic for the Remote configuration lookup.
-fn no_remote() -> CommandError {
-    CommandError::failure("no Remote configured; run 'tk remote set <kind>' first")
-}
-
 fn read_graph_error(err: ReadGraphError) -> CommandError {
     match err {
         ReadGraphError::Storage(e) => resolver::storage_error(&e),
@@ -1446,11 +1440,14 @@ mod tests {
     }
 
     #[test]
-    fn a_jira_remote_is_not_implemented() {
+    fn jira_promotion_refuses_before_queuing_creation() {
         let fixture = TmpStore::new("repo");
         let conn = seed_store(&fixture);
-        conn.execute("update remotes set backend_kind = 'jira'", [])
-            .unwrap();
+        conn.execute(
+            "update remotes set backend_kind = 'jira', config_json = ?1",
+            [r#"{"site":"example.atlassian.net","project":"PROJ","done_status":"Done"}"#],
+        )
+        .unwrap();
         conn.execute("update sync_cursors set backend_kind = 'jira'", [])
             .unwrap();
         local_ticket(&conn, "t1", "tk-1", 1);
@@ -1462,12 +1459,11 @@ mod tests {
 
         assert_eq!(code, Exit::Failure);
         assert!(
-            h.err().contains(
-                "tk promote: the configured Remote's adapter is not implemented in this build"
-            ),
+            h.err().contains("Jira sync is unavailable in this build"),
             "{}",
             h.err()
         );
+        assert_eq!(mutation_count(&conn).unwrap(), 0);
     }
 
     #[test]

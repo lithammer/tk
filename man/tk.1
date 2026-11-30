@@ -1464,14 +1464,14 @@ adopt Backend issues or promote Local Items automatically.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .nf
-tk remote set <KIND>
+tk remote set [OPTIONS] <KIND>
 .fi
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .PP
-Configure the Primary Backend (v1: `github` only)
+Configure GitHub or one Jira site and project
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .ie \n(.g .ds Aq \(aq
@@ -1479,16 +1479,37 @@ Configure the Primary Backend (v1: `github` only)
 .PP
 \fBArguments and options\fR
 .TP
+\fB\-\-site\fR \fI<HOST>\fR
+Jira site hostname, such as example.atlassian.net
+.TP
+\fB\-\-project\fR \fI<KEY>\fR
+Jira project key, such as PROJ
+.TP
+\fB\-\-done\-status\fR \fI<NAME>\fR
+Jira status name to use when closing work
+.TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
 <\fIKIND\fR>
-Backend kind. v1 supports `github`; `jira` is reserved but not yet settable
+Backend kind (github or jira)
 .PP
-GitHub is the supported Backend. The Backend Adapter resolves the GitHub
-repository from the current checkout on each Backend operation; tk stores
-the Backend kind, not a repository URL. Authenticate gh before using
-commands that reach GitHub.
+For GitHub, run
+.BR "tk remote set github" .
+tk uses the current checkout to find the GitHub repository for new objects.
+Authenticate gh before adopting or promoting.
+.PP
+For Jira, run
+.BR "tk remote set jira --site example.atlassian.net --project PROJ --done-status Done" .
+Give the site hostname, project key, and exact Jira status name for Done.
+Authenticate with Atlassian's Teamwork Graph CLI (twg) before adopting
+issues. Jira Remotes support Adopt and Re-Adopt.
+.PP
+The Jira project key must differ from the local Display ID prefix,
+ignoring case.
+Bound Items, including done Items, and unresolved Promotions pin the Jira
+site and project. Run the command again with the same site and project
+to change the Done status, even while Mutations wait.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk remote clear"
@@ -1513,10 +1534,13 @@ Remove the configured Remote
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .PP
-Clearing refuses while pending, failed, or applying Mutations would lose
-their Remote. Resolve those Mutations before clearing it. For Promotions,
-use the recovery commands under
+tk refuses to clear a Remote with pending, failed, or applying Mutations.
+Resolve them first. For Promotions, use the recovery commands under
 .BR "tk promote" .
+.PP
+Clearing a Jira Remote keeps its target pinned while any Item remains
+bound. Detach those Items before changing the site or project. You can
+keep Former Backend Identities in the Repository Store.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk sync"
@@ -1827,18 +1851,28 @@ Adopt an existing Backend issue into the local working set
 Print help
 .TP
 <\fIKEY\fR>
-Backend\-native key of the issue to adopt (a bare issue number for GitHub). Passed to the Backend Adapter verbatim — tk does not normalise URLs or `#`\-prefixes before Adapter canonicalization
+Backend issue key (a GitHub issue number or Jira key such as PROJ\-123)
 .PP
-Adopt fetches one existing issue through the configured Remote. A new
-Backend Ticket starts accepted with unset Priority and Effort. Adoption records the current
-Backend state without queuing a Mutation.
+Adopt brings one existing issue from the configured Remote into the working
+set. Fresh Adopt writes only to the Repository Store. A new Backend Ticket
+starts accepted with unset Priority and Effort.
 .PP
-If the Backend identity belongs to an Item previously detached, Re-Adopt
-binds that same Item again and takes the Backend's current Shared Fields.
-It preserves Selection State and Plan membership, and keeps Priority and
-Effort until the next Pull. Pull imports Priority and supported Effort;
-unsupported Effort stays local. A Backend close
-clears Work State; a Backend reopen clears an obsolete Closing Reason.
+Re-Adopt restores a detached Item's Backend Binding. It imports title,
+body, and Lifecycle, plus Ticket Kind for a Ticket. It keeps Selection State,
+Plan membership, Priority, and Effort. Pull imports Priority and any Effort
+the Backend supports. A done snapshot clears Work State. An open snapshot
+clears an obsolete Closing Reason. Re-Adopt can queue Mutations for
+relationships that become shared with the Backend.
+.PP
+For Jira, pass the issue key as in
+.BR "tk adopt PROJ-123" .
+The issue must belong to the configured site and project. Adopt supports
+Task, Story, Bug, and existing Sub-tasks. Re-Adopt can restore an Epic with
+an exact Former Backend Identity. The Jira key becomes the Display ID.
+An issue in Jira's Done category enters the Store as done.
+.PP
+tk names the issue and the unsupported content when it cannot convert a
+Jira description. Edit the description in Jira and retry.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk detach"

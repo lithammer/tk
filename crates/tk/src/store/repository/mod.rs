@@ -421,14 +421,16 @@ pub(crate) fn next_display_id(
     conn: &Connection,
 ) -> Result<Option<String>, sequences::SequenceError> {
     let display_seq = sequences::next(conn, sequences::Counter::Display)?;
-    let prefix: Option<String> = conn
-        .query_row(
-            "select value from store_config where key = 'display_prefix'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(prefix.map(|prefix| format!("{prefix}-{display_seq}")))
+    Ok(display_prefix(conn)?.map(|prefix| format!("{prefix}-{display_seq}")))
+}
+
+pub(crate) fn display_prefix(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "select value from store_config where key = 'display_prefix'",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// Resolve a Display ID or Alias to a Container reference, classifying the
@@ -488,6 +490,23 @@ pub(crate) fn insert_display_resolver(
         params![display_id, item_id, now],
     )?;
     Ok(())
+}
+
+/// Make the old Display ID an Alias before inserting its replacement.
+/// The partial unique index allows one current Display ID per Item. Update
+/// `items.display_value` in the same transaction to satisfy the deferred
+/// foreign key at commit.
+pub(crate) fn replace_display_resolver(
+    conn: &Connection,
+    display_id: &str,
+    item_id: &str,
+    now: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "update item_ids set source = 'alias' where item_id = ?1 and source = 'display'",
+        params![item_id],
+    )?;
+    insert_display_resolver(conn, display_id, item_id, now)
 }
 
 #[cfg(test)]

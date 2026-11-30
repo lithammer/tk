@@ -17,11 +17,6 @@ use std::str::FromStr;
 use thiserror::Error;
 
 /// The Backend a Remote points at.
-///
-/// `Jira` is a valid kind and CHECK value, but `tk remote set jira` is refused
-/// in v1 (ADR-0033): no Jira Backend Adapter exists yet and its `config_json`
-/// shape is unsettled. The variant exists so `tk remote` (show), fixtures, and
-/// the future Jira Backend Adapter (tk-35) can name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackendKind {
     Github,
