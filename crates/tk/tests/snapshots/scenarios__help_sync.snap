@@ -4,7 +4,7 @@ expression: "p.run(&format!(\"{command} --help\"))"
 ---
 Pull Backend changes and apply queued Mutations.
 
-Jira supports title, body, and Priority edits. See the update section of tk(1) for the Markdown subset.
+Jira sync closes issues and applies title, body, and Priority edits. See the update section of tk(1) for the Markdown subset.
 
 Usage: tk sync [OPTIONS] [COMMAND]
 

@@ -251,8 +251,8 @@ enum Command {
     Remote(commands::remote::Args),
     /// Pull Backend changes and apply queued Mutations.
     ///
-    /// Jira supports title, body, and Priority edits. See the update section
-    /// of tk(1) for the Markdown subset.
+    /// Jira sync closes issues and applies title, body, and Priority edits.
+    /// See the update section of tk(1) for the Markdown subset.
     Sync(commands::sync::Args),
     /// Promote a Local Ticket or Epic through the configured Remote.
     Promote(commands::promote::Args),

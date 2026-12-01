@@ -650,6 +650,9 @@ _Avoid_: ticket, tickets
   A failed edit can leave some fields changed. If the Adapter cannot attempt
   the edit or observe its result, sync stops and the **Mutation** keeps its
   prior state.
+- A Jira **Remote**'s Done status names the destination for closing an
+  open issue. Any status in Jira's Done category satisfies a closing
+  **Mutation**. Jira owns Resolution.
 - A Promotion creation returns exactly one certainty outcome: **Created** with
   a Backend identity, certified-no-effect **Rejected**, or **Indeterminate**.
 - The GitHub **Backend Adapter** promotes Task **Tickets** as typeless GitHub
