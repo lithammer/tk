@@ -4,8 +4,12 @@
 //! match the Store (ADR-0058). Local changes and queued Mutations commit
 //! together.
 //! A parent change emits one `set_ticket_container` or `clear_ticket_container`,
-//! never a pair (ADR-0055). Priority changes emit `set_ticket_priority`; Effort
-//! changes emit `set_ticket_effort` only where Effort is Shared (ADR-0054).
+//! never a pair (ADR-0055). Priority changes emit `set_ticket_priority` when
+//! bound. Jira also queues explicit Priority edits that match the Store.
+//! A newly adopted Ticket starts without Priority. Jira can also change
+//! Priority between Pulls.
+//! Effort changes emit `set_ticket_effort` only where Effort is Shared
+//! (ADR-0054).
 //!
 //! Content edits need only the Item's Backend Binding. A Containment set
 //! needs both Items bound to the same Backend. Moving to a Container that
@@ -17,6 +21,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::clock::Clock;
 use crate::domain::backend_binding::BackendBinding;
+use crate::domain::backend_kind::BackendKind;
 use crate::domain::effort::{BackendEffort, Effort};
 use crate::domain::item_class::ItemClass;
 use crate::domain::mutation_payload::{
@@ -193,7 +198,7 @@ pub fn update_item<C: Clock + ?Sized>(
     let title = new_title.map_or(current.title, str::to_owned);
     // A Pending Promotion counts as bound: the edit waits behind the
     // Mutation that will give the Item its Backend identity (ADR-0036).
-    if (changes_local_state || req.content.is_some())
+    if (changes_local_state || req.content.is_some() || req.priority != FieldEdit::Unchanged)
         && let binding = mutations::resolve_backend_binding(&tx, req.id)?
         && let Some(backend) = binding.backend_kind()
     {
@@ -239,7 +244,12 @@ pub fn update_item<C: Clock + ?Sized>(
                 },
             )?;
         }
-        if let (true, priority) = new_priority.column() {
+        let priority_edit = if backend == BackendKind::Jira.text() {
+            req.priority
+        } else {
+            new_priority
+        };
+        if let (true, priority) = priority_edit.column() {
             mutations::append(
                 &tx,
                 mutations::AppendRequest {

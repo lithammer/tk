@@ -23,7 +23,22 @@ clears Priority without changing Selection State.
 clears Effort.
 .PP
 The Repository Store commits the edits and queues their Mutations together.
-A title-only edit leaves the Backend body alone. A body-only edit leaves the
-Backend title alone. Sync sends a supplied title or body even when it matches
-the Store. Priority, Effort, and relationship edits sync separately. Effort syncs
-on GitHub and stays local on Jira.
+Sync writes only the title and body fields you supply, even when they match
+the Store. An explicit Priority edit on a Jira-bound Ticket also queues a
+Mutation when it matches the Store. Priority, Effort, and Containment edits
+sync separately. Effort syncs on GitHub and stays local on Jira.
+.PP
+For Jira descriptions, use paragraphs, headings, bullet and numbered lists,
+block quotes, rules, code blocks, hard line breaks, emphasis, links, and
+inline code. Inside quotes and list items, use paragraphs, lists, and
+code blocks. Start each list item with a paragraph. Sync refuses Markdown
+it cannot represent in Jira. Conversion turns soft line breaks into spaces
+and can change Markdown spelling such as list markers.
+.PP
+Jira title and body edits use up to 256 KiB of field JSON, including the
+title when supplied and the body after conversion. Edits over 12 KiB
+require TWG 1.4.8 or later in the 1.4 series.
+.PP
+If sync rejects the queued Markdown, queue a corrected edit and skip the
+failed Mutation with
+.BR "tk sync \-\-skip MUTATION-ID" .

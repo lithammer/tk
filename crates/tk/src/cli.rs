@@ -249,7 +249,10 @@ enum Command {
     SelfUpdate(commands::self_update::Args),
     /// Configure the Primary Backend.
     Remote(commands::remote::Args),
-    /// Apply pending Mutations through the configured Remote.
+    /// Pull Backend changes and apply queued Mutations.
+    ///
+    /// Jira supports title, body, and Priority edits. See the update section
+    /// of tk(1) for the Markdown subset.
     Sync(commands::sync::Args),
     /// Promote a Local Ticket or Epic through the configured Remote.
     Promote(commands::promote::Args),

@@ -26,6 +26,8 @@ pub enum ApplyError {
     #[error(transparent)]
     Process(#[from] ProcError),
     #[error("{0}")]
+    Preparation(String),
+    #[error("{0}")]
     Unavailable(&'static str),
 }
 
@@ -63,8 +65,8 @@ pub trait Adapter {
 
     /// Apply one non-Promotion Mutation to an existing Backend object.
     ///
-    /// Return Backend rejections as outcomes so the engine can record them
-    /// on the Mutation (ADR-0009).
+    /// The engine records outcomes on the Mutation (ADR-0009). An
+    /// [`ApplyError`] leaves its state as it was before Apply.
     fn apply_edit(&mut self, edit: &BackendEdit) -> Result<BackendEditOutcome, ApplyError>;
 
     /// Refuse unsupported Promotions before either promote or retry can

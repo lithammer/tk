@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::priority::{NativePriority, Priorities};
 use super::{
-    ISSUE_FIELDS, Issue, IssueClass, IssueRef, JiraAdapter, body, error_detail,
+    ISSUE_FIELDS, Issue, IssueClass, IssueRef, JiraAdapter, Target, bound_body, error_detail,
     is_positive_integer, project_from_key,
 };
 use super::{twg_failure, unsupported};
@@ -27,13 +27,12 @@ impl JiraAdapter<'_> {
         &self,
         items: &[BackendItemIdentity],
     ) -> Result<BackendPull, AdapterReadError> {
-        let prefix = self.backend_key("");
         let targets = items
             .iter()
-            .map(|item| Target::new(item, &prefix, self.config.project()))
+            .map(|item| self.bound_target(item))
             .collect::<Result<Vec<_>, _>>()?;
         if !targets.is_empty() {
-            self.check_version()?;
+            self.check_read_version()?;
         }
 
         let mut observed = Vec::new();
@@ -68,8 +67,8 @@ impl JiraAdapter<'_> {
         let mut args = vec!["bulk-get"];
         args.extend_from_slice(&issue_ids);
         args.extend(["--fields", &field_arg]);
-        let output = self.run_read(&args)?;
-        // Read TWG's per-issue errors before falling back to the exit status.
+        let output = self.run_workitem(&args)?;
+        // TWG can return per-issue errors on a nonzero exit.
         let reply = self.decode_reply::<Batch>(context, "bulk-get", &output)?;
         if reply.request["issueIdsOrKeys"] != json!(issue_ids)
             || reply.request["fields"] != json!(fields)
@@ -144,21 +143,10 @@ impl JiraAdapter<'_> {
         let value = entry
             .data
             .ok_or_else(|| unavailable(key, "bulk reply omitted issue data"))?;
-        if value.get("description").is_none() {
-            return Err(unsupported(key, "bulk reply omitted description"));
-        }
         let pulled: PullIssue =
             serde_json::from_value(value).map_err(|error| unsupported(key, error))?;
         let issue = &pulled.issue;
-        if issue.id != target.issue_id {
-            return Err(unsupported(
-                key,
-                "bulk reply has a different numeric issue ID",
-            ));
-        }
-        if !self.matches_remote(issue) || issue.key != key {
-            return Err(moved(key, &issue.key, self.config.project()));
-        }
+        self.check_binding(target, issue)?;
         if issue.summary.is_empty() {
             return Err(unsupported(key, "Jira returned an empty summary"));
         }
@@ -178,6 +166,7 @@ impl JiraAdapter<'_> {
         } = observed;
         let class = issue.class()?;
         let status = issue.lifecycle()?;
+        let body = bound_body(target.issue_key(), issue.description, "bulk reply")?;
 
         let mut linked_items = Vec::new();
         let (container, needs_empty_parent_check) = match (class, parent) {
@@ -220,7 +209,7 @@ impl JiraAdapter<'_> {
             Observation {
                 target,
                 title: issue.summary,
-                body: body(target.issue_key(), issue.description)?,
+                body,
                 status,
                 blocked_by,
                 linked_items,
@@ -300,36 +289,6 @@ impl JiraAdapter<'_> {
             ));
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Target<'a> {
-    item: &'a BackendItemIdentity,
-    issue_id: &'a str,
-}
-
-impl<'a> Target<'a> {
-    fn new(
-        item: &'a BackendItemIdentity,
-        prefix: &str,
-        project: &str,
-    ) -> Result<Self, AdapterReadError> {
-        let id = item
-            .backend_key
-            .strip_prefix(prefix)
-            .filter(|id| is_positive_integer(id));
-        if let Some(id) = id.filter(|_| project_from_key(&item.display_id) == Some(project)) {
-            return Ok(Self { item, issue_id: id });
-        }
-        Err(AdapterReadError::Failed(format!(
-            "{}: stored Jira identity is outside the configured target or invalid. Use 'tk detach {}' to keep the item locally",
-            item.display_id, item.display_id
-        )))
-    }
-
-    fn issue_key(self) -> &'a str {
-        &self.item.display_id
     }
 }
 
@@ -455,11 +414,5 @@ fn complete_counts(counts: &Value, count: usize) -> bool {
 fn unavailable(key: &str, detail: &str) -> AdapterReadError {
     AdapterReadError::Failed(format!(
         "{key}: Jira issue unavailable ({detail}). Check access and the issue in Jira, then retry. If it is no longer tracked, use 'tk detach {key}'"
-    ))
-}
-
-fn moved(key: &str, current: &str, project: &str) -> AdapterReadError {
-    AdapterReadError::Failed(format!(
-        "{key}: Jira returned {current} with a different key or outside the configured site or project ({project}). Check the issue in Jira or use 'tk detach {key}' to keep it locally"
     ))
 }

@@ -200,7 +200,7 @@ impl Adapter for FakeAdapter {
             .expect("FakeAdapter: edit script exhausted");
         match response {
             EditResponse::Success => Ok(BackendEditOutcome::Acknowledged),
-            EditResponse::RecordedFailure(detail) => Ok(BackendEditOutcome::rejected(detail)),
+            EditResponse::RecordedFailure(detail) => Ok(BackendEditOutcome::failed(detail)),
             EditResponse::EnvFailure(err) => Err(err.into()),
         }
     }

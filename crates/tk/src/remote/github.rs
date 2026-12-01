@@ -208,12 +208,8 @@ impl Adapter for GithubAdapter<'_> {
             }
             BackendEdit::SetItemStatus { item, change, .. } => match change.status {
                 Lifecycle::Done => self.run_edit(&["gh", "issue", "close", &item.backend_key]),
-                // v1 has no remote reopen: `done` is terminal (ADR-0006), and
-                // ADR-0046's narrow Sync Skip exception restores `open` locally
-                // without ever asking a Backend Adapter to reopen anything —
-                // "this is not general remote-reopen support". An `open` target
-                // therefore has no `gh` verb to run.
-                Lifecycle::Open => Ok(BackendEditOutcome::rejected(
+                // Sync Skip can restore `open` in the Store (ADR-0046).
+                Lifecycle::Open => Ok(BackendEditOutcome::failed(
                     "cannot push a target Lifecycle of 'open': v1 has no remote reopen",
                 )),
             },
@@ -488,14 +484,14 @@ impl GithubAdapter<'_> {
         value: Option<T>,
     ) -> Result<BackendEditOutcome, ApplyError> {
         let Some(address) = GithubIssueAddress::parse(key) else {
-            return Ok(BackendEditOutcome::rejected(format!(
+            return Ok(BackendEditOutcome::failed(format!(
                 "'{key}' is not a canonical GitHub issue URL"
             )));
         };
         match self.write_ticket_field(&address, key, value) {
             Ok(()) => Ok(BackendEditOutcome::Acknowledged),
             Err(AdapterReadError::Env(error)) => Err(error.into()),
-            Err(AdapterReadError::Failed(detail)) => Ok(BackendEditOutcome::Rejected(Failure {
+            Err(AdapterReadError::Failed(detail)) => Ok(BackendEditOutcome::Failed(Failure {
                 class: classify(&detail),
                 detail,
                 retry_after_s: None,
@@ -776,7 +772,7 @@ struct GhIssue {
     blocked_by: Option<BlockedByConnection>,
     /// Present only in a GraphQL Pull; `None` means the response left the
     /// key out.
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "super::present")]
     parent: Option<Parent>,
 }
 
@@ -784,16 +780,6 @@ struct GhIssue {
 #[derive(Debug, Deserialize)]
 #[serde(transparent)]
 struct Parent(Option<LinkedIssue>);
-
-/// Deserialize a key that is present, null or not, as `Some`, so a field
-/// marked `default` tells a missing key from a null one.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
 
 #[derive(Debug, Deserialize)]
 struct RepositoryContext {
@@ -1283,7 +1269,7 @@ fn edit_outcome(output: &RunOutput) -> BackendEditOutcome {
         return BackendEditOutcome::Acknowledged;
     }
     let detail = output.stderr_text();
-    BackendEditOutcome::Rejected(Failure {
+    BackendEditOutcome::Failed(Failure {
         class: classify(&detail),
         detail,
         retry_after_s: None,
@@ -2520,7 +2506,7 @@ mod tests {
         };
         assert_eq!(
             adapter.apply_edit(&v).unwrap(),
-            BackendEditOutcome::rejected(
+            BackendEditOutcome::failed(
                 "cannot push a target Lifecycle of 'open': v1 has no remote reopen"
             )
         );
@@ -2581,7 +2567,7 @@ mod tests {
         };
         assert_eq!(
             adapter.apply_edit(&v).unwrap(),
-            BackendEditOutcome::rejected(detail)
+            BackendEditOutcome::failed(detail)
         );
         runner.assert_all_consumed();
     }
@@ -2719,7 +2705,7 @@ mod tests {
             blocking: address("9"),
         };
         match adapter.apply_edit(&v).unwrap() {
-            BackendEditOutcome::Rejected(f) => {
+            BackendEditOutcome::Failed(f) => {
                 assert!(f.detail.contains("unknown flag"), "{}", f.detail);
                 assert_eq!(f.class, FailureClass::Unknown);
             }

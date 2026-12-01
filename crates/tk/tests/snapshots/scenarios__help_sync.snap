@@ -2,7 +2,9 @@
 source: crates/tk/tests/scenarios.rs
 expression: "p.run(&format!(\"{command} --help\"))"
 ---
-Apply pending Mutations through the configured Remote
+Pull Backend changes and apply queued Mutations.
+
+Jira supports title, body, and Priority edits. See the update section of tk(1) for the Markdown subset.
 
 Usage: tk sync [OPTIONS] [COMMAND]
 

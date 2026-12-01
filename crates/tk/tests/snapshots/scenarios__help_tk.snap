@@ -28,7 +28,7 @@ Commands:
   manpage      Print or install the tk manpage
   self-update  Replace the running tk binary with the latest release
   remote       Configure the Primary Backend
-  sync         Apply pending Mutations through the configured Remote
+  sync         Pull Backend changes and apply queued Mutations
   promote      Promote a Local Ticket or Epic through the configured Remote
   adopt        Adopt an existing Backend issue into the local working set
   detach       Keep a Backend Item as local work without changing the Backend object

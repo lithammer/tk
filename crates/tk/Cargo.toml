@@ -83,8 +83,10 @@ sha2 = "0.10"
 # for CommonMark delimiters. Keep the other tables out of the binary (ADR-0011).
 regex = { version = "1", default-features = false, features = ["std", "perf-literal", "unicode-case", "unicode-gencat", "unicode-perl"] }
 
-[dev-dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
 tempfile = "3"
+
+[dev-dependencies]
 rusqlite = { version = "0.32", features = ["hooks"] }
 # CLI scenarios run the command seam in isolated child processes (ADR-0053).
 # insta captures stdout/stderr/exit; shlex splits command strings.

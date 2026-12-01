@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::path::Path;
 
 use serde::{Deserialize, de::DeserializeOwned};
@@ -18,6 +19,8 @@ use crate::domain::ticket_kind::TicketKind;
 use crate::proc::{ProcError, ProcRunner, RunOutput};
 
 mod adf;
+mod edit;
+mod markdown;
 mod priority;
 mod pull;
 
@@ -28,6 +31,7 @@ pub(super) struct JiraAdapter<'a> {
     config: JiraRemote,
     runner: &'a dyn ProcRunner,
     cwd: &'a Path,
+    validated_twg_patch: Cell<Option<u32>>,
 }
 
 impl<'a> JiraAdapter<'a> {
@@ -36,6 +40,7 @@ impl<'a> JiraAdapter<'a> {
             config,
             runner,
             cwd,
+            validated_twg_patch: Cell::new(None),
         }
     }
 }
@@ -52,7 +57,7 @@ impl Adapter for JiraAdapter<'_> {
             .ticket_kind()
             .map_or(AdoptionClass::Epic, AdoptionClass::Ticket);
         let status = issue.lifecycle()?;
-        let body = body(&issue.key, issue.description)?;
+        let body = body(&issue.key, issue.description.unwrap_or_default())?;
         Ok(AdoptedItem {
             identity: BackendItemIdentity {
                 backend_key: self.backend_key(&issue.id),
@@ -75,10 +80,8 @@ impl Adapter for JiraAdapter<'_> {
         ))
     }
 
-    fn apply_edit(&mut self, _: &BackendEdit) -> Result<BackendEditOutcome, ApplyError> {
-        Err(ApplyError::Unavailable(
-            "Jira edits are unavailable in this build",
-        ))
+    fn apply_edit(&mut self, edit: &BackendEdit) -> Result<BackendEditOutcome, ApplyError> {
+        self.apply_issue_edit(edit)
     }
 
     fn check_promotion_support(&self) -> Result<(), AdapterReadError> {
@@ -116,15 +119,9 @@ impl JiraAdapter<'_> {
             )));
         }
 
-        self.check_version()?;
+        self.check_read_version()?;
         let site = self.config.site();
-        let output = self.run_read(&["get", &key, "--fields", &ISSUE_FIELDS.join(",")])?;
-        let response = self
-            .decode_success_reply::<Vec<Issue>>(input, "get", &output)?
-            .into_data(input)?;
-        let [issue]: [Issue; 1] = response
-            .try_into()
-            .map_err(|_| unsupported(input, "expected exactly one issue"))?;
+        let issue: Issue = self.get_issue(input, &key, ISSUE_FIELDS)?;
         if !self.matches_remote(&issue) {
             return Err(fail(&format!(
                 "Jira returned {} outside the configured site or project ({site} / {})",
@@ -144,6 +141,22 @@ impl JiraAdapter<'_> {
         Ok(issue)
     }
 
+    fn get_issue<T: DeserializeOwned>(
+        &self,
+        context: &str,
+        issue_id: &str,
+        fields: &[&str],
+    ) -> Result<T, AdapterReadError> {
+        let output = self.run_workitem(&["get", issue_id, "--fields", &fields.join(",")])?;
+        let reply = self
+            .decode_success_reply::<Vec<T>>(context, "get", &output)?
+            .into_data(context)?;
+        let [issue]: [T; 1] = reply
+            .try_into()
+            .map_err(|_| unsupported(context, "expected exactly one issue"))?;
+        Ok(issue)
+    }
+
     fn matches_remote(&self, issue: &Issue) -> bool {
         issue.project.key == self.config.project()
             && project_from_key(&issue.key) == Some(self.config.project())
@@ -158,7 +171,7 @@ impl JiraAdapter<'_> {
         format!("https://{}/rest/api/3/issue/{id}", self.config.site())
     }
 
-    fn run_read(&self, args: &[&str]) -> Result<RunOutput, AdapterReadError> {
+    fn run_workitem(&self, args: &[&str]) -> Result<RunOutput, ProcError> {
         let mut argv = vec!["twg", "jira", "workitem"];
         argv.extend_from_slice(args);
         argv.extend([
@@ -171,7 +184,7 @@ impl JiraAdapter<'_> {
             "--api-version",
             "v2",
         ]);
-        Ok(self.runner.run(&argv, self.cwd)?)
+        self.runner.run(&argv, self.cwd)
     }
 
     fn decode_reply<T: DeserializeOwned>(
@@ -180,18 +193,8 @@ impl JiraAdapter<'_> {
         command: &str,
         output: &RunOutput,
     ) -> Result<Response<T>, AdapterReadError> {
-        let response: Response<T> = serde_json::from_slice(&output.stdout).map_err(|err| {
-            if output.succeeded() {
-                unsupported(context, err)
-            } else {
-                twg_failure(context, output)
-            }
-        })?;
-        if response.api_version != "v2"
-            || response.command != format!("jira.workitem.{command}")
-            || response.request["site"] != self.config.site()
-            || response.meta.source_mode != "native"
-        {
+        let response = decode_native_reply(context, command, output)?;
+        if response.request["site"] != self.config.site() {
             return Err(unsupported(
                 context,
                 "expected a native v2 reply for the configured site",
@@ -219,7 +222,7 @@ impl JiraAdapter<'_> {
         limit: usize,
         fields: &str,
     ) -> Result<Vec<T>, AdapterReadError> {
-        let output = self.run_read(&[
+        let output = self.run_workitem(&[
             "query",
             "--jql",
             jql,
@@ -244,19 +247,22 @@ impl JiraAdapter<'_> {
         Ok(reply.into_data(context)?.issues)
     }
 
-    fn check_version(&self) -> Result<(), AdapterReadError> {
-        let output = self
-            .runner
-            .run(&["twg", "--version"], self.cwd)
-            .map_err(|err| {
-                if matches!(err, ProcError::ExecutableNotFound) {
-                    AdapterReadError::Failed(
-                        "twg is required for Jira; install Atlassian's Teamwork Graph CLI".into(),
-                    )
-                } else {
-                    AdapterReadError::Env(err)
-                }
-            })?;
+    fn check_read_version(&self) -> Result<(), AdapterReadError> {
+        self.check_twg_1_4_patch()
+            .map(drop)
+            .map_err(|error| match error {
+                AdapterReadError::Env(ProcError::ExecutableNotFound) => AdapterReadError::Failed(
+                    "twg is required for Jira. Install Atlassian's Teamwork Graph CLI".into(),
+                ),
+                other => other,
+            })
+    }
+
+    fn check_twg_1_4_patch(&self) -> Result<u32, AdapterReadError> {
+        if let Some(patch) = self.validated_twg_patch.get() {
+            return Ok(patch);
+        }
+        let output = self.runner.run(&["twg", "--version"], self.cwd)?;
         if !output.succeeded() {
             return Err(twg_failure("twg --version", &output));
         }
@@ -266,13 +272,89 @@ impl JiraAdapter<'_> {
             .strip_prefix("1.4.")
             .filter(|patch| patch.bytes().all(|byte| byte.is_ascii_digit()))
             .and_then(|patch| patch.parse::<u32>().ok());
-        if patch.is_some_and(|patch| patch >= 4) {
-            return Ok(());
+        let patch = patch.filter(|&patch| patch >= 4).ok_or_else(|| {
+            AdapterReadError::Failed(format!(
+                "unsupported twg version {version:?}; Jira requires 1.4.4 through 1.4.x"
+            ))
+        })?;
+        self.validated_twg_patch.set(Some(patch));
+        Ok(patch)
+    }
+
+    fn bound_target<'a>(
+        &self,
+        item: &'a BackendItemIdentity,
+    ) -> Result<Target<'a>, AdapterReadError> {
+        let prefix = self.backend_key("");
+        let id = item
+            .backend_key
+            .strip_prefix(&prefix)
+            .filter(|id| is_positive_integer(id));
+        if let Some(id) =
+            id.filter(|_| project_from_key(&item.display_id) == Some(self.config.project()))
+        {
+            return Ok(Target { item, issue_id: id });
         }
         Err(AdapterReadError::Failed(format!(
-            "unsupported twg version {version:?}; Jira requires 1.4.4 through 1.4.x"
+            "{}: stored Jira identity is outside the configured target or invalid. Use 'tk detach {}' to keep the item locally",
+            item.display_id, item.display_id
         )))
     }
+
+    fn check_binding(&self, target: Target<'_>, issue: &Issue) -> Result<(), AdapterReadError> {
+        if issue.id != target.issue_id {
+            return Err(unsupported(
+                target.issue_key(),
+                "reply has a different numeric issue ID",
+            ));
+        }
+        if !self.matches_remote(issue) || issue.key != target.issue_key() {
+            return Err(moved(target.issue_key(), &issue.key, self.config.project()));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    item: &'a BackendItemIdentity,
+    issue_id: &'a str,
+}
+
+impl<'a> Target<'a> {
+    fn issue_key(self) -> &'a str {
+        &self.item.display_id
+    }
+}
+
+fn decode_native_reply<T: DeserializeOwned>(
+    context: &str,
+    command: &str,
+    output: &RunOutput,
+) -> Result<Response<T>, AdapterReadError> {
+    let response: Response<T> = serde_json::from_slice(&output.stdout).map_err(|err| {
+        if output.succeeded() {
+            unsupported(context, err)
+        } else {
+            twg_failure(context, output)
+        }
+    })?;
+    if response.api_version != "v2"
+        || response.command != format!("jira.workitem.{command}")
+        || response.meta.source_mode != "native"
+    {
+        return Err(unsupported(
+            context,
+            "expected a native v2 reply for the configured site",
+        ));
+    }
+    Ok(response)
+}
+
+fn moved(key: &str, current: &str, project: &str) -> AdapterReadError {
+    AdapterReadError::Failed(format!(
+        "{key}: Jira returned {current} with a different key or outside the configured site or project ({project}). Check the issue in Jira or use 'tk detach {key}' to keep it locally"
+    ))
 }
 
 fn twg_failure(operation: &str, output: &RunOutput) -> AdapterReadError {
@@ -307,6 +389,16 @@ fn body(key: &str, description: Value) -> Result<String, AdapterReadError> {
             "{key}: unsupported Jira description content ({detail}); edit the description in Jira and retry"
         ))
     })
+}
+
+fn bound_body(
+    key: &str,
+    description: Option<Value>,
+    reply: &str,
+) -> Result<String, AdapterReadError> {
+    let description =
+        description.ok_or_else(|| unsupported(key, format!("{reply} omitted description")))?;
+    body(key, description)
 }
 
 #[derive(Deserialize)]
@@ -371,8 +463,8 @@ struct Issue {
     key: String,
     url: String,
     summary: String,
-    #[serde(default)]
-    description: serde_json::Value,
+    #[serde(default, deserialize_with = "super::present")]
+    description: Option<Value>,
     issuetype: IssueType,
     status: Status,
     project: Project,

@@ -1,22 +1,22 @@
 //! Typed Backend Adapter write outcomes.
 //!
-//! Edit environment failures use the Adapter method's `Result` error arm.
+//! An edit that the Adapter cannot attempt or observe returns an error
+//! without an outcome.
 //! Creation always returns a value so its Adapter can classify pre-spawn
-//! process errors separately from completed invocations whose effect may be
-//! ambiguous. Backend verdicts stay typed so the sync engine can persist their
-//! certainty to the Mutation Log.
+//! process errors separately from invocations that may have created an object.
 
 use serde::{Deserialize, Serialize};
 
 use super::backend_operation::BackendItemIdentity;
 
-/// Backend verdict for editing an existing object.
+/// Result of editing an existing Backend object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEditOutcome {
-    /// The Backend acknowledged the edit.
+    /// The Backend acknowledged the write or the requested state was
+    /// already in place.
     Acknowledged,
-    /// The Backend rejected the edit.
-    Rejected(Failure),
+    /// The Adapter could not confirm the whole edit. Some fields may have changed.
+    Failed(Failure),
 }
 
 /// Backend verdict for creating a new object.
@@ -92,10 +92,10 @@ impl Failure {
 }
 
 impl BackendEditOutcome {
-    /// Construct an unclassified Backend rejection.
+    /// Record a diagnostic with an unknown class and no retry hint.
     #[must_use]
-    pub fn rejected(detail: impl Into<String>) -> Self {
-        Self::Rejected(Failure::unknown(detail))
+    pub fn failed(detail: impl Into<String>) -> Self {
+        Self::Failed(Failure::unknown(detail))
     }
 }
 

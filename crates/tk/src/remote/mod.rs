@@ -12,3 +12,13 @@ mod jira;
 
 #[cfg(test)]
 pub(crate) mod fake;
+
+/// Pair with `#[serde(default)]` so missing fields become `None` and
+/// explicit nulls reach `T`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}

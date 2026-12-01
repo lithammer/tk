@@ -7,14 +7,21 @@ configured Remote.
 .PP
 Jira Pull stops before merging changes or applying Mutations if a tracked
 issue is unreadable, its key or project has changed, or its content is
-incomplete or unsupported. To refresh Tickets, Pull needs at least four
-ranked Priority choices in the project and a visible issue for each ranked
-choice.
+incomplete or unsupported. If sync reports unsupported description content,
+edit the description in Jira and retry. If the issue has moved, use
+.B tk detach ID
+to keep the Item locally. To refresh Tickets, Pull needs at least four ranked
+Priority choices in the project and a visible issue for each ranked choice.
 .PP
 Jira's New and In Progress status categories keep an Item open and preserve
 its Work State. The Done category closes the Item and clears Work State.
-Jira edits are unavailable. If sync reaches a queued Jira edit, the edit
-keeps its prior state and sync stops after Pull.
+.PP
+Sync checks the Jira issue's identity before writing and uses the project's
+current ranking when setting Priority. Clearing a ranked Priority requires
+an editable Not Set choice.
+.PP
+Sync stops at Jira close, Containment, or Dependency Mutations and leaves
+their state as it was before Apply.
 .PP
 Pull also brings in the Backend's Dependencies between Items bound to it: it
 adds the ones the Backend lists and removes the ones it no longer does, except
@@ -30,12 +37,17 @@ Backend lists no bound parent. Pull skips a parent tk cannot nest or that
 would make an Item wait on itself, with a warning on stderr; the Ticket then
 keeps a Local Container but loses a bound one.
 .PP
-A failed Mutation stops later Mutations from applying. Inspect it with
-.B tk sync log
-and retry sync after fixing the cause. Use
-.B \-\-skip
-to give up a failed non-Promotion Mutation; the skip commits before Backend
-access. An indeterminate Promotion is not replayed automatically: use
+A failed Mutation stops later Mutations from applying. Sync reports its
+sequence after
+.BR "stopped at" .
+Run
+.B tk sync log SEQUENCE
+to inspect the failure and retry sync after fixing the cause. An edit can
+fail after writing some of its fields. To give up a failed non-Promotion
+Mutation, use
+.BR "tk sync \-\-skip MUTATION-ID" .
+The skip commits before Backend access. An indeterminate Promotion needs
+one of
 .BR "tk promote reconcile" ,
 .BR "tk promote retry" ,
 or

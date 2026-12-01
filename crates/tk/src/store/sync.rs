@@ -950,10 +950,8 @@ impl From<mutations::TransitionError> for PersistMutationOutcomeError {
     }
 }
 
-/// Persist an edit acknowledgement or rejection against its Mutation Log row.
-///
-/// A missing or terminal row is rejected, and a Promotion row cannot pass
-/// through the edit outcome boundary.
+/// Record the outcome of an unresolved edit. Only pending or failed edit
+/// Mutations qualify.
 pub fn persist_edit_outcome(
     conn: &mut Connection,
     sequence: i64,
@@ -974,7 +972,7 @@ pub fn persist_edit_outcome(
 
     match outcome {
         BackendEditOutcome::Acknowledged => mutations::mark_applied(&tx, sequence, prior, now)?,
-        BackendEditOutcome::Rejected(failure) => {
+        BackendEditOutcome::Failed(failure) => {
             persist_failed(&tx, sequence, prior, failure, now)?;
         }
     }
@@ -4758,7 +4756,7 @@ mod tests {
         persist_edit_outcome(
             &mut conn,
             2,
-            &BackendEditOutcome::rejected("new reason"),
+            &BackendEditOutcome::failed("new reason"),
             "2026-05-19T00:00:00Z",
         )
         .unwrap();
