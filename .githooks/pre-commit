@@ -5,7 +5,7 @@ set -eu
 # A local Ticket id (tk-NN) resolves only in the Repository Store that made
 # it. Cite the promoted gh-NN, or the ADR that records the decision. Checks
 # only added lines, and only comments in Rust, where test fixtures use ids.
-git diff --cached -U0 --no-color -- '*.rs' 'docs/*.md' GLOSSARY.md ARCHITECTURE.md |
+git diff --cached -U0 --no-color -- '*.rs' 'docs/*.md' GLOSSARY.md |
 	awk '
 	/^\+\+\+ / { file = substr($0, 7); next }
 	/^@@/ {
@@ -40,7 +40,7 @@ git diff --cached -U0 --no-color -- '*.rs' 'docs/*.md' GLOSSARY.md ARCHITECTURE.
 # since an old migration keeps the spelling it shipped with. A line that must
 # name the old spelling, as a migration test does, carries "retired-ok".
 retired='Epic Membership|epic.membership|EpicMembership|(add_ticket_to|remove_ticket_from)_epic|EpicRef'
-git diff --cached -U0 --no-color -- '*.rs' 'man/commands/*' 'crates/tk/src/commands/*.md' README.md ARCHITECTURE.md |
+git diff --cached -U0 --no-color -- '*.rs' 'man/commands/*' 'crates/tk/src/commands/*.md' README.md |
 	awk -v retired="$retired" '
 	/^\+\+\+ / { file = substr($0, 7); next }
 	/^@@/ {

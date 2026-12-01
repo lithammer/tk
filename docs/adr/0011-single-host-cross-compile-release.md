@@ -6,4 +6,4 @@ so verification covers the bytes users receive. Ship fully static musl for
 Alpine and containers, and retain a glibc build with an older ABI floor for
 wider distribution compatibility.
 
-See the [release targets](../../ARCHITECTURE.md#release-targets) for the current matrix.
+See the [release workflow](../../.github/workflows/release.yml) for the current matrix.

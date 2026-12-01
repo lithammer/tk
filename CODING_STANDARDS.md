@@ -37,7 +37,8 @@ construction and helper effects within the helper's stated purpose.
 
 ## Contracts
 
-Review behavior against GLOSSARY.md, ARCHITECTURE.md, and the relevant ADRs.
+Check terminology in `GLOSSARY.md` and behavior against the relevant ADRs
+and tests at the affected boundary.
 A change's Ticket (`tk show <id>`) records its agreed design; read it before
 flagging a behavior the Ticket chose.
 
@@ -45,9 +46,18 @@ CLI output, exit codes, SQL schema, and stable diagnostics are contracts.
 Change them deliberately. When a change revises a recorded decision,
 update its ADR in the same change.
 
-**Store formats.** For persisted payload changes, including JSON-only
-changes, check that the new binary reads old rows and that an already-open
-older binary cannot see the new format. See [ADR-0024](docs/adr/0024-auto-apply-forward-migrations-on-open.md).
+### Store formats
+
+For persisted payload changes, including JSON-only changes, check that the
+new binary reads old rows and that an already-open older binary cannot see
+the new format. See [ADR-0024](docs/adr/0024-auto-apply-forward-migrations-on-open.md).
+
+Set `Migration::foreign_keys` to `ForeignKeys::Off` for table rebuilds. The
+migration runner checks foreign keys before commit. Recreate affected
+indexes and triggers, including triggers on other tables that reference the
+rebuilt table. Test from a Store at the previous schema version. Compare
+distinct values in each copied column before and after the migration, and
+check that the indexes and triggers survive.
 
 ## Tests
 
@@ -73,6 +83,9 @@ Prefer a clear name, type, or structure over an explanatory comment.
 Write comments in short, direct sentences.
 
 ## CLI Output
+
+In read commands, use one blank line between sections that appear. Start
+with content and end nonempty output with a single newline.
 
 When a change affects CLI output, inspect a representative rendered example
 alongside the diff. Check wording, wrapping, section structure, and whether

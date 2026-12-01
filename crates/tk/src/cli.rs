@@ -31,11 +31,8 @@ use crate::render::styler::SubStyler;
 /// - [`Exit::Failure`] (`1`) — a command failure.
 ///   Dispatch frames diagnostics carried by [`CommandError`]. A command
 ///   can also report a failed workflow through its normal output.
-/// - [`Exit::NoMatch`] (`1`) — a query subcommand's "no result" verdict, not a
-///   failure: `tk grep` overloads `1` as the negative half of a `grep -q`-style
-///   predicate (ADR-0026, ARCHITECTURE.md). Distinct from [`Exit::Failure`]
-///   because no diagnostic is written — stderr stays empty, which is how a
-///   script tells "no match" from "broken".
+/// - [`Exit::NoMatch`] (`1`) — no result. `tk grep` leaves stderr empty
+///   when no Item matches (ADR-0026).
 /// - [`Exit::Usage`] (`2`) — a usage error (bad flags / arguments), including
 ///   clap's own parse failures.
 /// - [`Exit::Internal`] (`3`) — an unexpected error bubbled out of a handler as

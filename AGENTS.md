@@ -3,9 +3,7 @@
 - Read [README.md](./README.md) for the project overview.
 - Read [GLOSSARY.md](./GLOSSARY.md) — domain language and model — before changing
   domain language.
-- Read [ARCHITECTURE.md](./ARCHITECTURE.md) — module map, boundaries, and
-  Repository Store invariants — before changing module boundaries or those
-  invariants.
+- Read [CODING_STANDARDS.md](./CODING_STANDARDS.md) before changing code.
 - Read [docs/adr/](./docs/adr/) — recorded design decisions — before revisiting
   them.
 

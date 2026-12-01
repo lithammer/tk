@@ -105,10 +105,8 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     Ok(Exit::Ok)
 }
 
-/// Write the Scope hint, then the Mutation Log banner, followed by one blank
-/// line. Write nothing when neither applies. Each banner must end its line
-/// so the final newline separates the block from the tree or empty message.
-/// ARCHITECTURE.md records the separator rules.
+/// Each banner must end its own line so one extra newline separates the
+/// banner block from the list.
 fn render_banners<W: Write + ?Sized>(
     stdout: &mut W,
     scope: Option<&ResolvedItemRef>,
@@ -240,20 +238,9 @@ fn render<W: Write + ?Sized>(
     render_unresolved_counts(stdout, unresolved, styler)
 }
 
-/// The `Mutation Log:` trailer: how many **Unresolved Mutations** the
-/// Repository Store holds, per state, or nothing at all when it holds none.
-///
-/// Writes the blank line that separates it from whatever precedes it, so
-/// suppression stays atomic — no count, no stray separator. ARCHITECTURE.md
-/// records both positions it takes.
-///
-/// Counts Promotion Mutations, which the row markers exclude (ADR-0041). It
-/// has to: the `mutations` CHECK pairs `applying` with a Promotion, so a
-/// count that dropped Promotions could never report that state at all.
-///
-/// Lives here rather than in [`render_chrome`] because `commands/search.rs`
-/// shares that function, and a lookup returns the Items asked for and nothing
-/// ambient (GLOSSARY.md).
+/// Count Promotion Mutations so the trailer can report `applying`. Row markers
+/// exclude Promotions (ADR-0041). Keep the trailer out of [`render_chrome`]
+/// so `tk search` shows only its matches.
 fn render_unresolved_counts<W: Write + ?Sized>(
     stdout: &mut W,
     unresolved: UnresolvedMutationCounts,

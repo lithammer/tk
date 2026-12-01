@@ -2,10 +2,8 @@
 //! checks compose with [`crate::domain::relationship_plan`], which Promotion
 //! shares with Re-Adopt (ADR-0035, ADR-0036, ADR-0047).
 //!
-//! Nothing here touches SQLite, Git, or a Backend. Every input is pure domain
-//! data, so the whole operation is judged before a byte is written and a
-//! refused Promotion leaves the outbox empty. Findings accumulate rather than
-//! short-circuit: one run reports everything the user has to fix.
+//! The planner takes domain values and reports Item and relationship findings
+//! together so the user can fix both before retrying.
 
 use std::collections::HashSet;
 

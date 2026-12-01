@@ -62,9 +62,6 @@ pub fn take(conn: &Connection, now_iso: &str) -> Result<(), BackupError> {
 /// The whole backup sequence, reporting the bare fault. [`take`] attaches the
 /// directory to it once, rather than at every fallible step here.
 fn write_into(conn: &Connection, dir: &Path, now_iso: &str) -> Result<(), Fault> {
-    // Tighten only a directory tk just created, as `tk init` does for `tk/`
-    // (ARCHITECTURE.md). `create_dir_all` would also succeed on one the user
-    // made or symlinked elsewhere, and `chmod` follows symlinks.
     match fs::create_dir(dir) {
         Ok(()) => {
             let _ = platform::set_dir_mode_0700(dir);
@@ -527,15 +524,11 @@ mod tests {
         );
     }
 
-    /// The window is a recorded decision, not an implementation detail: three
-    /// documents state it, and every other assertion here tracks the constant
-    /// symbolically, so without this nothing fails when the value moves.
     #[test]
     fn retention_is_the_recorded_ten() {
         assert_eq!(
             BACKUPS_KEPT, 10,
-            "ADR-0048, ARCHITECTURE.md and man/tk.1 all state ten; changing the \
-             window is an ADR amendment, not a constant edit"
+            "keep the backup count in man/commands/init.roff in sync with BACKUPS_KEPT"
         );
     }
 

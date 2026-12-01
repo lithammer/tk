@@ -383,6 +383,7 @@ fn unsupported(context: &str, detail: impl std::fmt::Display) -> AdapterReadErro
     ))
 }
 
+// Fail the read on unsupported descriptions to preserve the stored body.
 fn body(key: &str, description: Value) -> Result<String, AdapterReadError> {
     adf::to_markdown(description).map_err(|detail| {
         AdapterReadError::Failed(format!(
@@ -391,6 +392,8 @@ fn body(key: &str, description: Value) -> Result<String, AdapterReadError> {
     })
 }
 
+// Adopt treats an omitted description as empty. Pull and pre-write checks
+// require the field so they can tell an incomplete reply from an empty body.
 fn bound_body(
     key: &str,
     description: Option<Value>,

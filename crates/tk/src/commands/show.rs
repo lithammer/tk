@@ -219,11 +219,7 @@ fn render<W: Write + ?Sized>(
     Ok(())
 }
 
-/// Begin a section: the blank line separating it from whatever came before —
-/// the header block for the first rendered section, the previous section's
-/// last row for the rest — then the section's own header.
-///
-/// ARCHITECTURE.md records which side each command writes the line on.
+/// Write the separator with the header so skipped sections leave no blank line.
 fn begin_section<W: Write + ?Sized>(
     stdout: &mut W,
     styler: SubStyler,

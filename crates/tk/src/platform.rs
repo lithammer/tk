@@ -7,13 +7,10 @@
 /// `true` when compiling for Windows. Const so it folds away on POSIX builds.
 pub const IS_WINDOWS: bool = cfg!(target_os = "windows");
 
-/// Tighten a directory to owner-only, where the host has Unix-style
-/// permissions.
+/// Set `0700` on Unix for a directory the caller just created.
 ///
-/// Callers must apply this only to a directory they just created: a
-/// pre-existing one keeps the permissions the user gave it (ARCHITECTURE.md,
-/// Repository Store Contracts). `chmod` follows symlinks, so calling it on a
-/// directory tk did not create can retarget somewhere the user meant to keep.
+/// Leave existing paths alone to preserve the user's permissions. `chmod`
+/// follows symlinks and may change permissions on their targets.
 pub fn set_dir_mode_0700(path: &std::path::Path) -> std::io::Result<()> {
     if IS_WINDOWS {
         return Ok(());

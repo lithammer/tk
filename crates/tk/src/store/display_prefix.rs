@@ -1,18 +1,4 @@
 //! Derives a Local Display ID prefix from a repository basename.
-//!
-//! Algorithm (per `ARCHITECTURE.md`, "Repository Store Contracts"):
-//!
-//! - Lowercase.
-//! - Treat underscores as separators (so `my_cool_app` → `my-cool-app`).
-//! - Split on separators and punctuation (`-`, `_`, `.`, `/`, `:`, `#`,
-//!   whitespace).
-//! - Drop empty segments.
-//! - If the joined form (segments joined with `-`) is at most 12 chars, use it.
-//! - Else if the first two segments joined with `-` fit in 12 chars, use that.
-//! - Else truncate the concatenated sanitized basename to 12 chars.
-//! - If the result is empty or starts with a digit, prefix with `tk-`.
-//!
-//! Vowels are not stripped. Output is always lowercase ASCII.
 
 /// Maximum length of the derived prefix shape. The `tk-` guard for an
 /// empty or digit-leading result can push the stored Display ID prefix
