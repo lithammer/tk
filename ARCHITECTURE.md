@@ -144,17 +144,16 @@ small boundary module after the second caller proves the shape.
   Pull needs at least four ranked choices. It finds a visible issue for each
   ranked choice and uses a single JQL reply to order them.
 
-  Adopt accepts an omitted Jira description. Pull and Apply require the
-  description field and read `null` as an empty Body. The
-  [ADF reader](./crates/tk/src/remote/jira/adf.rs) requires the root `content`
-  array and rejects descriptions it cannot render.
+  Adopt accepts an omitted Jira description. Pull requires the description
+  field, and Apply checks it before writing. Both read `null` as an empty
+  Body. The [ADF reader](./crates/tk/src/remote/jira/adf.rs) requires the root
+  `content` array and rejects descriptions it cannot render.
   A failed Pull stops sync before it merges the working set or applies Mutations
   ([ADR-0034](./docs/adr/0034-sync-is-an-opt-in-working-set-not-a-backend-mirror.md)).
 
   Apply fetches the bound issue by numeric ID and checks its key, site,
-  project, Item Class, and description before editing. A content edit sends
-  only the fields in the Mutation. The
-  [Markdown writer](./crates/tk/src/remote/jira/markdown.rs) checks Jira's
+  project, and Item Class. Content edits send only the fields named in the
+  Mutation. The [Markdown writer](./crates/tk/src/remote/jira/markdown.rs) checks Jira's
   write rules and verifies that the generated ADF can render and parse back
   to the same document. An empty Body writes an empty ADF document. The
   [`tk update` manual entry](./man/commands/update.roff) lists the supported
@@ -165,10 +164,18 @@ small boundary module after the second caller proves the shape.
   Clearing a ranked Priority writes the editable `Not Set` choice. If Jira
   returns `null` or returns `Not Set` with a valid ID, the clear is complete.
 
-  A write needs a native receipt for the bound issue with one successful
+  A field edit needs a native receipt for the bound issue with one successful
   result per requested field. An incomplete receipt fails the Mutation and
   stops the queue. On retry, Apply checks the issue again and writes only
   the named fields.
+
+  Any status in the Done category satisfies a closing Mutation once Apply
+  verifies the Binding and Item Class. For an open issue, Apply needs exactly
+  one available transition to the configured status in the Done category.
+  Apply checks the issue again before sending the transition ID, then reads
+  the issue back to verify the close. For recovery from missing or ambiguous
+  routes and required field values, see the
+  [`tk sync` manual entry](./man/commands/sync.roff).
 - `sync.rs` owns the engine that composes Adapter Pull and Apply with the
   store's sync helpers. Single entry point `sync::run_sync`; the engine
   reaches the database only through `store/sync.rs` helpers, never via raw

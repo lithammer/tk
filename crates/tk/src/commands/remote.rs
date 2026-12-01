@@ -38,7 +38,7 @@ pub struct SetArgs {
     /// Jira project key, such as PROJ.
     #[arg(long, value_name = "KEY")]
     pub project: Option<String>,
-    /// Jira status name to use when closing work.
+    /// Exact name of a Jira status in the Done category.
     #[arg(long, value_name = "NAME")]
     pub done_status: Option<String>,
 }

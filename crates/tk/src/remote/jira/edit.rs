@@ -11,10 +11,13 @@ use super::{
 use crate::domain::backend_operation::{BackendEdit, BackendItemIdentity};
 use crate::domain::backend_outcome::{BackendEditOutcome, Failure, FailureClass};
 use crate::domain::item_class::ItemClass;
+use crate::domain::lifecycle::Lifecycle;
 use crate::domain::mutation_payload::ContentEdit;
 use crate::domain::priority::Priority;
 use crate::proc::{ProcError, RunOutput};
 use crate::remote::adapter::{AdapterReadError, ApplyError};
+
+mod close;
 
 // Leave room for Windows command-line quoting, the executable path, and flags.
 const INLINE_FIELDS_LIMIT: usize = 12 * 1024;
@@ -36,6 +39,11 @@ impl JiraAdapter<'_> {
             BackendEdit::SetTicketPriority { ticket, change } => {
                 self.update_priority(ticket, change.priority)
             }
+            BackendEdit::SetItemStatus {
+                item,
+                class,
+                change,
+            } if change.status == Lifecycle::Done => self.close_issue(item, *class),
             _ => {
                 return Err(ApplyError::Unavailable(
                     "this Jira edit is unavailable in this build",
@@ -139,8 +147,18 @@ impl JiraAdapter<'_> {
         target: Target<'_>,
         class: ItemClass,
     ) -> Result<(), AdapterReadError> {
+        self.read_edit_issue(target, class)?.check_edit_body()
+    }
+
+    /// Call `Issue::check_edit_body` before writing to Jira.
+    fn read_edit_issue(
+        &self,
+        target: Target<'_>,
+        class: ItemClass,
+    ) -> Result<Issue, AdapterReadError> {
         let issue = self.get_issue(target.issue_key(), target.issue_id, ISSUE_FIELDS)?;
-        self.check_edit_issue(target, class, issue)
+        self.check_edit_binding(target, class, &issue)?;
+        Ok(issue)
     }
 
     fn read_priority_for_clear(
@@ -152,27 +170,28 @@ impl JiraAdapter<'_> {
         let PriorityIssue { issue, priority } = self.get_issue(key, target.issue_id, &fields)?;
         let PriorityValue(priority) =
             priority.ok_or_else(|| unsupported(key, "get reply omitted Priority"))?;
-        self.check_edit_issue(target, ItemClass::Ticket, issue)?;
+        self.check_edit_binding(target, ItemClass::Ticket, &issue)?;
+        issue.check_edit_body()?;
         if priority.as_ref().is_some_and(|value| !value.has_valid_id()) {
             return Err(unsupported(key, "get reply has an invalid Priority ID"));
         }
         Ok(priority)
     }
 
-    fn check_edit_issue(
+    fn check_edit_binding(
         &self,
         target: Target<'_>,
         class: ItemClass,
-        issue: Issue,
+        issue: &Issue,
     ) -> Result<(), AdapterReadError> {
         let key = target.issue_key();
-        self.check_binding(target, &issue)?;
+        self.check_binding(target, issue)?;
         if issue.class()?.ticket_kind().is_some() != (class == ItemClass::Ticket) {
             return Err(AdapterReadError::Failed(format!(
                 "{key}: Jira issue class changed. Check the issue in Jira or use 'tk detach {key}' to keep it locally"
             )));
         }
-        bound_body(key, issue.description, "get reply").map(drop)
+        Ok(())
     }
 
     fn confirm_update(
@@ -200,11 +219,7 @@ impl JiraAdapter<'_> {
         if let Some(error) = &reply.error {
             return Err(unsupported(key, error_detail(error)));
         }
-        // A receipt can omit the site. The issue read checks it before the write.
-        if reply
-            .request
-            .get("site")
-            .is_some_and(|site| site != self.config.site())
+        if !self.edit_reply_matches_site(&reply.request)
             || reply.request["issueKey"] != key
             || !same_fields(
                 reply.request["fields"].as_array().map(Vec::as_slice),
@@ -251,6 +266,19 @@ impl JiraAdapter<'_> {
         }
         Ok(())
     }
+
+    fn edit_reply_matches_site(&self, request: &Value) -> bool {
+        // TWG may omit the site. The bound issue read checks the browse URL.
+        request
+            .get("site")
+            .is_none_or(|site| site == self.config.site())
+    }
+}
+
+impl Issue {
+    fn check_edit_body(self) -> Result<(), AdapterReadError> {
+        bound_body(&self.key, self.description, "get reply").map(drop)
+    }
 }
 
 fn same_fields(actual: Option<&[Value]>, expected: &[&str]) -> bool {
@@ -263,14 +291,10 @@ fn same_fields(actual: Option<&[Value]>, expected: &[&str]) -> bool {
 }
 
 fn invalid_content(target: Target<'_>, detail: &str) -> EditError {
-    EditError::Failed(Failure {
-        detail: format!(
-            "{}: {detail}; queue a corrected edit and use 'tk sync --skip' with this Mutation's sequence",
-            target.issue_key()
-        ),
-        class: FailureClass::Validation,
-        retry_after_s: None,
-    })
+    EditError::validation(format!(
+        "{}: {detail}; queue a corrected edit and use 'tk sync --skip' with this Mutation's sequence",
+        target.issue_key()
+    ))
 }
 
 fn edit_file_error(target: Target<'_>, error: impl std::fmt::Display) -> EditError {
@@ -283,6 +307,16 @@ fn edit_file_error(target: Target<'_>, error: impl std::fmt::Display) -> EditErr
 enum EditError {
     Failed(Failure),
     Command(ApplyError),
+}
+
+impl EditError {
+    fn validation(detail: String) -> Self {
+        Self::Failed(Failure {
+            detail,
+            class: FailureClass::Validation,
+            retry_after_s: None,
+        })
+    }
 }
 
 impl From<AdapterReadError> for EditError {

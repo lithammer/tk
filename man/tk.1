@@ -1503,7 +1503,7 @@ Jira site hostname, such as example.atlassian.net
 Jira project key, such as PROJ
 .TP
 \fB\-\-done\-status\fR \fI<NAME>\fR
-Jira status name to use when closing work
+Exact name of a Jira status in the Done category
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
@@ -1518,9 +1518,10 @@ Authenticate gh before adopting or promoting.
 .PP
 For Jira, run
 .BR "tk remote set jira --site example.atlassian.net --project PROJ --done-status Done" .
-Give the site hostname, project key, and exact Jira status name for Done.
+Give the site hostname, project key, and exact name of a Jira status in the
+Done category.
 Authenticate with Atlassian's Teamwork Graph CLI (twg) before adopting
-issues. Jira Remotes support Adopt and Re-Adopt.
+or syncing Jira issues.
 .PP
 The Jira project key must differ from the local Display ID prefix,
 ignoring case.
@@ -1573,7 +1574,7 @@ tk sync [OPTIONS] [COMMAND]
 .PP
 Pull Backend changes and apply queued Mutations.
 .PP
-Jira supports title, body, and Priority edits. See the update section of tk(1) for the Markdown subset.
+Jira sync closes issues and applies title, body, and Priority edits. See the update section of tk(1) for the Markdown subset.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .ie \n(.g .ds Aq \(aq
@@ -1611,8 +1612,18 @@ Sync checks the Jira issue's identity before writing and uses the project's
 current ranking when setting Priority. Clearing a ranked Priority requires
 an editable Not Set choice.
 .PP
-Sync stops at Jira close, Containment, or Dependency Mutations and leaves
-their state as it was before Apply.
+A status in Jira's Done category satisfies a queued close. For an open issue,
+sync uses the only available transition to the configured Done status and
+reads the issue back. If sync finds no route or several, change
+.B \-\-done-status
+with
+.B tk remote set jira
+for the same site and project, or close the issue in Jira. If Jira asks for a
+value such as Resolution, supply it when you close the issue there. Then retry
+.BR "tk sync" .
+.PP
+Sync stops at Jira Containment or Dependency Mutations and leaves their state
+as it was before Apply.
 .PP
 Pull also brings in the Backend's Dependencies between Items bound to it: it
 adds the ones the Backend lists and removes the ones it no longer does, except

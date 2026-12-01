@@ -177,7 +177,7 @@ fn sync_reports_skipped_relationships_before_an_unavailable_edit() {
     insert_fixture_mutation(
         &conn,
         FixtureMutation {
-            payload_json: r#"{"status":"done"}"#,
+            payload_json: r#"{"status":"open"}"#,
             ..FixtureMutation::new(MutationType::SetItemStatus, "1")
         },
     )
@@ -417,6 +417,74 @@ fn apply_checks_the_issue_even_when_done_items_skip_pull() {
         assert_log_contains(&mut h, &store, diagnostic);
         h.runner.assert_all_consumed();
     }
+}
+
+#[test]
+fn close_retry_accepts_done_after_a_lost_reply() {
+    let store = TmpStore::new("repo");
+    let conn = jira_store(&store);
+    seed_issue(&conn, "1", false, "open");
+    let dir = cwd();
+    let mut h = Harness::new(&dir, &store);
+    let closing_reason = "Fixed upstream";
+    expect_git(&h, &store);
+    assert_eq!(
+        run(&mut h, &["done", "PROJ-1", "-m", closing_reason]),
+        Exit::Ok,
+        "{}",
+        h.err()
+    );
+
+    expect_start(&h, &store);
+    expect_get(&h, "1", false, issue("1", false));
+    let discovery = envelope(
+        "transition",
+        json!({"idOrKey":"1"}),
+        json!({}),
+        json!({"transitions":[{"id":"31","toName":"Done","category":"Done"}]}),
+    );
+    expect_workitem(&h, &["transition", "--id", "1"], discovery, 0);
+    expect_get(&h, "1", false, issue("1", false));
+    let mut lost_reply = envelope("transition", json!({"idOrKey":"1"}), json!({}), Value::Null);
+    lost_reply["error"] = json!({"message":"reply lost"});
+    expect_workitem(
+        &h,
+        &["transition", "--id", "1", "--transition-id", "31"],
+        lost_reply,
+        3,
+    );
+    assert_eq!(run(&mut h, &["sync"]), Exit::Failure, "{}", h.out());
+    assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Failed);
+    assert_log_contains(
+        &mut h,
+        &store,
+        "Jira did not confirm the close (reply lost)",
+    );
+
+    expect_start(&h, &store);
+    let mut closed = done_issue();
+    closed["status"]["name"] = json!("Closed");
+    closed["resolution"] = json!({"name":"Duplicate"});
+    closed["description"] = json!({
+        "type":"doc","version":1,"content":[{
+            "type":"panel","attrs":{"panelType":"info"},
+            "content":[{"type":"paragraph","content":[{"type":"text","text":"See notes"}]}]
+        }]
+    });
+    expect_get(&h, "1", false, closed);
+    h.stdout.clear();
+    assert_eq!(
+        run(&mut h, &["sync"]),
+        Exit::Ok,
+        "retry stopped: {}",
+        h.out()
+    );
+    assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applied);
+    assert_eq!(
+        field(&conn, "1", "closing_reason").as_deref(),
+        Some(closing_reason)
+    );
+    h.runner.assert_all_consumed();
 }
 
 #[test]

@@ -771,6 +771,7 @@ pub fn resolve_backend_operation(
         (MutationType::SetItemStatus, MutationPayload::Lifecycle(change)) => {
             BackendOperation::Edit(BackendEdit::SetItemStatus {
                 item: target()?,
+                class: item_class,
                 change,
             })
         }
@@ -4320,10 +4321,16 @@ mod tests {
         let BackendOperation::Edit(edit) = resolved.operation else {
             panic!("ordinary Mutation must resolve as an edit")
         };
-        let BackendEdit::SetItemStatus { item, change } = edit else {
+        let BackendEdit::SetItemStatus {
+            item,
+            class,
+            change,
+        } = edit
+        else {
             panic!("expected status edit")
         };
         assert_eq!(item.backend_key, "1");
+        assert_eq!(class, ItemClass::Ticket);
         assert_eq!(change.status, Lifecycle::Done);
     }
 

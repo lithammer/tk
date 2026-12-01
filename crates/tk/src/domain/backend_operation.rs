@@ -60,6 +60,7 @@ pub enum BackendEdit {
     },
     SetItemStatus {
         item: BackendItemIdentity,
+        class: ItemClass,
         change: LifecycleChange,
     },
     SetTicketPriority {

@@ -2483,6 +2483,7 @@ mod tests {
         let mut adapter = GithubAdapter::new(&runner, cwd());
         let v = BackendEdit::SetItemStatus {
             item: address("42"),
+            class: ItemClass::Ticket,
             change: LifecycleChange {
                 status: Lifecycle::Done,
             },
@@ -2500,6 +2501,7 @@ mod tests {
         let mut adapter = GithubAdapter::new(&runner, cwd());
         let v = BackendEdit::SetItemStatus {
             item: address("42"),
+            class: ItemClass::Ticket,
             change: LifecycleChange {
                 status: Lifecycle::Open,
             },
@@ -2527,6 +2529,7 @@ mod tests {
         let mut adapter = GithubAdapter::new(&runner, cwd());
         let v = BackendEdit::SetItemStatus {
             item: address("42"),
+            class: ItemClass::Ticket,
             change: LifecycleChange {
                 status: Lifecycle::Done,
             },
@@ -2579,6 +2582,7 @@ mod tests {
         let mut adapter = GithubAdapter::new(&runner, cwd());
         let v = BackendEdit::SetItemStatus {
             item: address("42"),
+            class: ItemClass::Ticket,
             change: LifecycleChange {
                 status: Lifecycle::Done,
             },
