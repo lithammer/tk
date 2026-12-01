@@ -22,7 +22,6 @@ struct Document {
     #[serde(rename = "type")]
     kind: String,
     version: u32,
-    #[serde(default)]
     content: Vec<Block>,
 }
 

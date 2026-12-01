@@ -12,21 +12,22 @@
 
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, BackendCreate, BackendEdit, BackendItemAddress, BackendItemInspection, BackendPull,
+    AdoptedItem, BackendCreate, BackendEdit, BackendItemIdentity, BackendItemInspection,
+    BackendPull,
 };
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
 use crate::proc::ProcError;
 use thiserror::Error;
 
-/// Environment error returned by Backend Adapter edit operations.
-///
-/// Exactly the subprocess runner's error set: an Adapter reaches the Backend
-/// through the injectable runner, so the environment-failure vocabulary is
-/// the runner's. Mutation-level
-/// rejection does not flow here; it rides the typed outcome so the engine can
-/// persist it without conflating it with Adapter unavailability (ADR-0009).
-pub type ApplyError = ProcError;
+/// The Adapter could not attempt an edit or observe its result (ADR-0009).
+#[derive(Debug, Error)]
+pub enum ApplyError {
+    #[error(transparent)]
+    Process(#[from] ProcError),
+    #[error("{0}")]
+    Unavailable(&'static str),
+}
 
 /// Adopt reports the read failure. Pull stops before merging any refreshes.
 #[derive(Debug, Error)]
@@ -50,9 +51,9 @@ pub trait Adapter {
 
     /// Refresh backend-owned fields for the exact requested working set.
     ///
-    /// A successful Pull has one ordered result for every requested address
+    /// A successful Pull has one ordered result for every requested Backend key
     /// and no extras. A failure prevents any refresh from being merged.
-    fn pull(&mut self, items: &[BackendItemAddress]) -> Result<BackendPull, AdapterReadError>;
+    fn pull(&mut self, items: &[BackendItemIdentity]) -> Result<BackendPull, AdapterReadError>;
 
     /// Inspect one Backend object for Promotion recovery.
     ///
@@ -62,8 +63,15 @@ pub trait Adapter {
 
     /// Apply one non-Promotion Mutation to an existing Backend object.
     ///
-    /// Environment failures arrive through the [`ApplyError`] error arm.
+    /// Return Backend rejections as outcomes so the engine can record them
+    /// on the Mutation (ADR-0009).
     fn apply_edit(&mut self, edit: &BackendEdit) -> Result<BackendEditOutcome, ApplyError>;
+
+    /// Refuse unsupported Promotions before either promote or retry can
+    /// write to the Mutation Log.
+    fn check_promotion_support(&self) -> Result<(), AdapterReadError> {
+        Ok(())
+    }
 
     /// Apply one Promotion by creating a new Backend object.
     ///

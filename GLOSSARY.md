@@ -232,7 +232,7 @@ A component that maps between **tk** domain concepts and a specific **Backend**.
 _Avoid_: Facade, Provider, Connector
 
 **Backend Pull**:
-An all-or-nothing **Backend Adapter** operation that refreshes the exact set of **Backend** Items whose **Lifecycle** is `open`, returning title, body, **Lifecycle**, optional **Ticket Kind**, **Priority**, **Effort**, **Blocking Item**, and **Container** values for the Repository Store to merge. It never mirrors, discovers, or changes item identity, **Origin**, **Display ID**, or **Item Class**. It never writes a Backend value to **Work State**; importing a `done` **Lifecycle** clears **Work State** to `idle` as a local consequence.
+An all-or-nothing **Backend Adapter** operation that refreshes the exact set of **Backend** Items whose **Lifecycle** is `open`, returning title, body, **Lifecycle**, optional **Ticket Kind**, **Priority**, **Effort**, **Blocking Item**, and **Container** values for the Repository Store to merge. Pull preserves Item identity, **Origin**, **Display ID**, and **Item Class**. Importing a `done` **Lifecycle** clears **Work State** to `idle`. Otherwise Pull preserves **Work State**.
 A `pending` or `failed` **Mutation** protects the stored title, body,
 **Priority**, **Effort**, or **Container** it changes. Pull still imports
 **Lifecycle**. It imports **Ticket Kind** when the Backend supplies one. The merge keeps `updated_at` at the later of the stored value and refresh
@@ -509,7 +509,8 @@ _Avoid_: ticket, tickets
   **Epic**, **Ticket**, **Ticket**.
 - A **Ticket** has exactly one **Ticket Kind**.
 - A **Ticket** has at most one **Priority**, independently of **Selection State**.
-- **Priority** is a **Shared Field**. **Promotion** sets it, a local change records a `set_ticket_priority` **Mutation**, and **Backend Pull** imports it unless an unresolved `set_ticket_priority` **Mutation** shields it. An issue with no Priority, or an option **tk** does not name, reads as unset. An **Epic** has none to share (ADR-0054).
+- **Priority** is a **Shared Field**. **Promotion** sets it, a local change records a `set_ticket_priority` **Mutation**, and **Backend Pull** imports it unless an unresolved `set_ticket_priority` **Mutation** shields it. An **Epic** has no **Priority** (ADR-0054).
+- Pull reads **Priority** as unset when the issue has no value, GitHub returns an unrecognized choice, or Jira returns `Not Set`. On Jira, the four highest project ranks map to `P0` through `P3`. All lower ranks map to `P3`.
 - Unset **Priority** ranks as `P2` for automatic selection only; the fallback is never stored or pushed. `tk add` leaves Priority unset unless supplied.
 - A **Ticket** has at most one **Effort**; an **Epic** has none.
 - **Effort** is a **Shared Field** on GitHub. **Promotion** sets it when present, a local change records a `set_ticket_effort` **Mutation**, and **Backend Pull** imports it unless an unresolved `set_ticket_effort` **Mutation** shields it. An issue with no Effort, or an option **tk** does not name, reads as no **Effort** (ADR-0054). On Jira, **Effort** stays a **Local Field**: edits queue no Mutation, Promotion sends no value, and Pull preserves it.
@@ -640,8 +641,9 @@ _Avoid_: ticket, tickets
 - **Backend Pull** refreshes Items with a **Backend Binding** and an
   `open` **Lifecycle**.
 - Retained **Backend** Items and non-terminal **Promotions** use one Backend kind. A Backend read or Promotion commit rechecks the configured **Remote** before writing; if it changed, retry the command.
-- An edit Apply returns acknowledgement or rejection; an environment failure
-  aborts the run without changing the Mutation.
+- An edit Apply returns acknowledgement or rejection. If the Adapter cannot
+  attempt the edit or observe its result, sync stops and the Mutation keeps
+  its prior state.
 - A Promotion creation returns exactly one certainty outcome: **Created** with
   a Backend identity, certified-no-effect **Rejected**, or **Indeterminate**.
 - The GitHub **Backend Adapter** promotes Task **Tickets** as typeless GitHub

@@ -1579,6 +1579,17 @@ an explicit clear. Other Shared Fields can still refresh. Pull clears Priority
 when the Backend has none, without changing Selection State. Sync requires a
 configured Remote.
 .PP
+Jira Pull stops before merging changes or applying Mutations if a tracked
+issue is unreadable, its key or project has changed, or its content is
+incomplete or unsupported. To refresh Tickets, Pull needs at least four
+ranked Priority choices in the project and a visible issue for each ranked
+choice.
+.PP
+Jira's New and In Progress status categories keep an Item open and preserve
+its Work State. The Done category closes the Item and clears Work State.
+Jira edits are unavailable. If sync reaches a queued Jira edit, the edit
+keeps its prior state and sync stops after Pull.
+.PP
 Pull also brings in the Backend's Dependencies between Items bound to it: it
 adds the ones the Backend lists and removes the ones it no longer does, except
 an edge an unresolved block or unblock still protects. Pull ignores a blocker

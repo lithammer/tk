@@ -129,14 +129,29 @@ small boundary module after the second caller proves the shape.
   the requested key and matching browse URL.
   The Store binds the site-qualified numeric issue ID and shows the native
   key as the Display ID ([ADR-0060](./docs/adr/0060-pin-jira-to-one-site-and-project.md)).
-  The [ADF reader](./crates/tk/src/remote/jira/adf.rs) maps absent or empty
-  descriptions to an empty body. It accepts paragraphs, headings, bullet
+  Pull bulk-fetches those IDs in bounded batches. Each reply must cover the
+  whole batch in order, and every issue must match its stored key, site, and
+  project. An unreadable issue can be missing or hidden by permissions.
+  Pull requires the `issuelinks` field, takes blockers from inward `Blocks`
+  links, and confirms an omitted `parent` with a targeted `parent IS EMPTY`
+  query before clearing a bound Container. The Store checks Item Class and
+  linked native keys against existing Bindings. The Store protects unresolved
+  relationship changes and enforces the wait-cycle and nesting rules.
+
+  For Tickets, Pull reads Priority choices from Jira edit metadata. It starts
+  with tracked Tickets that are still open. If tracked Tickets supply no
+  usable choices, Pull tries one visible open issue in the same project.
+  Pull needs at least four ranked choices. It finds a visible issue for each
+  ranked choice and uses a single JQL reply to order them.
+
+  Pull requires the description field and treats an explicit null as an empty
+  Body. The [ADF reader](./crates/tk/src/remote/jira/adf.rs) requires the root
+  `content` array in an ADF document. It accepts paragraphs, headings, bullet
   and ordered lists, blockquotes, rules, fenced code, hard breaks, and
-  strong, emphasis, inline code, and link marks. It refuses the description
-  if a node, mark, attribute, or combination cannot be rendered faithfully.
-  Adopt, Backend Pull, and recovery inspection require a complete Markdown
-  body because a later edit could overwrite omitted Jira content. A failed
-  read stops Pull before it merges the working set or applies Mutations
+  strong, emphasis, inline code, and link marks. Adopt and Pull reject a
+  description if the reader cannot render every node, mark, attribute, or
+  combination. A later edit could overwrite any content the reader dropped.
+  A failed read stops sync before it merges the working set or applies Mutations
   ([ADR-0034](./docs/adr/0034-sync-is-an-opt-in-working-set-not-a-backend-mirror.md)).
 - `sync.rs` owns the engine that composes Adapter Pull and Apply with the
   store's sync helpers. Single entry point `sync::run_sync`; the engine

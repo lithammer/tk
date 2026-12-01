@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, BackendCreate, BackendEdit, BackendItemAddress, BackendItemIdentity,
-    BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem,
+    AdoptedItem, BackendCreate, BackendEdit, BackendItemIdentity, BackendItemInspection,
+    BackendItemRefresh, BackendPull, BackendPullItem,
 };
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
@@ -151,7 +151,7 @@ impl Adapter for FakeAdapter {
         panic!("FakeAdapter: unexpected Adopt call");
     }
 
-    fn pull(&mut self, items: &[BackendItemAddress]) -> Result<BackendPull, AdapterReadError> {
+    fn pull(&mut self, items: &[BackendItemIdentity]) -> Result<BackendPull, AdapterReadError> {
         self.captured_pull_keys
             .push(items.iter().map(|item| item.backend_key.clone()).collect());
         let response = self
@@ -171,9 +171,11 @@ impl Adapter for FakeAdapter {
         );
         let pulled = items
             .iter()
-            .cloned()
             .zip(refreshes)
-            .map(|(address, refresh)| BackendPullItem { address, refresh })
+            .map(|(item, refresh)| BackendPullItem {
+                backend_key: item.backend_key.clone(),
+                refresh,
+            })
             .collect();
         Ok(BackendPull::new(items, pulled)
             .expect("FakeAdapter pairs each scripted refresh with its requested key"))
@@ -199,7 +201,7 @@ impl Adapter for FakeAdapter {
         match response {
             EditResponse::Success => Ok(BackendEditOutcome::Acknowledged),
             EditResponse::RecordedFailure(detail) => Ok(BackendEditOutcome::rejected(detail)),
-            EditResponse::EnvFailure(err) => Err(err),
+            EditResponse::EnvFailure(err) => Err(err.into()),
         }
     }
 
@@ -236,7 +238,7 @@ impl Adapter for FakeAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::backend_operation::BackendItemAddress;
+    use crate::domain::backend_operation::BackendItemIdentity;
 
     fn refresh(title: &str) -> BackendItemRefresh {
         BackendItemRefresh {
@@ -245,9 +247,10 @@ mod tests {
         }
     }
 
-    fn address(key: &str) -> BackendItemAddress {
-        BackendItemAddress {
+    fn address(key: &str) -> BackendItemIdentity {
+        BackendItemIdentity {
             backend_key: key.into(),
+            display_id: key.into(),
         }
     }
 

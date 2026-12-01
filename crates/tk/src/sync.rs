@@ -1,30 +1,26 @@
-//! Sync engine orchestration.
+//! Pull and Apply for a configured Remote.
 //!
 //! [`run_sync`] is the engine entry point shared by `tk sync` and `tk promote`.
-//! It composes the backend-blind [`Adapter`] trait with the
-//! SQL helpers in [`crate::store::sync`]:
+//! It uses an [`Adapter`] and the SQL helpers in [`crate::store::sync`].
 //!
-//! 1. Pull. The engine gives the complete Adopted working set
-//!    ([`working_set_keys`]) to [`Adapter::pull`].
+//! 1. Pull. The engine gives the exact set of open Backend Items
+//!    ([`working_set`]) to [`Adapter::pull`] (ADR-0034).
 //!    It collects every result before the single Store merge transaction.
 //!    The merge transaction is skipped when the Pull is empty so an idle sync
 //!    takes no write lock.
-//! 2. Apply loop. [`load_applicable_mutations`] decodes the pending+failed
+//! 2. Apply loop. [`load_applicable_mutations`] decodes pending and failed
 //!    rows in sequence order; [`resolve_backend_operation`] classifies and
 //!    binds each one immediately before delivery. Edits and creation use
 //!    distinct Adapter and Store contracts.
 //!
-//! `tk sync --skip <id>` does NOT pass through the engine — the command calls
-//! [`crate::store::sync::mark_mutation_skipped`] directly under the Remote
-//! workflow guard, before opening the adapter, so a skip persists even when
-//! the Remote's adapter is unavailable.
-//!
-//! The engine is backend-blind: the Adapter trait is its only seam.
+//! `tk sync --skip <id>` calls [`crate::store::sync::mark_mutation_skipped`]
+//! before opening the Adapter, so the skip persists even if the Adapter
+//! is unavailable.
 
 use rusqlite::Connection;
 use thiserror::Error;
 
-use crate::domain::backend_operation::{BackendItemAddress, BackendItemIdentity, BackendOperation};
+use crate::domain::backend_operation::{BackendItemIdentity, BackendOperation};
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
 use crate::remote::adapter::{Adapter, AdapterReadError, ApplyError};
 use crate::store::repository::RemoteWorkflowGuard;
@@ -32,7 +28,7 @@ use crate::store::sync::{
     BackendCohortError, LoadApplicableError, PersistMutationOutcomeError, RefreshStoreError,
     SkippedRelationships, applying_mutation_sequence, begin_create, load_applicable_mutations,
     merge_backend_refreshes, persist_create_outcome, persist_edit_outcome,
-    resolve_backend_operation, working_set_keys,
+    resolve_backend_operation, working_set,
 };
 
 /// Summary of one sync run for the calling command to render.
@@ -41,8 +37,7 @@ pub struct SyncReport {
     /// Number of Backend Items fetched during Pull, regardless of which
     /// fields the Store merges.
     pub pulled_count: usize,
-    /// Relationships the Backend lists that Pull left out because tk refuses
-    /// each one (ADR-0056). The caller warns about each one.
+    /// Relationships Pull skipped to keep the local graph valid (ADR-0056).
     pub skipped: SkippedRelationships,
     /// Number of Mutations that transitioned to `applied` during this run.
     pub applied_count: usize,
@@ -53,21 +48,13 @@ pub struct SyncReport {
     pub stopped_at_sequence: Option<i64>,
 }
 
-/// Error returned by [`run_sync`].
-///
-/// One enum unioning the Adapter trait's error sets, the merge/load SQL
-/// boundary, and the outcome-persistence boundary. Environment failures, Pull
-/// failures, and indeterminate creation bubble out so `tk sync` can render safe
-/// recovery guidance. A certified per-Mutation rejection is not an error here
-/// — it surfaces through [`SyncReport::stopped_at_sequence`].
+/// A failure that stopped sync. A confirmed Backend rejection of one
+/// Mutation goes through [`SyncReport::stopped_at_sequence`].
 #[derive(Debug, Error)]
 pub enum RunSyncError {
-    /// Pull failed: adapter unavailable ([`AdapterReadError::Env`]) or backend
-    /// rejection ([`AdapterReadError::Failed`] carrying captured stderr).
     #[error(transparent)]
     Pull(#[from] AdapterReadError),
-    /// An edit hit a process environment or observation failure; the in-flight
-    /// Mutation keeps its prior `pending` or `failed` state.
+    /// Apply stopped and the Mutation keeps its prior state.
     #[error(transparent)]
     Apply(#[from] ApplyError),
     #[error(transparent)]
@@ -180,6 +167,10 @@ impl RunSyncError {
             }
             Self::Pull(AdapterReadError::Env(_))
             | Self::Apply(_)
+            | Self::Refresh(
+                RefreshStoreError::LinkedDisplayIdChanged { .. }
+                | RefreshStoreError::ItemClassChanged { .. },
+            )
             | Self::Outcome(
                 PersistMutationOutcomeError::MutationNotFound(_)
                 | PersistMutationOutcomeError::MutationNotApplicable(_),
@@ -208,11 +199,13 @@ impl RunSyncError {
 /// it, and a nested Promotion sync reuses its caller's guard.
 ///
 /// `now` is the injected timestamp written to every row this run touches.
+/// `report_skipped` runs after any Pull merge commits and before Apply.
 pub fn run_sync(
     conn: &mut Connection,
     adapter: &mut dyn Adapter,
     _workflow: &RemoteWorkflowGuard,
     now: &str,
+    report_skipped: impl FnOnce(&SkippedRelationships),
 ) -> Result<SyncReport, RunSyncError> {
     if let Some(sequence) = applying_mutation_sequence(conn)
         .map_err(|error| RunSyncError::Refresh(RefreshStoreError::Storage(error)))?
@@ -226,15 +219,8 @@ pub fn run_sync(
         stopped_at_sequence: None,
     };
 
-    // Pull and merge. The engine gives the Adapter the Adopted working set
-    // (ADR-0034 exact-key Pull); an empty set means no Backend call. A Store
-    // error while reading the keys becomes a pull-side error at the merge
-    // boundary.
     let kind = adapter.backend_kind();
-    let items: Vec<_> = working_set_keys(conn, kind)?
-        .into_iter()
-        .map(|backend_key| BackendItemAddress { backend_key })
-        .collect();
+    let items = working_set(conn, kind)?;
     let refreshes = if items.is_empty() {
         Vec::new()
     } else {
@@ -242,15 +228,11 @@ pub fn run_sync(
     };
     report.pulled_count = refreshes.len();
     report.skipped = merge_backend_refreshes(conn, kind, &refreshes, now)?;
+    report_skipped(&report.skipped);
 
-    // Apply loop. An environment failure from an Adapter write bubbles via `?`
-    // without changing the row's prior `pending` or `failed` state; a
-    // per-Mutation rejection is persisted and stops the loop.
-    //
-    // Decode is batched (one undecodable row fails the run before any backend
-    // write); backend identity is resolved per Mutation, immediately before
-    // Apply, so a Promotion receipt committed earlier in this run is visible to
-    // the Mutations ordered behind it (ADR-0036).
+    // Decode all rows before writing to the Backend. Resolve each Mutation
+    // before applying it so a later edit can use an earlier Promotion's
+    // receipt (ADR-0036).
     let rows = load_applicable_mutations(conn)?;
     for row in rows {
         let resolved = resolve_backend_operation(conn, row)?;
@@ -384,7 +366,7 @@ mod tests {
 
     fn run(conn: &mut Connection, fake: &mut FakeAdapter) -> Result<SyncReport, RunSyncError> {
         let workflow = RemoteWorkflowGuard::for_test();
-        run_sync(conn, fake, &workflow, NOW)
+        run_sync(conn, fake, &workflow, NOW, |_| {})
     }
 
     #[test]
@@ -724,7 +706,7 @@ mod tests {
         let err = run(&mut conn, &mut fake).unwrap_err();
         assert!(matches!(
             err,
-            RunSyncError::Apply(ProcError::ExecutableNotFound)
+            RunSyncError::Apply(ApplyError::Process(ProcError::ExecutableNotFound))
         ));
 
         let state = state_of(&conn, 1).unwrap();
@@ -802,7 +784,7 @@ mod tests {
         let workflow = RemoteWorkflowGuard::for_test();
 
         assert!(matches!(
-            run_sync(&mut conn, &mut adapter, &workflow, NOW),
+            run_sync(&mut conn, &mut adapter, &workflow, NOW, |_| {}),
             Err(RunSyncError::ApplyingMutation(1))
         ));
         let (state, failure): (String, String) = conn
@@ -817,7 +799,7 @@ mod tests {
         runner.assert_all_consumed();
 
         assert!(matches!(
-            run_sync(&mut conn, &mut adapter, &workflow, NOW),
+            run_sync(&mut conn, &mut adapter, &workflow, NOW, |_| {}),
             Err(RunSyncError::ApplyingMutation(1))
         ));
         runner.assert_all_consumed();
