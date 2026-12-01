@@ -14,8 +14,7 @@ use crate::store::repository::dependency::through_clause;
 use crate::store::sync::{SkippedContainment, SkippedDependency, SkippedRelationships};
 use crate::sync::{self, RunSyncError, SyncReport};
 
-/// Run one sync, then warn about each relationship the Backend lists that
-/// Pull did not import because tk refuses it (ADR-0056).
+/// Print skipped relationships when Pull commits, before Apply can fail (ADR-0056).
 pub(crate) fn sync_and_warn<W: Write + ?Sized>(
     stderr: &mut W,
     command: &str,
@@ -24,11 +23,9 @@ pub(crate) fn sync_and_warn<W: Write + ?Sized>(
     workflow: &RemoteWorkflowGuard,
     now: &str,
 ) -> Result<SyncReport, RunSyncError> {
-    let result = sync::run_sync(conn, adapter, workflow, now);
-    if let Ok(report) = &result {
-        warn_skipped(stderr, command, &report.skipped);
-    }
-    result
+    sync::run_sync(conn, adapter, workflow, now, |skipped| {
+        warn_skipped(stderr, command, skipped);
+    })
 }
 
 fn warn_skipped<W: Write + ?Sized>(stderr: &mut W, command: &str, skipped: &SkippedRelationships) {

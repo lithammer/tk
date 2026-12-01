@@ -1,19 +1,15 @@
-//! `tk sync` and `tk sync log` — Mutation outbox replay and inspection.
+//! Working set refresh and Mutation Log commands.
 //!
 //! `tk sync` opens the configured Backend Adapter via
-//! [`crate::remote::factory::open_configured`] and drives the backend-blind
-//! engine ([`crate::sync::run_sync`]). The engine derives the Adopted working
-//! set's active Backend keys and refreshes each through the Adapter before it
-//! applies queued Mutations (ADR-0034); unsupported Backend
-//! kinds fail while opening the Adapter.
+//! [`crate::remote::factory::open_configured`]. The engine
+//! ([`crate::sync::run_sync`]) refreshes open Backend Items before applying
+//! queued Mutations (ADR-0034).
 //!
-//! `tk sync --skip <id>` curates a failed Mutation under the repository's
-//! Remote workflow guard. The skip commits BEFORE the adapter is opened so a
-//! broken / unimplemented Remote cannot block an operator from bypassing a
-//! Mutation the backend already rejected.
+//! `tk sync --skip <id>` commits the skip under the Remote workflow guard
+//! before opening the Adapter.
 //!
 //! `tk sync log` reads the Mutation Log through [`crate::store::sync`]; it
-//! needs no adapter and is exercised end-to-end here.
+//! needs no Adapter.
 
 use std::io::Write;
 
@@ -129,7 +125,7 @@ fn run_sync(deps: &mut Deps<'_>, skip: Option<i64>) -> Result<Exit, Error> {
         render_skip_outcome(deps.stdout, seq, &outcome);
     }
 
-    let mut adapter = resolver::require_adapter(factory::open_configured_for_sync(
+    let mut adapter = resolver::require_adapter(factory::open_configured(
         store.conn(),
         deps.runner,
         deps.cwd,
@@ -412,6 +408,9 @@ fn render_log_detail<W: Write + ?Sized>(stdout: &mut W, detail: &LogDetailRow, s
         }
     }
 }
+
+#[cfg(test)]
+mod jira_tests;
 
 #[cfg(test)]
 mod tests {
@@ -767,9 +766,8 @@ mod tests {
 
     #[test]
     fn sync_skip_relinquished_close_reenters_pull_and_reimports_done() {
-        // ADR-0046 Consequences: "If the Backend was independently closed,
-        // Pull imports `done` again." The reopen has to land before Pull reads
-        // the working set, because `working_set_keys` selects `status = 'open'`.
+        // The skip must reopen the Item before Pull reads the working set.
+        // This lets Pull import the Backend's independent close (ADR-0046).
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_remote(

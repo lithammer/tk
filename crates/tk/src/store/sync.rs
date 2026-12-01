@@ -21,8 +21,8 @@ use thiserror::Error;
 use crate::domain::backend_binding::BackendBinding;
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemAddress, BackendItemRefresh,
-    BackendOperation, BackendTicketFields,
+    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemIdentity,
+    BackendItemRefresh, BackendOperation, BackendTicketFields, PullBindingObservation,
 };
 use crate::domain::backend_outcome::{
     BackendCreateOutcome, BackendEditOutcome, Failure, FailureClass,
@@ -138,6 +138,22 @@ pub enum AdoptStoreError {
 pub enum RefreshStoreError {
     #[error(transparent)]
     Storage(#[from] rusqlite::Error),
+    #[error(
+        "{item}: linked issue {expected} is now {actual}. Check Jira or use 'tk detach {expected}' to keep it locally"
+    )]
+    LinkedDisplayIdChanged {
+        item: String,
+        expected: String,
+        actual: String,
+    },
+    #[error(
+        "{item}: Jira now reports {actual} for a bound {expected}. Check the issue type in Jira or use 'tk detach {item}' to keep it locally"
+    )]
+    ItemClassChanged {
+        item: String,
+        expected: &'static str,
+        actual: &'static str,
+    },
     /// The Remote changed after refresh and before the Store write.
     #[error("Remote changed while contacting the Backend; retry the command")]
     RemoteChanged {
@@ -727,7 +743,7 @@ pub fn resolve_backend_operation(
         item_class,
         payload,
     } = row;
-    let target = || backend_address(conn, &item_id, mutation_type);
+    let target = || backend_identity(conn, &item_id, mutation_type);
     let shape_error = || LoadApplicableError::OperationShapeMismatch {
         mutation_type,
         item_class,
@@ -779,13 +795,13 @@ pub fn resolve_backend_operation(
         (MutationType::AddDependency, MutationPayload::DependencyRef(dependency)) => {
             BackendOperation::Edit(BackendEdit::AddDependency {
                 blocked: target()?,
-                blocking: backend_address(conn, &dependency.blocking_id, mutation_type)?,
+                blocking: backend_identity(conn, &dependency.blocking_id, mutation_type)?,
             })
         }
         (MutationType::RemoveDependency, MutationPayload::DependencyRef(dependency)) => {
             BackendOperation::Edit(BackendEdit::RemoveDependency {
                 blocked: target()?,
-                blocking: backend_address(conn, &dependency.blocking_id, mutation_type)?,
+                blocking: backend_identity(conn, &dependency.blocking_id, mutation_type)?,
             })
         }
         (MutationType::SetTicketContainer, MutationPayload::ContainerRef(reference)) => {
@@ -794,7 +810,7 @@ pub fn resolve_backend_operation(
             }
             BackendOperation::Edit(BackendEdit::SetTicketContainer {
                 ticket: target()?,
-                container: backend_address(conn, &reference.container_id, mutation_type)?,
+                container: backend_identity(conn, &reference.container_id, mutation_type)?,
             })
         }
         (MutationType::ClearTicketContainer, MutationPayload::ContainerRef(_)) => {
@@ -857,25 +873,26 @@ pub fn resolve_backend_operation(
     })
 }
 
-fn backend_address(
+fn backend_identity(
     conn: &Connection,
     item_id: &str,
     mutation_type: MutationType,
-) -> Result<BackendItemAddress, LoadApplicableError> {
-    let backend_key = conn
-        .query_row(
-            "select backend_key from items where id = ?1",
-            params![item_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten();
-    backend_key
-        .map(|backend_key| BackendItemAddress { backend_key })
-        .ok_or_else(|| LoadApplicableError::MissingBackendIdentity {
-            mutation_type,
-            item_id: item_id.to_owned(),
-        })
+) -> Result<BackendItemIdentity, LoadApplicableError> {
+    conn.query_row(
+        "select backend_key, display_value from items where id = ?1 and backend_key is not null",
+        [item_id],
+        |row| {
+            Ok(BackendItemIdentity {
+                backend_key: row.get(0)?,
+                display_id: row.get(1)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| LoadApplicableError::MissingBackendIdentity {
+        mutation_type,
+        item_id: item_id.to_owned(),
+    })
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -1540,28 +1557,31 @@ pub(crate) fn mutation_state_counts(
         .collect()
 }
 
-/// Return the working set's Backend keys after checking that the
-/// Store's Backend kind matches the Adapter.
-pub fn working_set_keys(
+/// List open Backend Items in creation order. The retained Backend kind
+/// must match the Adapter, and no Promotion can be applying.
+pub fn working_set(
     conn: &Connection,
     expected_kind: BackendKind,
-) -> Result<Vec<String>, RefreshStoreError> {
+) -> Result<Vec<BackendItemIdentity>, RefreshStoreError> {
     if let Some(sequence) = applying_mutation_sequence(conn)? {
         return Err(RefreshStoreError::ApplyingMutation(sequence));
     }
     ensure_backend_cohort(conn, expected_kind)?;
     let mut stmt = conn.prepare(
-        "select backend_key from items \
+        "select backend_key, display_value from items \
           where backend_kind = ?1 and backend_key is not null \
             and status = 'open' \
           order by created_seq asc",
     )?;
     let mut rows = stmt.query([expected_kind.text()])?;
-    let mut keys = Vec::new();
+    let mut items = Vec::new();
     while let Some(row) = rows.next()? {
-        keys.push(row.get(0)?);
+        items.push(BackendItemIdentity {
+            backend_key: row.get(0)?,
+            display_id: row.get(1)?,
+        });
     }
-    Ok(keys)
+    Ok(items)
 }
 
 /// Merge collected refresh results atomically. Refreshes address already-known
@@ -1589,17 +1609,30 @@ pub fn merge_backend_refreshes(
     let mut additions = Vec::new();
     let mut containments = Vec::new();
     for (key, refresh) in refreshes {
-        let existing: Option<(String, ItemClass)> = tx
+        let existing = tx
             .query_row(
-                "select id, item_class from items \
-                  where backend_kind = ?1 and backend_key = ?2 and status = 'open'",
+                "select id, item_class, display_value, status from items \
+                  where backend_kind = ?1 and backend_key = ?2",
                 params![expected_kind, key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    let target = (row.get::<_, String>(0)?, row.get::<_, ItemClass>(1)?);
+                    Ok((
+                        target,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Lifecycle>(3)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some(target) = existing else {
+        let Some((target, display_id, lifecycle)) = existing else {
             continue;
         };
+        if let Some(binding) = &refresh.binding {
+            check_pull_binding(&tx, expected_kind, &display_id, target.1, binding)?;
+        }
+        if lifecycle != Lifecycle::Open {
+            continue;
+        }
         let content_shield = shields.content.get(&target).copied().unwrap_or_default();
         let (item_id, item_class) = target;
         let BackendItemRefresh {
@@ -1610,6 +1643,7 @@ pub fn merge_backend_refreshes(
             ticket_fields,
             blocked_by,
             container,
+            ..
         } = refresh;
         follow_backend_edges(
             &tx,
@@ -1671,6 +1705,40 @@ pub fn merge_backend_refreshes(
     };
     tx.commit()?;
     Ok(skipped)
+}
+
+fn check_pull_binding(
+    conn: &Connection,
+    kind: BackendKind,
+    display_id: &str,
+    item_class: ItemClass,
+    observed: &PullBindingObservation,
+) -> Result<(), RefreshStoreError> {
+    if observed.item_class != item_class {
+        return Err(RefreshStoreError::ItemClassChanged {
+            item: display_id.into(),
+            expected: item_class.label(),
+            actual: observed.item_class.label(),
+        });
+    }
+    let mut display = conn.prepare_cached(
+        "select display_value from items where backend_kind = ?1 and backend_key = ?2",
+    )?;
+    for identity in &observed.linked_items {
+        let expected: Option<String> = display
+            .query_row(params![kind, identity.backend_key], |row| row.get(0))
+            .optional()?;
+        if let Some(expected) = expected
+            && expected != identity.display_id
+        {
+            return Err(RefreshStoreError::LinkedDisplayIdChanged {
+                item: display_id.into(),
+                expected,
+                actual: identity.display_id.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A Container Pull sets after Dependencies land, with the Local Container
@@ -3382,7 +3450,11 @@ mod tests {
         seed_remote(&conn);
         backend_ticket(&conn, "t1", "gh-1", "1", 1);
         assert_eq!(
-            working_set_keys(&conn, BackendKind::Github).unwrap(),
+            working_set(&conn, BackendKind::Github)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.backend_key)
+                .collect::<Vec<_>>(),
             vec!["1".to_owned()]
         );
 
@@ -3775,7 +3847,11 @@ mod tests {
         backend_ticket(&conn, "t1", "gh-1", "1", 1);
         backend_ticket(&conn, "t2", "gh-2", "2", 2);
         assert_eq!(
-            working_set_keys(&conn, BackendKind::Github).unwrap(),
+            working_set(&conn, BackendKind::Github)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.backend_key)
+                .collect::<Vec<_>>(),
             vec!["1".to_owned(), "2".to_owned()]
         );
 

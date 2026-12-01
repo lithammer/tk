@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use rusqlite::Connection;
-use thiserror::Error;
 
 use super::adapter::Adapter;
 use super::github::GithubAdapter;
@@ -11,32 +10,12 @@ use super::jira::JiraAdapter;
 use crate::proc::ProcRunner;
 use crate::store::sync::{ReadRemoteError, RemoteConfig, configured_remote};
 
-#[derive(Debug, Error)]
-pub enum OpenError {
-    #[error(transparent)]
-    Remote(#[from] ReadRemoteError),
-    #[error("Jira sync is unavailable in this build")]
-    SyncUnavailable,
-}
-
 pub fn open_configured<'a>(
     conn: &Connection,
     runner: &'a dyn ProcRunner,
     cwd: &'a Path,
-) -> Result<Option<Box<dyn Adapter + 'a>>, OpenError> {
+) -> Result<Option<Box<dyn Adapter + 'a>>, ReadRemoteError> {
     Ok(configured_remote(conn)?.map(|config| adapter(config, runner, cwd)))
-}
-
-/// Refuse adoption-only Adapters before the caller drains the Mutation Log.
-pub fn open_configured_for_sync<'a>(
-    conn: &Connection,
-    runner: &'a dyn ProcRunner,
-    cwd: &'a Path,
-) -> Result<Option<Box<dyn Adapter + 'a>>, OpenError> {
-    match configured_remote(conn)? {
-        Some(RemoteConfig::Jira(_)) => Err(OpenError::SyncUnavailable),
-        config => Ok(config.map(|config| adapter(config, runner, cwd))),
-    }
 }
 
 fn adapter<'a>(
@@ -110,7 +89,7 @@ mod tests {
         let runner = FakeRunner::new();
         assert!(matches!(
             open_configured(&conn, &runner, Path::new("/tmp")),
-            Err(OpenError::Remote(ReadRemoteError::InvalidConfig(_)))
+            Err(ReadRemoteError::InvalidConfig(_))
         ));
     }
 }

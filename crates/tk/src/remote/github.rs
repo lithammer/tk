@@ -22,9 +22,8 @@ use serde::Deserialize;
 
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemAddress,
-    BackendItemIdentity, BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem,
-    BackendTicketFields,
+    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemIdentity,
+    BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem, BackendTicketFields,
 };
 use crate::domain::backend_outcome::{
     BackendCreateOutcome, BackendEditOutcome, Failure, FailureClass,
@@ -165,7 +164,7 @@ impl Adapter for GithubAdapter<'_> {
         issue.into_adopted_item(identity, ticket_kind)
     }
 
-    fn pull(&mut self, items: &[BackendItemAddress]) -> Result<BackendPull, AdapterReadError> {
+    fn pull(&mut self, items: &[BackendItemIdentity]) -> Result<BackendPull, AdapterReadError> {
         self.pull_items(items)
     }
 
@@ -308,7 +307,7 @@ impl Adapter for GithubAdapter<'_> {
 impl GithubAdapter<'_> {
     fn pull_items(
         &mut self,
-        items: &[BackendItemAddress],
+        items: &[BackendItemIdentity],
     ) -> Result<BackendPull, AdapterReadError> {
         let groups = plan_pull(items)?;
         let mut pulled = vec![None; items.len()];
@@ -495,7 +494,7 @@ impl GithubAdapter<'_> {
         };
         match self.write_ticket_field(&address, key, value) {
             Ok(()) => Ok(BackendEditOutcome::Acknowledged),
-            Err(AdapterReadError::Env(error)) => Err(error),
+            Err(AdapterReadError::Env(error)) => Err(error.into()),
             Err(AdapterReadError::Failed(detail)) => Ok(BackendEditOutcome::Rejected(Failure {
                 class: classify(&detail),
                 detail,
@@ -882,7 +881,7 @@ fn pull_request_error(host: &str, detail: impl std::fmt::Display) -> PullChunkEr
     PullChunkError::Request(AdapterReadError::Failed(format!("{host}: {detail}")))
 }
 
-fn plan_pull(items: &[BackendItemAddress]) -> Result<Vec<PullGroup>, AdapterReadError> {
+fn plan_pull(items: &[BackendItemIdentity]) -> Result<Vec<PullGroup>, AdapterReadError> {
     let mut groups: Vec<PullGroup> = Vec::new();
     let mut group_by_host: HashMap<&str, usize> = HashMap::new();
     for (input_index, item) in items.iter().enumerate() {
@@ -947,7 +946,7 @@ fn classify_pull_errors(
 /// Build the earliest item failure detail in original input order.
 fn pull_item_error_detail(
     mut item_errors: Vec<PullItemError>,
-    items: &[BackendItemAddress],
+    items: &[BackendItemIdentity],
 ) -> String {
     item_errors.sort_by(|left, right| {
         left.input_index
@@ -972,7 +971,7 @@ fn pull_item_error_detail(
 }
 
 fn decode_pull_item(
-    address: &BackendItemAddress,
+    address: &BackendItemIdentity,
     owner: &str,
     repository: Option<PullRepository>,
 ) -> Result<BackendPullItem, AdapterReadError> {
@@ -1014,7 +1013,7 @@ fn decode_pull_item(
         }
     };
     Ok(BackendPullItem {
-        address: address.clone(),
+        backend_key: key.clone(),
         refresh,
     })
 }
@@ -1128,6 +1127,7 @@ impl GhIssue {
             ))
         })?;
         Ok(BackendItemRefresh {
+            binding: None,
             title: self.title,
             body: self.body,
             status,
@@ -1293,7 +1293,7 @@ fn edit_outcome(output: &RunOutput) -> BackendEditOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::backend_operation::BackendItemAddress;
+    use crate::domain::backend_operation::BackendItemIdentity;
     use crate::domain::effort::BackendEffort;
     use crate::domain::item_class::ItemClass;
     use crate::domain::mutation_payload::{ContentEdit, EffortChange, LifecycleChange, TitleBody};
@@ -1776,9 +1776,10 @@ mod tests {
         )
     }
 
-    fn address(key: &str) -> BackendItemAddress {
-        BackendItemAddress {
+    fn address(key: &str) -> BackendItemIdentity {
+        BackendItemIdentity {
             backend_key: key.into(),
+            display_id: key.into(),
         }
     }
 
@@ -2598,7 +2599,7 @@ mod tests {
         };
         assert!(matches!(
             adapter.apply_edit(&v),
-            Err(ProcError::SpawnFailed)
+            Err(ApplyError::Process(ProcError::SpawnFailed))
         ));
         runner.assert_all_consumed();
     }

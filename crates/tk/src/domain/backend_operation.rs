@@ -1,11 +1,11 @@
-//! Directional Backend Adapter operation contracts.
+//! Data exchanged with a Backend Adapter.
 //!
-//! [`AdoptedItem`] is complete intake data for the Backend Item an Adapter
-//! canonicalizes. [`BackendItemRefresh`] only carries backend-owned
-//! fields for an existing Backend Item, so a Backend Pull cannot redefine its
-//! Repository Store identity or Item Class (ADR-0034).
+//! [`AdoptedItem`] carries the identity and fields for binding an Item.
+//! [`BackendItemRefresh`] carries fields for an existing Item. The Store
+//! preserves the Item's identity and Item Class on Pull (ADR-0034).
 
 use super::effort::BackendEffort;
+use super::item_class::ItemClass;
 use super::lifecycle::Lifecycle;
 use super::mutation_payload::{
     ContentEdit, EffortChange, LifecycleChange, PriorityChange, TitleBody,
@@ -47,54 +47,48 @@ pub struct BackendItemInspection {
     pub ticket_kind: TicketKind,
 }
 
-/// The Adapter receives this canonical key for Pull and Apply.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackendItemAddress {
-    pub backend_key: String,
-}
-
 /// An ordinary Mutation applied to objects that already exist remotely.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEdit {
     UpdateTicket {
-        ticket: BackendItemAddress,
+        ticket: BackendItemIdentity,
         content: ContentEdit,
     },
     UpdateEpic {
-        epic: BackendItemAddress,
+        epic: BackendItemIdentity,
         content: ContentEdit,
     },
     SetItemStatus {
-        item: BackendItemAddress,
+        item: BackendItemIdentity,
         change: LifecycleChange,
     },
     SetTicketPriority {
-        ticket: BackendItemAddress,
+        ticket: BackendItemIdentity,
         change: PriorityChange,
     },
     SetTicketEffort {
-        ticket: BackendItemAddress,
+        ticket: BackendItemIdentity,
         change: EffortChange,
     },
     AddDependency {
-        blocked: BackendItemAddress,
-        blocking: BackendItemAddress,
+        blocked: BackendItemIdentity,
+        blocking: BackendItemIdentity,
     },
     RemoveDependency {
-        blocked: BackendItemAddress,
-        blocking: BackendItemAddress,
+        blocked: BackendItemIdentity,
+        blocking: BackendItemIdentity,
     },
     /// Holds the Ticket in a Container, an Epic or a Ticket. The Backend
     /// replaces any parent the Ticket already has, so a move is this one edit.
     SetTicketContainer {
-        ticket: BackendItemAddress,
-        container: BackendItemAddress,
+        ticket: BackendItemIdentity,
+        container: BackendItemIdentity,
     },
     /// Clearing a Ticket's Container names only the Ticket: Containment is
     /// 0..1, so the Repository Store's cleared `container_id` is the whole
     /// intent and no counterpart identity has to be addressable for the clear
     /// to be delivered.
-    ClearTicketContainer { ticket: BackendItemAddress },
+    ClearTicketContainer { ticket: BackendItemIdentity },
 }
 
 /// A Promotion Mutation that creates a new Backend object.
@@ -145,6 +139,8 @@ pub enum AdoptionClass {
 /// Backend-owned fields returned by one Backend Pull refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendItemRefresh {
+    /// Observed Item Class and linked issue identities to check against Bindings.
+    pub binding: Option<PullBindingObservation>,
     pub title: String,
     pub body: String,
     /// Backend Lifecycle: the only Item Status axis an Adapter observes
@@ -171,6 +167,7 @@ impl BackendItemRefresh {
     /// struct-update syntax, so a new field touches only this constructor.
     pub(crate) fn for_test() -> Self {
         Self {
+            binding: None,
             title: "Title".into(),
             body: "Body".into(),
             status: Lifecycle::Open,
@@ -180,6 +177,12 @@ impl BackendItemRefresh {
             container: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullBindingObservation {
+    pub item_class: ItemClass,
+    pub linked_items: Vec<BackendItemIdentity>,
 }
 
 /// Ticket fields at the Adapter boundary. Pull clears supported unset values;
@@ -193,9 +196,8 @@ pub struct BackendTicketFields {
 /// One keyed refresh returned as part of a Backend Pull.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendPullItem {
-    /// The exact requested Backend address this refresh answers.
-    pub address: BackendItemAddress,
-    /// Backend-owned fields observed for the addressed Item.
+    /// The exact requested Backend key this refresh answers.
+    pub backend_key: String,
     pub refresh: BackendItemRefresh,
 }
 
@@ -208,7 +210,7 @@ pub struct BackendPull {
 impl BackendPull {
     /// Validate exact count, order, and byte-for-byte Backend keys.
     pub fn new(
-        requested: &[BackendItemAddress],
+        requested: &[BackendItemIdentity],
         items: Vec<BackendPullItem>,
     ) -> Result<Self, BackendPullError> {
         if requested.len() != items.len() {
@@ -218,11 +220,11 @@ impl BackendPull {
             });
         }
         for (index, (expected, item)) in requested.iter().zip(&items).enumerate() {
-            if item.address.backend_key != expected.backend_key {
+            if item.backend_key != expected.backend_key {
                 return Err(BackendPullError::Key {
                     index,
                     requested: expected.backend_key.clone(),
-                    returned: item.address.backend_key.clone(),
+                    returned: item.backend_key.clone(),
                 });
             }
         }
@@ -234,7 +236,7 @@ impl BackendPull {
     pub fn into_refreshes(self) -> Vec<(String, BackendItemRefresh)> {
         self.items
             .into_iter()
-            .map(|item| (item.address.backend_key, item.refresh))
+            .map(|item| (item.backend_key, item.refresh))
             .collect()
     }
 }
@@ -258,15 +260,16 @@ pub enum BackendPullError {
 mod tests {
     use super::*;
 
-    fn address(key: &str) -> BackendItemAddress {
-        BackendItemAddress {
+    fn address(key: &str) -> BackendItemIdentity {
+        BackendItemIdentity {
             backend_key: key.into(),
+            display_id: key.into(),
         }
     }
 
     fn item(key: &str) -> BackendPullItem {
         BackendPullItem {
-            address: address(key),
+            backend_key: key.into(),
             refresh: BackendItemRefresh {
                 title: key.into(),
                 body: String::new(),

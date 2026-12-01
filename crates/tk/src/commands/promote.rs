@@ -123,11 +123,14 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
     let target = resolve_target(&store, &id)?;
 
-    let mut adapter = resolver::require_adapter(factory::open_configured_for_sync(
+    let mut adapter = resolver::require_adapter(factory::open_configured(
         store.conn(),
         deps.runner,
         deps.cwd,
     ))?;
+    adapter
+        .check_promotion_support()
+        .map_err(CommandError::failure)?;
     promote(
         deps,
         &mut store,
@@ -175,11 +178,14 @@ fn run_retry(deps: &mut Deps<'_>, args: RetryArgs) -> Result<Exit, CommandError>
     let target = resolve_target(&store, &args.id)?;
     let recovery = store_promotion::recoverable_promotion(store.conn(), &target.id)
         .map_err(|err| recovery_error(err, &target.display_id))?;
-    let mut adapter = resolver::require_adapter(factory::open_configured_for_sync(
+    let mut adapter = resolver::require_adapter(factory::open_configured(
         store.conn(),
         deps.runner,
         deps.cwd,
     ))?;
+    adapter
+        .check_promotion_support()
+        .map_err(CommandError::failure)?;
     retry(deps, &mut store, &mut *adapter, &workflow, &recovery, &now)
 }
 
@@ -1459,7 +1465,8 @@ mod tests {
 
         assert_eq!(code, Exit::Failure);
         assert!(
-            h.err().contains("Jira sync is unavailable in this build"),
+            h.err()
+                .contains("Jira Promotion is unavailable in this build"),
             "{}",
             h.err()
         );
