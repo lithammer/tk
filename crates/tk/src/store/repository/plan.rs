@@ -97,24 +97,32 @@ pub struct PlanTicket {
     pub effort: Option<Effort>,
     pub status: ItemStatus,
     pub selection: SelectionState,
-    pub blockers: Vec<PlanBlocker>,
+    pub blockers: PlanBlockers,
 }
 
-/// Unresolved readiness evidence; Dependency membership is relative to the whole Plan.
+/// Unresolved blockers for a Plan member.
+#[derive(Debug, Default)]
+pub struct PlanBlockers {
+    pub blocking_items: Vec<PlanBlockerItem>,
+    /// A Ticket Container waits for its held Tickets to finish (ADR-0055).
+    pub held_tickets: Vec<PlanBlockerItem>,
+    pub external_reasons: Vec<String>,
+}
+
+impl PlanBlockers {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.blocking_items.is_empty()
+            && self.held_tickets.is_empty()
+            && self.external_reasons.is_empty()
+    }
+}
+
+/// An Item that blocks a Plan member, even if it is outside the Plan.
 #[derive(Debug)]
-pub enum PlanBlocker {
-    Dependency {
-        display_id: String,
-        outside_plan: bool,
-    },
-    /// An unfinished Ticket the member holds (ADR-0055).
-    HeldTicket {
-        display_id: String,
-        outside_plan: bool,
-    },
-    External {
-        reason: String,
-    },
+pub struct PlanBlockerItem {
+    pub display_id: String,
+    pub outside_plan: bool,
 }
 
 /// Mutually exclusive progress sections derived from current Ticket state.
@@ -168,7 +176,7 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
                 effort: row.get(9)?,
                 status: ItemStatus::of(row.get(3)?, row.get(4)?),
                 selection: row.get(5)?,
-                blockers: Vec::new(),
+                blockers: PlanBlockers::default(),
             },
         ))
     })?;
@@ -189,14 +197,17 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
     for row in dependencies.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
-            PlanBlocker::Dependency {
+            PlanBlockerItem {
                 display_id: row.get(1)?,
                 outside_plan: row.get(2)?,
             },
         ))
     })? {
-        let (id, blocker) = row?;
-        tickets[indices[&id]].blockers.push(blocker);
+        let (id, blocking_item) = row?;
+        tickets[indices[&id]]
+            .blockers
+            .blocking_items
+            .push(blocking_item);
     }
     let mut held = conn.prepare(
         "select h.container_id, h.display_value, \
@@ -208,14 +219,17 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
     for row in held.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
-            PlanBlocker::HeldTicket {
+            PlanBlockerItem {
                 display_id: row.get(1)?,
                 outside_plan: row.get(2)?,
             },
         ))
     })? {
-        let (id, blocker) = row?;
-        tickets[indices[&id]].blockers.push(blocker);
+        let (id, held_ticket) = row?;
+        tickets[indices[&id]]
+            .blockers
+            .held_tickets
+            .push(held_ticket);
     }
     let mut external = conn.prepare(
         "select eb.item_id, eb.reason from external_blockers eb \
@@ -226,9 +240,7 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })? {
         let (id, reason) = row?;
-        tickets[indices[&id]]
-            .blockers
-            .push(PlanBlocker::External { reason });
+        tickets[indices[&id]].blockers.external_reasons.push(reason);
     }
     Ok(tickets)
 }
@@ -366,18 +378,15 @@ mod tests {
         .unwrap();
 
         let members = read(&store).unwrap();
-        let held: Vec<_> = members[0]
-            .blockers
+        let blockers = &members[0].blockers;
+        let held: Vec<_> = blockers
+            .held_tickets
             .iter()
-            .map(|blocker| match blocker {
-                PlanBlocker::HeldTicket {
-                    display_id,
-                    outside_plan,
-                } => (display_id.as_str(), *outside_plan),
-                other => panic!("unexpected blocker {other:?}"),
-            })
+            .map(|ticket| (ticket.display_id.as_str(), ticket.outside_plan))
             .collect();
         assert_eq!(held, [("tk-2", false), ("tk-3", true)]);
+        assert!(blockers.blocking_items.is_empty());
+        assert_eq!(blockers.external_reasons, Vec::<String>::new());
         assert_eq!(members[0].section(), PlanSection::Waiting);
     }
 

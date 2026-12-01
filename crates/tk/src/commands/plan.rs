@@ -12,7 +12,7 @@ use crate::commands::{item_row, resolver};
 use crate::domain::status::ItemStatus;
 use crate::render::{palette, sanitize, styler::SubStyler};
 use crate::store::repository::plan::{
-    self, MembershipEdit, PlanBlocker, PlanError, PlanSection, PlanTicket,
+    self, MembershipEdit, PlanBlockerItem, PlanBlockers, PlanError, PlanSection, PlanTicket,
 };
 
 /// Without a subcommand, show the whole Plan, including done members.
@@ -140,35 +140,7 @@ pub(crate) fn render(
                 if let Some(badge) = item_row::selection_badge(Some(ticket.selection)) {
                     write!(out, " {}", styler.wrap(palette::SELECTION_BADGE, badge))?;
                 }
-                for blocker in &ticket.blockers {
-                    match blocker {
-                        PlanBlocker::Dependency {
-                            display_id,
-                            outside_plan,
-                        } => {
-                            write!(out, " [blocked by {display_id}")?;
-                            if *outside_plan {
-                                write!(out, " (outside Plan)")?;
-                            }
-                            write!(out, "]")?;
-                        }
-                        PlanBlocker::HeldTicket {
-                            display_id,
-                            outside_plan,
-                        } => {
-                            write!(out, " [holds {display_id}")?;
-                            if *outside_plan {
-                                write!(out, " (outside Plan)")?;
-                            }
-                            write!(out, "]")?;
-                        }
-                        PlanBlocker::External { reason } => {
-                            write!(out, " [external blocker: ")?;
-                            sanitize::write_sanitized_line(out, reason.as_bytes())?;
-                            write!(out, "]")?;
-                        }
-                    }
-                }
+                render_blockers(out, &ticket.blockers)?;
             }
             if blocked {
                 write!(out, "{}", styler.close(palette::BLOCKED_ROW))?;
@@ -187,6 +159,37 @@ pub(crate) fn render(
         tickets.len() - done,
         tickets.len()
     )
+}
+
+fn render_blockers(out: &mut dyn Write, blockers: &PlanBlockers) -> std::io::Result<()> {
+    if let Some((first, rest)) = blockers.blocking_items.split_first() {
+        write!(out, " [blocked by ")?;
+        render_blocker_item(out, first)?;
+        for item in rest {
+            write!(out, ", ")?;
+            render_blocker_item(out, item)?;
+        }
+        write!(out, "]")?;
+    }
+    for ticket in &blockers.held_tickets {
+        write!(out, " [holds ")?;
+        render_blocker_item(out, ticket)?;
+        write!(out, "]")?;
+    }
+    for reason in &blockers.external_reasons {
+        write!(out, " [external blocker: ")?;
+        sanitize::write_sanitized_line(out, reason.as_bytes())?;
+        write!(out, "]")?;
+    }
+    Ok(())
+}
+
+fn render_blocker_item(out: &mut dyn Write, item: &PlanBlockerItem) -> std::io::Result<()> {
+    write!(out, "{}", item.display_id)?;
+    if item.outside_plan {
+        write!(out, " (outside Plan)")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -272,9 +275,10 @@ mod tests {
                     } else {
                         SelectionState::Triage
                     },
-                    blockers: vec![PlanBlocker::External {
-                        reason: "Review".into(),
-                    }],
+                    blockers: PlanBlockers {
+                        external_reasons: vec!["Review".into()],
+                        ..PlanBlockers::default()
+                    },
                 };
                 let mut colored = Vec::new();
                 let styler = Styler {
