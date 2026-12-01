@@ -22,7 +22,6 @@ jobs:
       # for both contributors and CI, so no explicit toolchain action is
       # needed — the first `cargo` invocation installs via rustup.
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
       - run: make lint
       - run: make check-manpage
       - run: cargo test

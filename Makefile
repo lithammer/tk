@@ -9,6 +9,7 @@ test:
 	cargo test
 
 lint:
+	cargo fmt --check
 	cargo clippy --all-targets
 	cargo doc --no-deps
 

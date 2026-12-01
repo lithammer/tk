@@ -65,5 +65,5 @@ git diff --cached -U0 --no-color -- '*.rs' 'man/commands/*' 'crates/tk/src/comma
 	'
 
 if git diff --cached --name-only -- '*.rs' | grep -q .; then
-	cargo fmt --check
+	make lint
 fi
