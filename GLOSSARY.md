@@ -240,7 +240,8 @@ time. The Repository Store, not the **Backend Adapter**, owns these field rules.
 _Avoid_: Fetch, Import, Mirror
 
 **Mutation Apply**:
-A **Backend Adapter** operation that applies one pending **Mutation** to a **Backend**.
+A **Backend Adapter** operation that attempts to deliver one pending or failed
+**Mutation** to a **Backend**.
 _Avoid_: Replay
 
 **Origin**:
@@ -511,6 +512,9 @@ _Avoid_: ticket, tickets
 - A **Ticket** has at most one **Priority**, independently of **Selection State**.
 - **Priority** is a **Shared Field**. **Promotion** sets it, a local change records a `set_ticket_priority` **Mutation**, and **Backend Pull** imports it unless an unresolved `set_ticket_priority` **Mutation** shields it. An **Epic** has no **Priority** (ADR-0054).
 - Pull reads **Priority** as unset when the issue has no value, GitHub returns an unrecognized choice, or Jira returns `Not Set`. On Jira, the four highest project ranks map to `P0` through `P3`. All lower ranks map to `P3`.
+- For Jira-bound **Tickets**, **`tk update`** queues an explicit **Priority**
+  edit even when it matches the Store. At delivery, Jira **Mutation Apply**
+  maps `P0` through `P3` to the current project ranks (ADR-0061).
 - Unset **Priority** ranks as `P2` for automatic selection only; the fallback is never stored or pushed. `tk add` leaves Priority unset unless supplied.
 - A **Ticket** has at most one **Effort**; an **Epic** has none.
 - **Effort** is a **Shared Field** on GitHub. **Promotion** sets it when present, a local change records a `set_ticket_effort` **Mutation**, and **Backend Pull** imports it unless an unresolved `set_ticket_effort` **Mutation** shields it. An issue with no Effort, or an option **tk** does not name, reads as no **Effort** (ADR-0054). On Jira, **Effort** stays a **Local Field**: edits queue no Mutation, Promotion sends no value, and Pull preserves it.
@@ -633,7 +637,7 @@ _Avoid_: ticket, tickets
   **Item Class** evidence for **Adopt**. **Backend Pull** reads fields for
   Items already bound to the Backend. Mutation Apply edits Backend Items
   and creates objects for **Promotion**.
-- Sync runs **Backend Pull** before applying pending **Mutations** in v1.
+- Sync runs **Backend Pull** before **Mutation Apply** in v1.
 - **Adopt** and **Promotion** are the two intake directions across the
   local/**Backend** boundary. Ordinary Adopt yields a **Backend Ticket**;
   Re-Adopt of an exact **Former Backend Identity** may instead restore its
@@ -641,9 +645,11 @@ _Avoid_: ticket, tickets
 - **Backend Pull** refreshes Items with a **Backend Binding** and an
   `open` **Lifecycle**.
 - Retained **Backend** Items and non-terminal **Promotions** use one Backend kind. A Backend read or Promotion commit rechecks the configured **Remote** before writing; if it changed, retry the command.
-- An edit Apply returns acknowledgement or rejection. If the Adapter cannot
-  attempt the edit or observe its result, sync stops and the Mutation keeps
-  its prior state.
+- An edit succeeds during **Mutation Apply** when the Backend acknowledges the
+  write or the Adapter reads that the requested change is already in place.
+  A failed edit can leave some fields changed. If the Adapter cannot attempt
+  the edit or observe its result, sync stops and the **Mutation** keeps its
+  prior state.
 - A Promotion creation returns exactly one certainty outcome: **Created** with
   a Backend identity, certified-no-effect **Rejected**, or **Indeterminate**.
 - The GitHub **Backend Adapter** promotes Task **Tickets** as typeless GitHub
@@ -683,7 +689,8 @@ _Avoid_: ticket, tickets
   waiting without a bound. Local edit commands and Sync Log do not take this
   lock.
 - The sync engine owns mutation ordering, cursors, retries, and failure policy.
-- The sync engine applies pending **Mutations** in global **Mutation Sequence** order in v1.
+- The sync engine attempts pending and failed **Mutations** in global
+  **Mutation Sequence** order in v1.
 - The sync engine stops at the first failed **Mutation** in v1.
 - `tk sync` reports a stopped Mutation and exits nonzero; a stopped queue is
   not a successful sync.

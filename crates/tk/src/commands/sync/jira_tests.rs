@@ -5,15 +5,17 @@ use crate::cli::{Exit, run_argv};
 use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
 use crate::domain::mutation_state::MutationState;
 use crate::domain::mutation_type::MutationType;
-use crate::proc::RunOutput;
+use crate::proc::{ProcError, RunOutput};
 use crate::store::testing::{
     FixtureItem, FixtureMutation, FixtureRemote, TmpStore, insert_fixture_item,
-    insert_fixture_mutation, insert_fixture_remote, item_count, state_of,
+    insert_fixture_mutation, insert_fixture_remote, item_count, mutation_count, state_of,
 };
 
 const SITE: &str = "example.atlassian.net";
 const FIELDS: &str = "summary,description,issuetype,status,project,priority,issuelinks,parent";
 const PRIORITIES: [(&str, &str); 4] = [("10", "A"), ("20", "B"), ("30", "C"), ("40", "D")];
+const RANK_ORDER: [usize; 4] = [2, 1, 0, 3];
+const NOT_SET_ID: &str = "99";
 
 #[test]
 fn failure_in_a_later_batch_leaves_the_store_and_queue_intact() {
@@ -123,7 +125,7 @@ fn class_drift_and_moved_done_endpoints_stop_the_merge() {
         expect_bulk(&h, &["1"], batch(&["1"], vec![observed]), 0);
         if case != "class" {
             expect_metadata(&h, "1", true);
-            expect_ranking(&h);
+            expect_ranking(&h, RANK_ORDER);
         }
 
         sync_fails(&mut h, expected);
@@ -154,7 +156,7 @@ fn a_newly_done_ticket_uses_project_metadata_and_the_final_priority_order() {
         vec![issue_ref("900")],
     );
     expect_metadata(&h, "900", true);
-    expect_ranking(&h);
+    expect_ranking(&h, RANK_ORDER);
 
     assert_eq!(run(&mut h, &["sync"]), Exit::Ok, "{}", h.err());
     assert_eq!(h.out(), "Sync complete: 1 pulled, 0 applied.\n");
@@ -172,7 +174,14 @@ fn sync_reports_skipped_relationships_before_an_unavailable_edit() {
     for id in ["1", "2"] {
         seed_issue(&conn, id, false, "open");
     }
-    queue_title_edit(&conn);
+    insert_fixture_mutation(
+        &conn,
+        FixtureMutation {
+            payload_json: r#"{"status":"done"}"#,
+            ..FixtureMutation::new(MutationType::SetItemStatus, "1")
+        },
+    )
+    .unwrap();
     let mut child = issue("1", false);
     child["issuetype"] = json!({"name":"Subtask","hierarchyLevel":-1,"subtask":true});
     child["parent"] = issue_ref("2");
@@ -184,9 +193,9 @@ fn sync_reports_skipped_relationships_before_an_unavailable_edit() {
     let ids = ["1", "2"];
     expect_bulk(&h, &ids, batch(&ids, vec![child, issue("2", false)]), 0);
     expect_metadata(&h, "1", true);
-    expect_ranking(&h);
+    expect_ranking(&h, RANK_ORDER);
 
-    let unavailable = "tk sync: Jira edits are unavailable in this build";
+    let unavailable = "tk sync: this Jira edit is unavailable in this build";
     sync_fails(&mut h, unavailable);
     let errors = h.err();
     let warning = "warning: did not import Containment PROJ-1 held by PROJ-2";
@@ -209,7 +218,7 @@ fn adopt_escapes_control_characters_in_structured_jira_errors() {
     expect_start(&h, &store);
     let mut reply = envelope("get", json!({}), json!({}), Value::Null);
     reply["error"] = json!({"message":"read refused\u{7}"});
-    expect_read(
+    expect_workitem(
         &h,
         &[
             "get",
@@ -228,6 +237,397 @@ fn adopt_escapes_control_characters_in_structured_jira_errors() {
         "structured Jira errors must escape BEL"
     );
     h.runner.assert_all_consumed();
+}
+
+#[test]
+fn explicit_jira_priority_edits_use_current_rank_even_when_the_store_matches() {
+    for after_adopt in [true, false] {
+        let store = TmpStore::new("repo");
+        let conn = jira_store(&store);
+        let dir = cwd();
+        let mut h = Harness::new(&dir, &store);
+        let mut upstream = issue("1", false);
+        upstream["priority"] = priority(2);
+        if after_adopt {
+            expect_start(&h, &store);
+            expect_get(&h, "PROJ-1", false, upstream.clone());
+            assert_eq!(run(&mut h, &["adopt", "PROJ-1"]), Exit::Ok, "{}", h.err());
+        } else {
+            seed_issue(&conn, "1", false, "open");
+            conn.execute("UPDATE items SET priority = 'P1' WHERE id = '1'", [])
+                .unwrap();
+        }
+
+        let id: String = conn
+            .query_row("SELECT id FROM items", [], |row| row.get(0))
+            .unwrap();
+        let (edit, local_priority, jira_id, delivery_order) = if after_adopt {
+            (vec!["--no-priority"], None, NOT_SET_ID, RANK_ORDER)
+        } else {
+            (vec!["--priority", "P1"], Some("P1"), "10", [3, 0, 2, 1])
+        };
+        assert_eq!(field(&conn, &id, "priority").as_deref(), local_priority);
+        let mut args = vec!["update", "PROJ-1"];
+        args.extend(edit);
+        expect_git(&h, &store);
+        assert_eq!(run(&mut h, &args), Exit::Ok, "{}", h.err());
+        assert_eq!(mutation_count(&conn).unwrap(), 1);
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Pending);
+
+        expect_start(&h, &store);
+        expect_bulk(&h, &["1"], batch(&["1"], vec![upstream.clone()]), 0);
+        expect_metadata(&h, "1", true);
+        expect_ranking(&h, RANK_ORDER);
+        if after_adopt {
+            expect_get(&h, "1", true, upstream.clone());
+        }
+        expect_metadata(&h, "1", true);
+        if !after_adopt {
+            // A moves to P1 after Pull. Reusing the Pull rank would send B.
+            expect_ranking(&h, delivery_order);
+        }
+        expect_get(&h, "1", false, upstream.clone());
+        expect_workitem(
+            &h,
+            &["update", "--id", "1", "--priority", jira_id],
+            update_receipt(&["priority"]),
+            0,
+        );
+        assert_eq!(run(&mut h, &["sync"]), Exit::Ok, "{}", h.err());
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applied);
+        assert_eq!(field(&conn, &id, "priority").as_deref(), local_priority);
+        h.runner.assert_all_consumed();
+
+        upstream["priority"] = if after_adopt { not_set() } else { priority(0) };
+        expect_start(&h, &store);
+        expect_bulk(&h, &["1"], batch(&["1"], vec![upstream]), 0);
+        expect_metadata(&h, "1", true);
+        expect_ranking(&h, delivery_order);
+        assert_eq!(run(&mut h, &["sync"]), Exit::Ok, "{}", h.err());
+        assert!(h.out().contains("1 pulled, 0 applied."), "{}", h.out());
+        assert_eq!(field(&conn, &id, "priority").as_deref(), local_priority);
+        h.runner.assert_all_consumed();
+    }
+}
+
+#[test]
+fn priority_clear_requires_valid_unset_evidence() {
+    for unset in [Value::Null, not_set()] {
+        let store = TmpStore::new("repo");
+        let conn = jira_store(&store);
+        seed_issue(&conn, "1", false, "done");
+        let dir = cwd();
+        let mut h = Harness::new(&dir, &store);
+        expect_git(&h, &store);
+        assert_eq!(
+            run(&mut h, &["update", "PROJ-1", "--no-priority"]),
+            Exit::Ok
+        );
+
+        let mut upstream = done_issue();
+        upstream["priority"] = json!({"id":"garbage","name":"Not Set"});
+        expect_start(&h, &store);
+        expect_get(&h, "1", true, upstream.clone());
+        assert_eq!(run(&mut h, &["sync"]), Exit::Failure);
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Failed);
+        assert_log_contains(&mut h, &store, "get reply has an invalid Priority ID");
+        h.runner.assert_all_consumed();
+
+        upstream["priority"] = unset;
+        expect_start(&h, &store);
+        expect_get(&h, "1", true, upstream);
+        assert_eq!(run(&mut h, &["sync"]), Exit::Ok, "{}", h.err());
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applied);
+        h.runner.assert_all_consumed();
+    }
+}
+
+#[test]
+fn invalid_adf_structure_stops_a_combined_edit_before_writing() {
+    for (markdown, diagnostic) in [
+        ("> # Heading", "Jira blockquote cannot contain a heading"),
+        (">", "Jira blockquote needs at least one block"),
+        (
+            "- lead\n\n  # Heading",
+            "Jira listItem cannot contain a heading",
+        ),
+    ] {
+        let store = TmpStore::new("repo");
+        let conn = jira_store(&store);
+        seed_issue(&conn, "1", false, "done");
+        let dir = cwd();
+        let mut h = Harness::new(&dir, &store);
+
+        expect_git(&h, &store);
+        let body = format!("--body={markdown}");
+        assert_eq!(
+            run(&mut h, &["update", "PROJ-1", "--title", "New title", &body]),
+            Exit::Ok
+        );
+        expect_start(&h, &store);
+        assert_eq!(run(&mut h, &["sync"]), Exit::Failure, "{markdown:?}");
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Failed);
+        assert_log_contains(&mut h, &store, diagnostic);
+        h.runner.assert_all_consumed();
+    }
+}
+
+#[test]
+fn apply_checks_the_issue_even_when_done_items_skip_pull() {
+    for (change, diagnostic) in [
+        ("id", "different numeric issue ID"),
+        ("key", "different key or outside"),
+        ("project", "different key or outside"),
+        ("site", "different key or outside"),
+        ("class", "issue class changed"),
+        ("omitted body", "get reply omitted description"),
+        ("unsupported body", "unsupported Jira description content"),
+    ] {
+        let store = TmpStore::new("repo");
+        let conn = jira_store(&store);
+        seed_issue(&conn, "1", false, "done");
+        queue_title_edit(&conn);
+        let mut upstream = done_issue();
+        match change {
+            "id" => upstream["id"] = json!("99"),
+            "key" => {
+                upstream["key"] = json!("PROJ-9");
+                upstream["url"] = json!(format!("https://{SITE}/browse/PROJ-9"));
+            }
+            "project" => upstream["project"]["key"] = json!("OTHER"),
+            "site" => upstream["url"] = json!("https://other.atlassian.net/browse/PROJ-1"),
+            "class" => {
+                upstream["issuetype"] = json!({"name":"Epic","hierarchyLevel":1,"subtask":false});
+            }
+            "omitted body" => {
+                upstream.as_object_mut().unwrap().remove("description");
+            }
+            "unsupported body" => {
+                upstream["description"] =
+                    json!({"type":"doc","version":1,"content":[{"type":"panel"}]});
+            }
+            _ => unreachable!(),
+        }
+        let dir = cwd();
+        let mut h = Harness::new(&dir, &store);
+        expect_start(&h, &store);
+        expect_get(&h, "1", false, upstream);
+        assert_eq!(run(&mut h, &["sync"]), Exit::Failure, "{change}");
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Failed);
+        assert_log_contains(&mut h, &store, diagnostic);
+        h.runner.assert_all_consumed();
+    }
+}
+
+#[test]
+fn incomplete_jira_receipts_hold_later_edits_until_a_confirmed_retry() {
+    let store = TmpStore::new("repo");
+    let conn = jira_store(&store);
+    seed_issue(&conn, "1", false, "done");
+    let dir = cwd();
+    let mut h = Harness::new(&dir, &store);
+    expect_git(&h, &store);
+    assert_eq!(
+        run(
+            &mut h,
+            &[
+                "update", "PROJ-1", "--title", "Desired", "--body", "New body"
+            ]
+        ),
+        Exit::Ok
+    );
+    expect_git(&h, &store);
+    assert_eq!(
+        run(&mut h, &["update", "PROJ-1", "--title", "Later title"]),
+        Exit::Ok
+    );
+    let description = json!({"type":"doc","version":1,"content":[
+        {"type":"paragraph","content":[{"type":"text","text":"New body"}]}
+    ]});
+    let payload = json!({"summary":"Desired","description":description}).to_string();
+    let update = ["update", "--id", "1", "--fields-json", &payload];
+    let fields = ["description", "summary"];
+    let mut upstream = done_issue();
+    for case in [
+        "partial write",
+        "other issue",
+        "wrong fields",
+        "partial envelope",
+        "missing field result",
+        "extra field result",
+        "duplicate field result",
+        "failed field",
+        "failed receipt",
+        "nonzero exit",
+    ] {
+        let mut receipt = update_receipt(&fields);
+        let mut exit = 0;
+        match case {
+            "partial write" => {
+                receipt["data"]["results"][0]["success"] = json!(false);
+                receipt["data"]["results"][0]["error"] = json!({"message":"description refused"});
+                receipt["data"]["success"] = json!(false);
+                exit = 3;
+            }
+            "other issue" => receipt["data"]["issue"]["issueId"] = json!("99"),
+            "wrong fields" => receipt["request"]["fields"] = json!(["description", "priority"]),
+            "partial envelope" => receipt["meta"]["partial"] = json!(true),
+            "missing field result" => {
+                receipt["data"]["results"].as_array_mut().unwrap().pop();
+            }
+            "extra field result" | "duplicate field result" => {
+                let field = if case == "extra field result" {
+                    "priority"
+                } else {
+                    "summary"
+                };
+                receipt["data"]["results"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"fieldId":field,"success":true}));
+            }
+            "failed field" => receipt["data"]["results"][0]["success"] = json!(false),
+            "failed receipt" => receipt["data"]["success"] = json!(false),
+            "nonzero exit" => exit = 1,
+            _ => unreachable!(),
+        }
+
+        expect_start(&h, &store);
+        expect_get(&h, "1", false, upstream.clone());
+        expect_workitem(&h, &update, receipt, exit);
+        assert_eq!(
+            run(&mut h, &["sync"]),
+            Exit::Failure,
+            "{case} did not stop sync"
+        );
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Failed);
+        assert_eq!(state_of(&conn, 2).unwrap(), MutationState::Pending);
+        if case == "partial write" {
+            assert_log_contains(&mut h, &store, "description refused");
+            upstream["summary"] = json!("Desired");
+        }
+        if case == "duplicate field result" {
+            assert_log_contains(
+                &mut h,
+                &store,
+                "update receipt lacks one result for summary",
+            );
+        }
+        h.runner.assert_all_consumed();
+    }
+
+    expect_start(&h, &store);
+    expect_get(&h, "1", false, upstream.clone());
+    h.runner.expect_error(
+        &[
+            "twg",
+            "jira",
+            "workitem",
+            "update",
+            "--id",
+            "1",
+            "--fields-json",
+            &payload,
+        ],
+        ProcError::OutcomeUnobserved,
+    );
+    sync_fails(&mut h, "outcome could not be observed");
+    assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Failed);
+    assert_eq!(state_of(&conn, 2).unwrap(), MutationState::Pending);
+
+    expect_start(&h, &store);
+    expect_get(&h, "1", false, upstream.clone());
+    expect_workitem(&h, &update, update_receipt(&fields), 0);
+    upstream["description"] = description;
+    expect_get(&h, "1", false, upstream);
+    expect_workitem(
+        &h,
+        &[
+            "update",
+            "--id",
+            "1",
+            "--fields-json",
+            r#"{"summary":"Later title"}"#,
+        ],
+        update_receipt(&["summary"]),
+        0,
+    );
+    assert_eq!(run(&mut h, &["sync"]), Exit::Ok, "{}", h.err());
+    assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applied);
+    assert_eq!(state_of(&conn, 2).unwrap(), MutationState::Applied);
+    h.runner.assert_all_consumed();
+}
+
+#[test]
+fn twg_setup_errors_keep_the_edit_pending_until_retry() {
+    for (version, exit_code, diagnostic) in [
+        ("2.0.0\n", 0, "unsupported twg version"),
+        ("", 1, "twg --version: twg exited 1"),
+        ("1.4.7\n", 0, "this body needs TWG 1.4.8"),
+    ] {
+        let store = TmpStore::new("repo");
+        let conn = jira_store(&store);
+        seed_issue(&conn, "1", false, "done");
+        let dir = cwd();
+        let mut h = Harness::new(&dir, &store);
+        let needs_file_input = version == "1.4.7\n";
+        if needs_file_input {
+            expect_git(&h, &store);
+            assert_eq!(
+                run(&mut h, &["update", "PROJ-1", "--body", &"b".repeat(14_000)]),
+                Exit::Ok
+            );
+        } else {
+            queue_title_edit(&conn);
+        }
+        expect_git(&h, &store);
+        h.runner.expect_exact(
+            &["twg", "--version"],
+            RunOutput {
+                exit_code,
+                stdout: version.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            },
+        );
+        if needs_file_input {
+            expect_get(&h, "1", false, done_issue());
+        }
+        sync_fails(&mut h, diagnostic);
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Pending);
+
+        expect_start(&h, &store);
+        expect_get(&h, "1", false, done_issue());
+        if needs_file_input {
+            h.runner.expect(
+                &[
+                    "twg",
+                    "jira",
+                    "workitem",
+                    "update",
+                    "--id",
+                    "1",
+                    "--fields-json-input",
+                ],
+                output(update_receipt(&["description"]), 0),
+            );
+        } else {
+            expect_workitem(
+                &h,
+                &[
+                    "update",
+                    "--id",
+                    "1",
+                    "--fields-json",
+                    r#"{"summary":"Stored title"}"#,
+                ],
+                update_receipt(&["summary"]),
+                0,
+            );
+        }
+        assert_eq!(run(&mut h, &["sync"]), Exit::Ok, "{}", h.err());
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applied);
+        h.runner.assert_all_consumed();
+    }
 }
 
 fn jira_store(store: &TmpStore) -> Connection {
@@ -313,6 +713,16 @@ fn sync_fails(h: &mut Harness<'_>, diagnostic: &str) {
     h.runner.assert_all_consumed();
 }
 
+fn assert_log_contains(h: &mut Harness<'_>, store: &TmpStore, diagnostic: &str) {
+    expect_git(h, store);
+    assert_eq!(run(h, &["sync", "log"]), Exit::Ok);
+    assert!(
+        h.out().contains(diagnostic),
+        "expected {diagnostic:?} in {}",
+        h.out()
+    );
+}
+
 fn expect_start(h: &Harness<'_>, store: &TmpStore) {
     expect_git(h, store);
     h.runner.expect_exact(
@@ -351,6 +761,12 @@ fn issue(id: &str, epic: bool) -> Value {
     })
 }
 
+fn done_issue() -> Value {
+    let mut record = issue("1", false);
+    record["status"]["statusCategory"]["key"] = json!("done");
+    record
+}
+
 fn issue_ref(id: &str) -> Value {
     json!({"id":id,"key":format!("PROJ-{id}")})
 }
@@ -375,10 +791,43 @@ fn expect_bulk(h: &Harness<'_>, ids: &[&str], reply: Value, exit: i32) {
     let mut args = vec!["bulk-get"];
     args.extend_from_slice(ids);
     args.extend(["--fields", FIELDS]);
-    expect_read(h, &args, reply, exit);
+    expect_workitem(h, &args, reply, exit);
 }
 
-fn expect_read(h: &Harness<'_>, args: &[&str], reply: Value, exit: i32) {
+fn expect_get(h: &Harness<'_>, selector: &str, with_priority: bool, record: Value) {
+    let fields = if with_priority {
+        "summary,description,issuetype,status,project,priority"
+    } else {
+        "summary,description,issuetype,status,project"
+    };
+    expect_workitem(
+        h,
+        &["get", selector, "--fields", fields],
+        envelope(
+            "get",
+            json!({"issueIdOrKey":selector}),
+            json!({}),
+            json!([record]),
+        ),
+        0,
+    );
+}
+
+fn update_receipt(fields: &[&str]) -> Value {
+    let results: Vec<_> = fields
+        .iter()
+        .map(|field| json!({"fieldId":field,"success":true}))
+        .collect();
+    json!({
+        "apiVersion":"v2",
+        "command":"jira.workitem.update",
+        "request":{"issueKey":"PROJ-1","fields":fields},
+        "meta":{"sourceMode":"native"},
+        "data":{"issue":{"key":"PROJ-1","issueId":"1"},"results":results,"success":true}
+    })
+}
+
+fn expect_workitem(h: &Harness<'_>, args: &[&str], reply: Value, exit: i32) {
     let mut argv = vec!["twg", "jira", "workitem"];
     argv.extend_from_slice(args);
     argv.extend([
@@ -399,14 +848,21 @@ fn priority(index: usize) -> Value {
     json!({"id":id,"name":name})
 }
 
+fn not_set() -> Value {
+    json!({"id":NOT_SET_ID,"name":"Not Set"})
+}
+
 fn expect_metadata(h: &Harness<'_>, id: &str, available: bool) {
-    let choices = (0..PRIORITIES.len()).map(priority).collect::<Vec<_>>();
+    let choices: Vec<_> = (0..PRIORITIES.len())
+        .map(priority)
+        .chain([not_set()])
+        .collect();
     let fields = if available {
         json!([{"key":"priority","allowedValues":choices}])
     } else {
         json!([])
     };
-    expect_read(
+    expect_workitem(
         h,
         &[
             "field",
@@ -426,7 +882,7 @@ fn expect_metadata(h: &Harness<'_>, id: &str, available: bool) {
 }
 
 fn expect_query(h: &Harness<'_>, jql: &str, limit: u64, field: &str, rows: Vec<Value>) {
-    expect_read(
+    expect_workitem(
         h,
         &[
             "query",
@@ -447,13 +903,13 @@ fn expect_query(h: &Harness<'_>, jql: &str, limit: u64, field: &str, rows: Vec<V
     );
 }
 
-fn expect_ranking(h: &Harness<'_>) {
+fn expect_ranking(h: &Harness<'_>, ordered: [usize; 4]) {
     let witness = |index: usize| {
         let mut issue = issue_ref(&(100 + index).to_string());
         issue["priority"] = priority(index);
         issue
     };
-    // C must be P0 even though the first lookup returned A.
+    // The witness replies prove coverage. The final reply decides rank.
     for (ids, index) in [
         ("10, 20, 30, 40", 0),
         ("20, 30, 40", 2),
@@ -468,6 +924,6 @@ fn expect_ranking(h: &Harness<'_>) {
         r#"project = "PROJ" AND id IN (100, 101, 102, 103) ORDER BY priority DESC"#,
         4,
         "priority",
-        [2, 1, 0, 3].into_iter().map(witness).collect(),
+        ordered.into_iter().map(witness).collect(),
     );
 }

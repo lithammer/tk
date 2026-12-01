@@ -144,15 +144,31 @@ small boundary module after the second caller proves the shape.
   Pull needs at least four ranked choices. It finds a visible issue for each
   ranked choice and uses a single JQL reply to order them.
 
-  Pull requires the description field and treats an explicit null as an empty
-  Body. The [ADF reader](./crates/tk/src/remote/jira/adf.rs) requires the root
-  `content` array in an ADF document. It accepts paragraphs, headings, bullet
-  and ordered lists, blockquotes, rules, fenced code, hard breaks, and
-  strong, emphasis, inline code, and link marks. Adopt and Pull reject a
-  description if the reader cannot render every node, mark, attribute, or
-  combination. A later edit could overwrite any content the reader dropped.
-  A failed read stops sync before it merges the working set or applies Mutations
+  Adopt accepts an omitted Jira description. Pull and Apply require the
+  description field and read `null` as an empty Body. The
+  [ADF reader](./crates/tk/src/remote/jira/adf.rs) requires the root `content`
+  array and rejects descriptions it cannot render.
+  A failed Pull stops sync before it merges the working set or applies Mutations
   ([ADR-0034](./docs/adr/0034-sync-is-an-opt-in-working-set-not-a-backend-mirror.md)).
+
+  Apply fetches the bound issue by numeric ID and checks its key, site,
+  project, Item Class, and description before editing. A content edit sends
+  only the fields in the Mutation. The
+  [Markdown writer](./crates/tk/src/remote/jira/markdown.rs) checks Jira's
+  write rules and verifies that the generated ADF can render and parse back
+  to the same document. An empty Body writes an empty ADF document. The
+  [`tk update` manual entry](./man/commands/update.roff) lists the supported
+  Markdown.
+
+  Before setting Priority, Apply ranks the issue's editable choices again
+  ([ADR-0061](./docs/adr/0061-jira-priority-follows-current-project-rank.md)).
+  Clearing a ranked Priority writes the editable `Not Set` choice. If Jira
+  returns `null` or returns `Not Set` with a valid ID, the clear is complete.
+
+  A write needs a native receipt for the bound issue with one successful
+  result per requested field. An incomplete receipt fails the Mutation and
+  stops the queue. On retry, Apply checks the issue again and writes only
+  the named fields.
 - `sync.rs` owns the engine that composes Adapter Pull and Apply with the
   store's sync helpers. Single entry point `sync::run_sync`; the engine
   reaches the database only through `store/sync.rs` helpers, never via raw
@@ -341,10 +357,10 @@ Promotion intent updates current state only. A content Mutation from
 `tk update` carries only the supplied title and body fields, even if they
 match the Store. Pull keeps every field named by a pending or failed content
 Mutation ([ADR-0058](./docs/adr/0058-content-mutations-preserve-explicit-field-intent.md)).
-A Priority change emits `set_ticket_priority` under the same gate. An Effort
-change emits `set_ticket_effort` only when that Backend shares Effort (GitHub).
-Jira Effort stays local: no Effort Mutation, no Promotion value, and no Pull
-overwrite (ADR-0054).
+A Priority change emits `set_ticket_priority` under the same gate. For Jira,
+`tk update` also queues explicit Priority edits that match the Store. GitHub
+Effort changes under that gate emit `set_ticket_effort`. Jira Effort stays
+local across `tk update`, Promotion, and Pull (ADR-0054).
 
 `done` is terminal in v1 per
 [ADR 0006](./docs/adr/0006-done-is-terminal-in-v1.md). `items.status` changes

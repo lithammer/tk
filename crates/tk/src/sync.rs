@@ -243,7 +243,7 @@ pub fn run_sync(
                 persist_edit_outcome(conn, sequence, &outcome, now)?;
                 match outcome {
                     BackendEditOutcome::Acknowledged => report.applied_count += 1,
-                    BackendEditOutcome::Rejected(_) => {
+                    BackendEditOutcome::Failed(_) => {
                         report.stopped_at_sequence = Some(sequence);
                         return Ok(report);
                     }

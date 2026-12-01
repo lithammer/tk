@@ -2,32 +2,47 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(super) fn to_markdown(value: Value) -> Result<String, String> {
     if value.is_null() || value.as_str() == Some("") {
         return Ok(String::new());
     }
-    let doc = Document::deserialize(value).map_err(|err| err.to_string())?;
-    if doc.kind != "doc" || doc.version != 1 {
-        return Err(format!("{} version {}", doc.kind, doc.version));
-    }
-    blocks(doc.content)
+    Document::deserialize(value)
+        .map_err(|err| err.to_string())?
+        .into_markdown()
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Document {
+pub(super) struct Document {
     #[serde(rename = "type")]
     kind: String,
     version: u32,
     content: Vec<Block>,
 }
 
-#[derive(Deserialize)]
+impl Document {
+    pub(super) fn new(content: Vec<Block>) -> Self {
+        Self {
+            kind: "doc".into(),
+            version: 1,
+            content,
+        }
+    }
+
+    pub(super) fn into_markdown(self) -> Result<String, String> {
+        if self.kind != "doc" || self.version != 1 {
+            return Err(format!("{} version {}", self.kind, self.version));
+        }
+        blocks(self.content)
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum Block {
+pub(super) enum Block {
     Paragraph {
         #[serde(default)]
         content: Vec<Inline>,
@@ -50,7 +65,7 @@ enum Block {
     },
     #[serde(rename = "codeBlock")]
     Code {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Language::is_empty")]
         attrs: Language,
         #[serde(default)]
         content: Vec<CodeText>,
@@ -58,16 +73,23 @@ enum Block {
     Rule,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Heading {
-    level: u8,
+impl Block {
+    pub(super) fn blockquote(content: Vec<Self>) -> Result<Self, String> {
+        check_children("blockquote", &content)?;
+        Ok(Self::Blockquote { content })
+    }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Heading {
+    pub(super) level: u8,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-struct Order {
-    order: u32,
+pub(super) struct Order {
+    pub(super) order: u32,
 }
 
 impl Default for Order {
@@ -76,50 +98,99 @@ impl Default for Order {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Language {
-    language: Option<String>,
+pub(super) struct Language {
+    pub(super) language: Option<String>,
 }
 
-#[derive(Deserialize)]
+impl Language {
+    fn is_empty(&self) -> bool {
+        self.language.is_none()
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum ListItem {
+pub(super) enum ListItem {
     ListItem { content: Vec<Block> },
 }
 
-#[derive(Deserialize)]
+impl ListItem {
+    pub(super) fn new(content: Vec<Block>) -> Result<Self, String> {
+        check_children("listItem", &content)?;
+        Ok(Self::ListItem { content })
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CodeText {
+pub(super) enum CodeText {
     Text { text: String },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum Inline {
+pub(super) enum Inline {
     Text {
         text: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         marks: Vec<Mark>,
     },
     HardBreak,
 }
 
 // Sort links first so one link can span adjacent text with different marks.
-#[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum Mark {
+pub(super) enum Mark {
     Link { attrs: Link },
     Strong,
     Em,
     Code,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+impl Mark {
+    pub(super) fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    pub(super) fn wire_order(&self) -> u8 {
+        match self {
+            Self::Code => 0,
+            Self::Em => 1,
+            Self::Link { .. } => 2,
+            Self::Strong => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
-struct Link {
-    href: String,
-    title: Option<String>,
+pub(super) struct Link {
+    pub(super) href: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) title: Option<String>,
+}
+
+// Jira restricts these children on write. The reader can render other nesting.
+fn check_children(container: &str, content: &[Block]) -> Result<(), String> {
+    if content.is_empty() {
+        return Err(format!("Jira {container} needs at least one block"));
+    }
+    for block in content {
+        let kind = match block {
+            Block::Heading { .. } => "heading",
+            Block::Blockquote { .. } => "blockquote",
+            Block::Rule => "rule",
+            Block::Paragraph { .. }
+            | Block::BulletList { .. }
+            | Block::OrderedList { .. }
+            | Block::Code { .. } => continue,
+        };
+        return Err(format!("Jira {container} cannot contain a {kind}"));
+    }
+    Ok(())
 }
 
 fn blocks(content: Vec<Block>) -> Result<String, String> {
@@ -249,9 +320,7 @@ fn inlines(content: Vec<Inline>, allow_breaks: bool) -> Result<String, String> {
                     return Err("text control character".into());
                 }
                 marks.sort_unstable();
-                if marks.windows(2).any(|pair| {
-                    std::mem::discriminant(&pair[0]) == std::mem::discriminant(&pair[1])
-                }) {
+                if marks.windows(2).any(|pair| pair[0].same_kind(&pair[1])) {
                     return Err("duplicate text mark".into());
                 }
                 if let Some((previous, run)) = line.last_mut()
