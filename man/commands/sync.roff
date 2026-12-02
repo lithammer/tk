@@ -14,6 +14,11 @@ for how to keep it locally, including when it still blocks a Backend Item.
 To refresh Tickets, Pull needs at least four ranked Priority choices in the
 project and a visible issue for each ranked choice.
 .PP
+Before applying a queued body edit to Jira, sync reads the current
+description and stops if it finds unsupported content. If someone edits
+the description in Jira between that read and the write, sync can overwrite
+their changes and still report the Mutation as applied.
+.PP
 Jira's New and In Progress status categories keep an Item open and preserve
 its Work State. The Done category closes the Item and clears Work State.
 .PP
