@@ -17,6 +17,9 @@ use crate::proc::{ProcError, RunOutput};
 use crate::remote::adapter::{AdapterReadError, ApplyError};
 
 mod close;
+mod dependency;
+
+use dependency::DependencyEdit;
 
 impl JiraAdapter<'_> {
     pub(super) fn apply_issue_edit(
@@ -38,6 +41,12 @@ impl JiraAdapter<'_> {
                 class,
                 change,
             } if change.status == Lifecycle::Done => self.close_issue(item, *class),
+            BackendEdit::AddDependency { blocked, blocking } => {
+                self.edit_dependency(blocked, blocking, DependencyEdit::Add)
+            }
+            BackendEdit::RemoveDependency { blocked, blocking } => {
+                self.edit_dependency(blocked, blocking, DependencyEdit::Remove)
+            }
             _ => {
                 return Err(ApplyError::Unavailable(
                     "this Jira edit is unavailable in this build",

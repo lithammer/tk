@@ -20,13 +20,22 @@ impl JiraAdapter<'_> {
         requirements: PromotionRequirements,
     ) -> Result<PromotionCapabilities, AdapterReadError> {
         let mut capabilities = PromotionCapabilities::none();
+        let needs_dependencies = requirements.requires_dependencies();
         let needs_ticket = requirements.requires_item_class(ItemClass::Ticket);
         let needs_epic = requirements.requires_item_class(ItemClass::Epic);
-        if !needs_ticket && !needs_epic {
+        let creates_items = needs_ticket || needs_epic;
+        if !creates_items && !needs_dependencies {
             return Ok(capabilities);
         }
 
         self.check_read_version()?;
+        if needs_dependencies {
+            self.resolve_blocks_type()?;
+            capabilities = capabilities.with_dependencies();
+        }
+        if !creates_items {
+            return Ok(capabilities);
+        }
         let types = self.project_issue_types()?;
         if needs_ticket {
             capabilities = capabilities.with_item_class(ItemClass::Ticket);

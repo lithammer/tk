@@ -1600,10 +1600,11 @@ configured Remote.
 Jira Pull stops before merging changes or applying Mutations if a tracked
 issue is unreadable, its key or project has changed, or its content is
 incomplete or unsupported. If sync reports unsupported description content,
-edit the description in Jira and retry. If the issue has moved, use
-.B tk detach ID
-to keep the Item locally. To refresh Tickets, Pull needs at least four ranked
-Priority choices in the project and a visible issue for each ranked choice.
+edit the description in Jira and retry. If the issue has moved, see
+.B tk detach
+for how to keep it locally, including when it still blocks a Backend Item.
+To refresh Tickets, Pull needs at least four ranked Priority choices in the
+project and a visible issue for each ranked choice.
 .PP
 Jira's New and In Progress status categories keep an Item open and preserve
 its Work State. The Done category closes the Item and clears Work State.
@@ -1622,8 +1623,23 @@ for the same site and project, or close the issue in Jira. If Jira asks for a
 value such as Resolution, supply it when you close the issue there. Then retry
 .BR "tk sync" .
 .PP
-Sync stops at Jira Containment or Dependency Mutations and leaves their state
-as it was before Apply.
+Jira sync uses a Blocks link from the Blocking Item to the Blocked Item.
+To pull a possible Blocks link within the configured project or apply a
+queued Dependency change, sync checks for one Jira link type with outward
+label “blocks” and inward label “is blocked by” or “blocked by”. A type
+named Blocks with different labels also stops sync. If tk reports an
+ambiguous type or a mismatch between an issue link and the link settings,
+check those settings in Jira and retry.
+.PP
+Sync reads back the link after a write. If Jira already shows the requested
+Dependency change, sync records it as applied without another write. If a
+queued change finds duplicate links, leave one matching link in Jira and
+retry. After a lost TWG write response and a failed link read, the Mutation
+keeps its prior state. Retry
+.B tk sync
+to check the link again.
+.PP
+Sync stops at Jira Containment Mutations.
 .PP
 Pull also brings in the Backend's Dependencies between Items bound to it: it
 adds the ones the Backend lists and removes the ones it no longer does, except
