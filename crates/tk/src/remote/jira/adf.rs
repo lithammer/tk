@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
@@ -11,10 +12,10 @@ pub(super) fn to_markdown(value: Value) -> Result<String, String> {
     }
     Document::deserialize(value)
         .map_err(|err| err.to_string())?
-        .into_markdown()
+        .to_markdown()
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Document {
     #[serde(rename = "type")]
@@ -32,15 +33,15 @@ impl Document {
         }
     }
 
-    pub(super) fn into_markdown(self) -> Result<String, String> {
+    pub(super) fn to_markdown(&self) -> Result<String, String> {
         if self.kind != "doc" || self.version != 1 {
             return Err(format!("{} version {}", self.kind, self.version));
         }
-        blocks(self.content)
+        blocks(&self.content)
     }
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Block {
     Paragraph {
@@ -80,13 +81,13 @@ impl Block {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Heading {
     pub(super) level: u8,
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Order {
     pub(super) order: u32,
@@ -98,7 +99,7 @@ impl Default for Order {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Language {
     pub(super) language: Option<String>,
@@ -110,7 +111,7 @@ impl Language {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum ListItem {
     ListItem { content: Vec<Block> },
@@ -123,13 +124,13 @@ impl ListItem {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum CodeText {
     Text { text: String },
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Inline {
     Text {
@@ -140,8 +141,7 @@ pub(super) enum Inline {
     HardBreak,
 }
 
-// Sort links first so one link can span adjacent text with different marks.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Mark {
     Link { attrs: Link },
@@ -163,9 +163,19 @@ impl Mark {
             Self::Strong => 3,
         }
     }
+
+    fn render_order(&self) -> u8 {
+        // Open links first so one link can span runs with different marks.
+        match self {
+            Self::Link { .. } => 0,
+            Self::Strong => 1,
+            Self::Em => 2,
+            Self::Code => 3,
+        }
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Link {
     pub(super) href: String,
@@ -193,11 +203,11 @@ fn check_children(container: &str, content: &[Block]) -> Result<(), String> {
     Ok(())
 }
 
-fn blocks(content: Vec<Block>) -> Result<String, String> {
+fn blocks(content: &[Block]) -> Result<String, String> {
     let mut rendered = Vec::new();
     let mut previous_list = None;
     for block in content {
-        let list_kind = match &block {
+        let list_kind = match block {
             Block::BulletList { .. } => Some("bulletList"),
             Block::OrderedList { .. } => Some("orderedList"),
             _ => None,
@@ -222,7 +232,7 @@ fn blocks(content: Vec<Block>) -> Result<String, String> {
                 .map(|line| format!("> {line}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            Block::Code { attrs, content } => code_block(&attrs, &content)?,
+            Block::Code { attrs, content } => code_block(attrs, content)?,
             Block::Rule => "***".into(),
         };
         if !markdown.is_empty() {
@@ -233,12 +243,12 @@ fn blocks(content: Vec<Block>) -> Result<String, String> {
     Ok(rendered.join("\n\n"))
 }
 
-fn list(items: Vec<ListItem>, order: Option<u32>) -> Result<String, String> {
+fn list(items: &[ListItem], order: Option<u32>) -> Result<String, String> {
     if items.is_empty() {
         return Err("list without items".into());
     }
     let mut rendered = Vec::new();
-    for (index, ListItem::ListItem { content }) in items.into_iter().enumerate() {
+    for (index, ListItem::ListItem { content }) in items.iter().enumerate() {
         if !matches!(content.first(), Some(Block::Paragraph { .. })) {
             return Err("listItem without a leading paragraph".into());
         }
@@ -276,10 +286,10 @@ fn code_block(attrs: &Language, content: &[CodeText]) -> Result<String, String> 
     {
         return Err("codeBlock language".into());
     }
-    let code: String = content
-        .iter()
-        .map(|CodeText::Text { text }| text.as_str())
-        .collect();
+    let mut code = Cow::Borrowed("");
+    for CodeText::Text { text } in content {
+        code += text.as_str();
+    }
     if code
         .chars()
         .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
@@ -304,9 +314,14 @@ fn backtick_delimiter(text: &str, minimum: usize) -> String {
     "`".repeat(minimum.max(longest + 1))
 }
 
-fn inlines(content: Vec<Inline>, allow_breaks: bool) -> Result<String, String> {
+struct Run<'a> {
+    marks: Vec<&'a Mark>,
+    text: Cow<'a, str>,
+}
+
+fn inlines(content: &[Inline], allow_breaks: bool) -> Result<String, String> {
     let mut output = String::new();
-    let mut line: Vec<(Vec<Mark>, String)> = Vec::new();
+    let mut line: Vec<Run<'_>> = Vec::new();
     for inline in content {
         match inline {
             Inline::HardBreak if allow_breaks && !line.is_empty() => {
@@ -315,20 +330,24 @@ fn inlines(content: Vec<Inline>, allow_breaks: bool) -> Result<String, String> {
                 line.clear();
             }
             Inline::HardBreak => return Err("hardBreak outside a paragraph line".into()),
-            Inline::Text { text, mut marks } => {
+            Inline::Text { text, marks } => {
                 if text.chars().any(|ch| ch.is_control() && ch != '\t') {
                     return Err("text control character".into());
                 }
-                marks.sort_unstable();
-                if marks.windows(2).any(|pair| pair[0].same_kind(&pair[1])) {
+                let mut marks: Vec<_> = marks.iter().collect();
+                marks.sort_unstable_by_key(|mark| mark.render_order());
+                if marks.windows(2).any(|pair| pair[0].same_kind(pair[1])) {
                     return Err("duplicate text mark".into());
                 }
-                if let Some((previous, run)) = line.last_mut()
-                    && *previous == marks
+                if let Some(run) = line.last_mut()
+                    && run.marks == marks
                 {
-                    run.push_str(&text);
+                    run.text += text.as_str();
                 } else {
-                    line.push((marks, text));
+                    line.push(Run {
+                        marks,
+                        text: Cow::Borrowed(text),
+                    });
                 }
             }
         }
@@ -340,10 +359,10 @@ fn inlines(content: Vec<Inline>, allow_breaks: bool) -> Result<String, String> {
     Ok(output)
 }
 
-fn render_runs(runs: &[(Vec<Mark>, String)], depth: usize) -> Result<String, String> {
+fn render_runs(runs: &[Run<'_>], depth: usize) -> Result<String, String> {
     let mut output = String::new();
     let mut cursor = 0;
-    while let Some((marks, text)) = runs.get(cursor) {
+    while let Some(Run { marks, text }) = runs.get(cursor) {
         let Some(mark) = marks.get(depth) else {
             output.push_str(&escape_text(text, depth == 0 && cursor == 0));
             cursor += 1;
@@ -351,7 +370,7 @@ fn render_runs(runs: &[(Vec<Mark>, String)], depth: usize) -> Result<String, Str
         };
         let count = runs[cursor..]
             .iter()
-            .take_while(|(marks, _)| marks.get(depth) == Some(mark))
+            .take_while(|run| run.marks.get(depth) == Some(mark))
             .count();
         let group = &runs[cursor..cursor + count];
         match mark {
@@ -400,16 +419,21 @@ fn render_runs(runs: &[(Vec<Mark>, String)], depth: usize) -> Result<String, Str
                 } else {
                     Some(' ')
                 };
+                // CommonMark counts an opening `[` or backtick as punctuation after `*`.
                 let after = if trailing.is_empty() {
-                    next.and_then(|(_, text)| text.chars().next())
+                    next.and_then(|run| match run.marks.get(depth) {
+                        Some(Mark::Link { .. }) => Some('['),
+                        Some(Mark::Code) => Some('`'),
+                        _ => run.text.chars().next(),
+                    })
                 } else {
                     Some(' ')
                 };
                 if before == Some('*')
                     || (trailing.is_empty()
-                        && next.is_some_and(|(marks, text)| {
-                            matches!(marks.get(depth), Some(Mark::Strong | Mark::Em))
-                                && !text.starts_with(is_markdown_whitespace)
+                        && next.is_some_and(|run| {
+                            matches!(run.marks.get(depth), Some(Mark::Strong | Mark::Em))
+                                && !run.text.starts_with(is_markdown_whitespace)
                         }))
                     || !can_delimit_emphasis(before, trimmed.trim_start_matches('*').chars().next())
                     || !can_delimit_emphasis(

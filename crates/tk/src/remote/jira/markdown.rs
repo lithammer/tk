@@ -11,7 +11,7 @@ const MAX_NESTING: usize = 24;
 
 pub(super) fn to_adf(markdown: &str) -> Result<Document, String> {
     let document = parse(markdown)?;
-    let rendered = document.clone().into_markdown()?;
+    let rendered = document.to_markdown()?;
     if parse(&rendered)? != document {
         return Err("body cannot round-trip between Markdown and Jira ADF".into());
     }
