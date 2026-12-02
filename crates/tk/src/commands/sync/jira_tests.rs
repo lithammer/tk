@@ -373,6 +373,52 @@ fn invalid_adf_structure_stops_a_combined_edit_before_writing() {
 }
 
 #[test]
+fn sync_sends_emphasis_before_links_and_inline_code() {
+    for (markdown, mark) in [
+        (
+            "*alpha.*[label](https://example.test/)",
+            json!({"type":"link","attrs":{"href":"https://example.test/"}}),
+        ),
+        ("*alpha.*`label`", json!({"type":"code"})),
+    ] {
+        let store = TmpStore::new("repo");
+        let conn = jira_store(&store);
+        seed_issue(&conn, "1", false, "done");
+        let dir = cwd();
+        let mut h = Harness::new(&dir, &store);
+        expect_git(&h, &store);
+        assert_eq!(
+            run(&mut h, &["update", "PROJ-1", "--body", markdown]),
+            Exit::Ok
+        );
+
+        let description = json!({"type":"doc","version":1,"content":[
+            {"type":"paragraph","content":[
+                {"type":"text","text":"alpha.","marks":[{"type":"em"}]},
+                {"type":"text","text":"label","marks":[mark]}
+            ]}
+        ]});
+        let payload = json!({"description":description}).to_string();
+        expect_start(&h, &store);
+        expect_get(&h, "1", false, done_issue());
+        expect_workitem(
+            &h,
+            &["update", "--id", "1", "--fields-json", &payload],
+            update_receipt(&["description"]),
+            0,
+        );
+
+        assert_eq!(
+            run(&mut h, &["sync"]),
+            Exit::Ok,
+            "sync did not apply body {markdown:?}"
+        );
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applied);
+        h.runner.assert_all_consumed();
+    }
+}
+
+#[test]
 fn apply_checks_the_issue_even_when_done_items_skip_pull() {
     for (change, diagnostic) in [
         ("id", "different numeric issue ID"),
