@@ -8,13 +8,13 @@
 
 ## Creating and Updating
 
-- `tk add -F -` - Create a local Ticket from stdin: first paragraph is the
-  title, the rest is the body.
+- `tk add -F -` - Create a local Ticket from stdin: first paragraph is the title, the rest is the body.
 - `tk add --bug -F -` - Create a local Bug Ticket.
 - `tk add --epic -F -` - Create a local Epic.
 - `tk add --parent <container-id> -F -` - Create a Ticket held by an Epic or Ticket.
 - `tk update <id> --title "New title"` - Change the title.
 - `tk update <id> --body-file -` - Replace the body from stdin.
+- `tk accept <id> [--priority P0..P3]` - Make a triage Ticket eligible for `tk next`. Supply a Priority if it is unset.
 - `tk start <id>` - Mark an Item active; required before working on it.
 - `tk stop <id>` - Return an Item to idle.
 - `tk done <id>` - Mark an Item complete.
