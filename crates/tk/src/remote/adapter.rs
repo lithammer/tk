@@ -26,6 +26,8 @@ pub enum ApplyError {
     #[error(transparent)]
     Process(#[from] ProcError),
     #[error("{0}")]
+    Unobserved(String),
+    #[error("{0}")]
     Preparation(String),
     #[error("{0}")]
     Unavailable(&'static str),

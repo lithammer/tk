@@ -11,6 +11,8 @@ use crate::store::testing::{
     insert_fixture_mutation, insert_fixture_remote, item_count, mutation_count, state_of,
 };
 
+mod dependencies;
+
 const SITE: &str = "example.atlassian.net";
 const FIELDS: &str = "summary,description,issuetype,status,project,priority,issuelinks,parent";
 const PRIORITIES: [(&str, &str); 4] = [("10", "A"), ("20", "B"), ("30", "C"), ("40", "D")];
@@ -114,7 +116,7 @@ fn class_drift_and_moved_done_endpoints_stop_the_merge() {
         match case {
             "parent" => observed["parent"] = moved,
             "blocker" => {
-                observed["issuelinks"] = json!([{"type":{"name":"Blocks"},"inwardIssue":moved}]);
+                observed["issuelinks"] = json!([jira_block_link(moved)]);
             }
             _ => {}
         }
@@ -181,13 +183,16 @@ fn sync_reports_skipped_relationships_before_an_unavailable_edit() {
     let mut child = issue("1", false);
     child["issuetype"] = json!({"name":"Subtask","hierarchyLevel":-1,"subtask":true});
     child["parent"] = issue_ref("2");
-    child["issuelinks"] = json!([{"type":{"name":"Blocks"},"inwardIssue":issue_ref("2")}]);
+    let link = jira_block_link(issue_ref("2"));
+    let link_type = link["type"].clone();
+    child["issuelinks"] = json!([link]);
 
     let dir = cwd();
     let mut h = Harness::new(&dir, &store);
     expect_start(&h, &store);
     let ids = ["1", "2"];
     expect_bulk(&h, &ids, batch(&ids, vec![child, issue("2", false)]), 0);
+    expect_link_types(&h, vec![link_type]);
 
     let unavailable = "tk sync: this Jira edit is unavailable in this build";
     sync_fails(&mut h, unavailable);
@@ -833,6 +838,14 @@ fn issue_ref(id: &str) -> Value {
     json!({"id":id,"key":format!("PROJ-{id}")})
 }
 
+fn jira_block_link(inward: Value) -> Value {
+    json!({
+        "id":"12001",
+        "type":{"id":"10000","name":"Blocks","inward":"is blocked by","outward":"blocks"},
+        "inwardIssue":inward
+    })
+}
+
 fn batch(ids: &[&str], issues: Vec<Value>) -> Value {
     let count = ids.len();
     let counts = json!({"requested":count,"returned":count,"succeeded":count,"failed":0,"omitted":0,"truncated":0});
@@ -890,6 +903,18 @@ fn update_receipt(fields: &[&str]) -> Value {
 }
 
 fn expect_workitem(h: &Harness<'_>, args: &[&str], reply: Value, exit: i32) {
+    h.runner
+        .expect_exact(&workitem_argv(args), output(reply, exit));
+}
+
+fn expect_link_types(h: &Harness<'_>, types: Vec<Value>) {
+    let cloud_id = "521b607d-4c62-44cc-b47c-6e086917a67d";
+    let mut reply = envelope("link-types.query", json!({}), json!({}), json!(types));
+    reply["request"] = json!({"site":cloud_id,"cloudId":cloud_id});
+    expect_workitem(h, &["link-types", "query"], reply, 0);
+}
+
+fn workitem_argv<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let mut argv = vec!["twg", "jira", "workitem"];
     argv.extend_from_slice(args);
     argv.extend([
@@ -902,7 +927,7 @@ fn expect_workitem(h: &Harness<'_>, args: &[&str], reply: Value, exit: i32) {
         "--api-version",
         "v2",
     ]);
-    h.runner.expect_exact(&argv, output(reply, exit));
+    argv
 }
 
 fn priority(index: usize) -> Value {

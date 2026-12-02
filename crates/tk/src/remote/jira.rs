@@ -21,6 +21,7 @@ use crate::proc::{ProcError, ProcRunner, RunOutput};
 mod adf;
 mod edit;
 mod fields;
+mod links;
 mod markdown;
 mod priority;
 mod promotion;

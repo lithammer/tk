@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
+use super::links::{BlocksType, IssueLink, LinkRelationship};
 use super::priority::{NativePriority, Priorities};
 use super::{
     ISSUE_FIELDS, Issue, IssueClass, IssueRef, JiraAdapter, Target, bound_body, error_detail,
@@ -39,6 +40,13 @@ impl JiraAdapter<'_> {
         for targets in targets.chunks(BATCH_SIZE) {
             observed.extend(self.read_batch(targets)?);
         }
+        let project = self.config.project();
+        let blocks = observed
+            .iter()
+            .flat_map(|item| &item.links)
+            .any(|link| link.is_blocks_candidate_in(project))
+            .then(|| self.resolve_blocks_type())
+            .transpose()?;
         let needs_ranking = observed.iter().any(|item| {
             item.ticket
                 .as_ref()
@@ -63,7 +71,7 @@ impl JiraAdapter<'_> {
         };
         let pulled = observed
             .into_iter()
-            .map(|item| item.into_pull_item(priorities.as_ref()))
+            .map(|item| item.into_pull_item(self, blocks.as_ref(), priorities.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         BackendPull::new(items, pulled).map_err(|error| AdapterReadError::Failed(error.to_string()))
     }
@@ -180,14 +188,10 @@ impl JiraAdapter<'_> {
         let status = issue.lifecycle()?;
         let body = bound_body(target.issue_key(), issue.description, "bulk reply")?;
 
-        let mut linked_items = Vec::new();
-        let (container, needs_empty_parent_check) = match (class, parent) {
+        let (parent, needs_empty_parent_check) = match (class, parent) {
             (_, Parent::Issue(parent)) => {
-                let identity = self.linked_identity(target.issue_key(), parent)?;
-                let container =
-                    (!matches!(class, IssueClass::Epic)).then(|| identity.backend_key.clone());
-                linked_items.push(identity);
-                (container, false)
+                let identity = self.linked_identity(target.issue_key(), &parent)?;
+                (Some(identity), false)
             }
             (IssueClass::Epic, _) | (IssueClass::Standard(_), Parent::Empty) => (None, false),
             (IssueClass::Subtask, _) => {
@@ -198,38 +202,17 @@ impl JiraAdapter<'_> {
             }
             (_, Parent::Omitted) => (None, true),
         };
-        let mut blocked_by = Vec::new();
-        for link in issuelinks {
-            let (inward, linked) = match (link.inward_issue, link.outward_issue) {
-                (Some(linked), None) => (true, linked),
-                (None, Some(linked)) => (false, linked),
-                _ => {
-                    return Err(unsupported(
-                        target.issue_key(),
-                        "issue link is missing its direction or endpoint",
-                    ));
-                }
-            };
-            let identity = self.linked_identity(target.issue_key(), linked)?;
-            if inward && link.kind.name.eq_ignore_ascii_case("Blocks") {
-                blocked_by.push(identity.backend_key.clone());
-            }
-            linked_items.push(identity);
-        }
-
         Ok((
             Observation {
                 target,
                 title: issue.summary,
                 body,
                 status,
-                blocked_by,
-                linked_items,
-                ticket: class.ticket_kind().map(|kind| TicketObservation {
-                    kind,
-                    priority,
-                    container,
-                }),
+                parent,
+                links: issuelinks,
+                ticket: class
+                    .ticket_kind()
+                    .map(|kind| TicketObservation { kind, priority }),
             },
             needs_empty_parent_check,
         ))
@@ -238,7 +221,7 @@ impl JiraAdapter<'_> {
     fn linked_identity(
         &self,
         issue_key: &str,
-        linked: IssueRef,
+        linked: &IssueRef,
     ) -> Result<BackendItemIdentity, AdapterReadError> {
         if !is_positive_integer(&linked.id)
             || !project_from_key(&linked.key).is_some_and(|project| {
@@ -253,10 +236,7 @@ impl JiraAdapter<'_> {
                 "issue link or parent has an invalid Jira identity",
             ));
         }
-        Ok(BackendItemIdentity {
-            backend_key: self.backend_key(&linked.id),
-            display_id: linked.key,
-        })
+        Ok(self.identity(&linked.id, linked.key.clone()))
     }
 
     fn confirm_empty_parents(&self, targets: &[Target<'_>]) -> Result<(), AdapterReadError> {
@@ -309,22 +289,43 @@ struct Observation<'a> {
     title: String,
     body: String,
     status: Lifecycle,
-    blocked_by: Vec<String>,
-    linked_items: Vec<BackendItemIdentity>,
+    parent: Option<BackendItemIdentity>,
+    links: Vec<IssueLink>,
     ticket: Option<TicketObservation>,
 }
 
 struct TicketObservation {
     kind: TicketKind,
     priority: Option<NativePriority>,
-    container: Option<String>,
 }
 
 impl Observation<'_> {
     fn into_pull_item(
         self,
+        adapter: &JiraAdapter<'_>,
+        blocks: Option<&BlocksType>,
         priorities: Option<&Priorities>,
     ) -> Result<BackendPullItem, AdapterReadError> {
+        let key = self.target.issue_key();
+        let mut blocked_by = Vec::new();
+        let container_key = self
+            .parent
+            .as_ref()
+            .map(|parent| parent.backend_key.clone());
+        let mut linked_items: Vec<_> = self.parent.into_iter().collect();
+        for link in self.links {
+            let relationship = link.relationship(key)?;
+            let peer = relationship.peer();
+            let identity = adapter.linked_identity(key, peer)?;
+            if peer.in_project(adapter.config.project())
+                && let Some(blocks) = blocks
+                && blocks.matches_link_type(key, &link)?
+                && matches!(relationship, LinkRelationship::BlockedBy(_))
+            {
+                blocked_by.push(identity.backend_key.clone());
+            }
+            linked_items.push(identity);
+        }
         let (ticket_kind, ticket_fields, container) = if let Some(ticket) = self.ticket {
             let priority = match ticket.priority.as_ref() {
                 Some(priority) => priorities
@@ -338,7 +339,7 @@ impl Observation<'_> {
                     priority,
                     effort: BackendEffort::for_backend(BackendKind::Jira, None),
                 }),
-                ticket.container,
+                container_key,
             )
         } else {
             (None, None, None)
@@ -352,14 +353,14 @@ impl Observation<'_> {
                     } else {
                         ItemClass::Epic
                     },
-                    linked_items: self.linked_items,
+                    linked_items,
                 }),
                 title: self.title,
                 body: self.body,
                 status: self.status,
                 ticket_kind,
                 ticket_fields,
-                blocked_by: self.blocked_by,
+                blocked_by,
                 container,
             },
         })
@@ -401,20 +402,6 @@ enum Parent {
 
 fn present_parent<'de, D: Deserializer<'de>>(input: D) -> Result<Parent, D::Error> {
     Option::deserialize(input).map(|parent| parent.map_or(Parent::Empty, Parent::Issue))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IssueLink {
-    #[serde(rename = "type")]
-    kind: LinkType,
-    inward_issue: Option<IssueRef>,
-    outward_issue: Option<IssueRef>,
-}
-
-#[derive(Deserialize)]
-struct LinkType {
-    name: String,
 }
 
 fn complete_counts(counts: &Value, count: usize) -> bool {
