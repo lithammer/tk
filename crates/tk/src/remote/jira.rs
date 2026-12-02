@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::adapter::{Adapter, AdapterReadError, ApplyError};
@@ -12,6 +13,7 @@ use crate::domain::backend_operation::{
     BackendItemInspection, BackendPull,
 };
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
+use crate::domain::item_class::ItemClass;
 use crate::domain::jira_remote::JiraRemote;
 use crate::domain::lifecycle::Lifecycle;
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
@@ -243,6 +245,50 @@ impl JiraAdapter<'_> {
         Ok(reply.into_data(context)?.issues)
     }
 
+    fn confirm_empty_parents(&self, targets: &[Target<'_>]) -> Result<(), AdapterReadError> {
+        let Some(first) = targets.first() else {
+            return Ok(());
+        };
+        let ids = targets
+            .iter()
+            .map(|target| target.issue_id)
+            .collect::<Vec<_>>()
+            .join(", ");
+        // An omitted parent field carries no proof of absence.
+        let jql = format!(
+            "project = \"{}\" AND id IN ({ids}) AND parent IS EMPTY",
+            self.config.project()
+        );
+        let found = self.query::<IssueRef>(first.issue_key(), &jql, targets.len(), "key")?;
+        let mut by_id = BTreeMap::new();
+        for issue in &found {
+            if by_id
+                .insert(issue.id.as_str(), issue.key.as_str())
+                .is_some()
+            {
+                return Err(unsupported(
+                    first.issue_key(),
+                    "duplicate issue in parent check",
+                ));
+            }
+        }
+        for target in targets {
+            if by_id.remove(target.issue_id) != Some(target.issue_key()) {
+                return Err(unsupported(
+                    target.issue_key(),
+                    "Jira omitted parent and did not confirm it is empty",
+                ));
+            }
+        }
+        if !by_id.is_empty() {
+            return Err(unsupported(
+                first.issue_key(),
+                "parent check returned an unexpected issue",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_read_version(&self) -> Result<(), AdapterReadError> {
         self.check_twg_1_4_patch()
             .map(drop)
@@ -295,6 +341,33 @@ impl JiraAdapter<'_> {
             "{}: stored Jira identity is outside the configured target or invalid. Use 'tk detach {}' to keep the item locally",
             item.display_id, item.display_id
         )))
+    }
+
+    fn read_bound_issue(
+        &self,
+        target: Target<'_>,
+        class: ItemClass,
+    ) -> Result<(Issue, IssueClass), AdapterReadError> {
+        let issue = self.get_issue(target.issue_key(), target.issue_id, ISSUE_FIELDS)?;
+        let issue_class = self.check_binding_class(target, class, &issue)?;
+        Ok((issue, issue_class))
+    }
+
+    fn check_binding_class(
+        &self,
+        target: Target<'_>,
+        class: ItemClass,
+        issue: &Issue,
+    ) -> Result<IssueClass, AdapterReadError> {
+        let key = target.issue_key();
+        self.check_binding(target, issue)?;
+        let issue_class = issue.class()?;
+        if issue_class.ticket_kind().is_some() != (class == ItemClass::Ticket) {
+            return Err(AdapterReadError::Failed(format!(
+                "{key}: Jira issue class changed. Check the issue in Jira or use 'tk detach {key}' to keep it locally"
+            )));
+        }
+        Ok(issue_class)
     }
 
     fn check_binding(&self, target: Target<'_>, issue: &Issue) -> Result<(), AdapterReadError> {
@@ -499,6 +572,14 @@ enum IssueClass {
 }
 
 impl IssueClass {
+    fn parent_refusal(subtask: bool, parent: Option<Self>) -> Option<&'static str> {
+        match (subtask, parent) {
+            (false, Some(Self::Epic) | None) | (true, Some(Self::Standard(_))) => None,
+            (false, _) => Some("a Task, Story, or Bug can only attach to an Epic"),
+            (true, _) => Some("a Sub-task must have a Task, Story, or Bug as its parent"),
+        }
+    }
+
     fn backend_classification(self) -> BackendItemClassification {
         self.ticket_kind().map_or(
             BackendItemClassification::Epic,
@@ -515,7 +596,7 @@ impl IssueClass {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct IssueType {
     name: String,
@@ -546,9 +627,49 @@ struct IssueRef {
     key: String,
 }
 
+#[derive(Default)]
+enum Parent {
+    #[default]
+    Omitted,
+    Empty,
+    Issue(IssueRef),
+}
+
+impl<'de> Deserialize<'de> for Parent {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        Option::deserialize(input).map(|parent| parent.map_or(Self::Empty, Self::Issue))
+    }
+}
+
+enum IssueRefMatch {
+    Same,
+    Other,
+    KeyChanged,
+    IdChanged,
+}
+
 impl IssueRef {
+    fn match_target(&self, target: Target<'_>) -> IssueRefMatch {
+        match (self.id == target.issue_id, self.key == target.issue_key()) {
+            (true, true) => IssueRefMatch::Same,
+            (false, false) => IssueRefMatch::Other,
+            (true, false) => IssueRefMatch::KeyChanged,
+            (false, true) => IssueRefMatch::IdChanged,
+        }
+    }
+
     fn in_project(&self, project: &str) -> bool {
         is_positive_integer(&self.id) && project_from_key(&self.key) == Some(project)
+    }
+
+    fn has_valid_identity(&self) -> bool {
+        is_positive_integer(&self.id)
+            && project_from_key(&self.key).is_some_and(|project| {
+                project.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                    && project
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
     }
 }
 

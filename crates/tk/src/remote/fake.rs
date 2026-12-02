@@ -231,7 +231,7 @@ impl Adapter for FakeAdapter {
         if let Some(error) = self.capability_error.take() {
             return Err(error);
         }
-        Ok(self.capabilities)
+        Ok(self.capabilities.clone())
     }
 }
 

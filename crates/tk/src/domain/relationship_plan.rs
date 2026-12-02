@@ -5,12 +5,15 @@ use std::collections::{HashMap, HashSet};
 
 use super::backend_binding::BackendBinding;
 use super::backend_kind::BackendKind;
+use super::backend_operation::BackendItemIdentity;
 use super::containment_rule::{self, Classification as ContainmentClassification};
 use super::dependency_rule::{self, DependencyClassification, DependencyRejection};
 use super::item_class::ItemClass;
 use super::mutation_payload::{ContainerRef, DependencyRef, MutationPayload};
 use super::mutation_type::MutationType;
-use super::promotion_capability::{PromotionCapabilities, PromotionRequirements};
+use super::promotion_capability::{
+    ContainmentCheck, ContainmentEndpoint, PromotionCapabilities, PromotionRequirements,
+};
 use super::promotion_graph::{GraphDependency, GraphItem};
 use super::promotion_plan::MutationDraft;
 
@@ -60,7 +63,52 @@ pub enum RelationshipFinding {
         ticket: RelationshipItem,
         /// Containing Epic or Ticket.
         container: RelationshipItem,
+        /// Backend capability the relationship needs.
+        reason: ContainmentRejection,
     },
+}
+
+/// Why a Backend cannot represent Containment under a Binding change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainmentRejection {
+    /// The Backend lacks Containment support or preflight did not check this pair.
+    Unsupported,
+    /// The Backend cannot promote a new Ticket under another Backend Ticket.
+    NestedTicketCreation,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BindingChange<'a> {
+    Promote(&'a HashSet<&'a str>),
+    Readopt(&'a str, &'a BackendItemIdentity),
+}
+
+impl BindingChange<'_> {
+    fn binds(self, id: &str) -> bool {
+        match self {
+            Self::Promote(ids) => ids.contains(id),
+            Self::Readopt(readopted, _) => readopted == id,
+        }
+    }
+
+    fn promotes(self, id: &str) -> bool {
+        matches!(self, Self::Promote(ids) if ids.contains(id))
+    }
+
+    fn endpoint(self, item: &GraphItem) -> ContainmentEndpoint {
+        let (display_id, backend_key) = match self {
+            Self::Readopt(id, identity) if id == item.id => (
+                identity.display_id.clone(),
+                Some(identity.backend_key.clone()),
+            ),
+            _ => (item.display_id.clone(), item.backend_key.clone()),
+        };
+        ContainmentEndpoint {
+            class: item.item_class,
+            display_id,
+            backend_key,
+        }
+    }
 }
 
 /// Derive the relationship facets needed for the Items an operation binds.
@@ -71,20 +119,22 @@ pub enum RelationshipFinding {
 pub(crate) fn requirements(
     items: &[GraphItem],
     dependencies: &[GraphDependency],
-    bound_ids: &HashSet<&str>,
+    change: BindingChange<'_>,
     backend: BackendKind,
 ) -> PromotionRequirements {
     let by_id: HashMap<&str, &GraphItem> =
         items.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut requirements = PromotionRequirements::none();
-    if classify_dependencies(dependencies, &by_id, bound_ids, backend)
+    if classify_dependencies(dependencies, &by_id, change, backend)
         .iter()
         .any(|edge| matches!(edge.verdict, EdgeVerdict::BecomesBackendIntent))
     {
         requirements = requirements.with_dependencies();
     }
-    if !bound_containments(items, &by_id, bound_ids, backend).is_empty() {
-        requirements = requirements.with_containment();
+    let containments = bound_containments(items, &by_id, change, backend);
+    if !containments.is_empty() {
+        requirements.containment =
+            Some(containments.iter().map(|edge| edge.check(change)).collect());
     }
     requirements
 }
@@ -100,8 +150,8 @@ pub(crate) fn requirements(
 pub(crate) fn plan(
     items: &[GraphItem],
     dependencies: &[GraphDependency],
-    bound_ids: &HashSet<&str>,
-    capabilities: PromotionCapabilities,
+    change: BindingChange<'_>,
+    capabilities: &PromotionCapabilities,
     backend: BackendKind,
 ) -> Result<Vec<MutationDraft>, Vec<RelationshipFinding>> {
     let by_id: HashMap<&str, &GraphItem> =
@@ -109,7 +159,7 @@ pub(crate) fn plan(
     let mut findings: Vec<(EndpointOrder, RelationshipFinding)> = Vec::new();
     let mut mutations: Vec<(EndpointOrder, MutationDraft)> = Vec::new();
 
-    for edge in classify_dependencies(dependencies, &by_id, bound_ids, backend) {
+    for edge in classify_dependencies(dependencies, &by_id, change, backend) {
         match edge.verdict {
             EdgeVerdict::Rejected(reason) => findings.push((
                 edge.order,
@@ -136,21 +186,29 @@ pub(crate) fn plan(
         }
     }
 
-    for containment in bound_containments(items, &by_id, bound_ids, backend) {
-        if capabilities.can_represent_containment() {
+    for containment in bound_containments(items, &by_id, change, backend) {
+        let check = containment.check(change);
+        let reason = if !capabilities.can_represent_containment() {
+            ContainmentRejection::Unsupported
+        } else if check.promotes_under_ticket() && !capabilities.can_promote_under_ticket() {
+            ContainmentRejection::NestedTicketCreation
+        } else if !capabilities.accepts_containment(&check) {
+            ContainmentRejection::Unsupported
+        } else {
             mutations.push((
                 containment.order,
                 containment_draft(containment.ticket, containment.container),
             ));
-        } else {
-            findings.push((
-                containment.order,
-                RelationshipFinding::ContainmentNotRepresentable {
-                    ticket: RelationshipItem::of(containment.ticket),
-                    container: RelationshipItem::of(containment.container),
-                },
-            ));
-        }
+            continue;
+        };
+        findings.push((
+            containment.order,
+            RelationshipFinding::ContainmentNotRepresentable {
+                ticket: RelationshipItem::of(containment.ticket),
+                container: RelationshipItem::of(containment.container),
+                reason,
+            },
+        ));
     }
 
     findings.sort_by_key(|(order, _)| *order);
@@ -176,10 +234,10 @@ const GRAPH_IS_CLOSED: &str = "relationship graph carries both endpoints of ever
 /// rules treat Pending Promotion and Backend as the same Backend kind.
 fn binding_after(
     item: &GraphItem,
-    bound_ids: &HashSet<&str>,
+    change: BindingChange<'_>,
     backend: BackendKind,
 ) -> BackendBinding {
-    if bound_ids.contains(item.id.as_str()) {
+    if change.binds(&item.id) {
         BackendBinding::PendingPromotion {
             backend_kind: backend.text().to_owned(),
         }
@@ -211,10 +269,20 @@ struct BoundContainment<'a> {
     container: &'a GraphItem,
 }
 
+impl BoundContainment<'_> {
+    fn check(&self, change: BindingChange<'_>) -> ContainmentCheck {
+        ContainmentCheck {
+            ticket: change.endpoint(self.ticket),
+            container: change.endpoint(self.container),
+            promotes_ticket: change.promotes(&self.ticket.id),
+        }
+    }
+}
+
 fn classify_dependencies<'a>(
     dependencies: &'a [GraphDependency],
     by_id: &HashMap<&'a str, &'a GraphItem>,
-    bound_ids: &HashSet<&str>,
+    change: BindingChange<'_>,
     backend: BackendKind,
 ) -> Vec<JudgedEdge<'a>> {
     dependencies
@@ -223,16 +291,15 @@ fn classify_dependencies<'a>(
             let blocked = *by_id.get(edge.blocked_id.as_str()).expect(GRAPH_IS_CLOSED);
             let blocking = *by_id.get(edge.blocking_id.as_str()).expect(GRAPH_IS_CLOSED);
             let verdict = match dependency_rule::classify(
-                &binding_after(blocked, bound_ids, backend),
-                &binding_after(blocking, bound_ids, backend),
+                &binding_after(blocked, change, backend),
+                &binding_after(blocking, change, backend),
             ) {
                 DependencyClassification::Rejected(reason) => EdgeVerdict::Rejected(reason),
                 // An edge already backed before the operation is existing
                 // Backend intent. Only an edge touching a newly bound Item
                 // creates a fresh Mutation.
                 DependencyClassification::BecomesBackendIntent
-                    if bound_ids.contains(blocked.id.as_str())
-                        || bound_ids.contains(blocking.id.as_str()) =>
+                    if change.binds(&blocked.id) || change.binds(&blocking.id) =>
                 {
                     EdgeVerdict::BecomesBackendIntent
                 }
@@ -252,7 +319,7 @@ fn classify_dependencies<'a>(
 fn bound_containments<'a>(
     items: &'a [GraphItem],
     by_id: &HashMap<&'a str, &'a GraphItem>,
-    bound_ids: &HashSet<&str>,
+    change: BindingChange<'_>,
     backend: BackendKind,
 ) -> Vec<BoundContainment<'a>> {
     let mut bound = Vec::new();
@@ -260,7 +327,7 @@ fn bound_containments<'a>(
         let Some(container_id) = ticket.container_id.as_deref() else {
             continue;
         };
-        if !bound_ids.contains(ticket.id.as_str()) && !bound_ids.contains(container_id) {
+        if !change.binds(&ticket.id) && !change.binds(container_id) {
             continue;
         }
         // `read_graph` gathers Items before it re-reads containment. A
@@ -270,8 +337,8 @@ fn bound_containments<'a>(
             continue;
         };
         if containment_rule::classify(
-            &binding_after(ticket, bound_ids, backend),
-            &binding_after(container, bound_ids, backend),
+            &binding_after(ticket, change, backend),
+            &binding_after(container, change, backend),
         ) == ContainmentClassification::StaysLocal
         {
             continue;

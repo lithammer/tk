@@ -40,6 +40,8 @@ pub struct GraphItem {
     /// The Container's internal id, when the Item is a Ticket held by one.
     pub container_id: Option<String>,
     pub backend_binding: BackendBinding,
+    /// Address of the bound Item. A Pending Promotion has no key yet.
+    pub backend_key: Option<String>,
 }
 
 /// One Dependency edge in the snapshot, as internal `items.id` endpoints.
@@ -62,9 +64,9 @@ pub struct PromotionGraph {
     /// Whether `--children` was passed. The planner, not the read, decides
     /// which contained Tickets are Promotion Children.
     pub children_requested: bool,
-    /// The target, any held Tickets, its Container, and every
-    /// Dependency endpoint reachable in one hop from those — in creation
-    /// order.
+    /// The target, its Container, its direct children, and their Dependency
+    /// endpoints, in creation order. With `--children`, also include the
+    /// Tickets held by Local children so preflight sees their Containment.
     pub items: Vec<GraphItem>,
     pub dependencies: Vec<GraphDependency>,
 }

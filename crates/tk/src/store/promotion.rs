@@ -59,23 +59,10 @@ pub enum ReadGraphError {
 /// Snapshot the Items and Dependency edges a `tk promote` of `target_id`
 /// preflights over. `children_requested` mirrors `--children`.
 ///
-/// Membership, in order of how it is built:
-///
-/// - the target;
-/// - every Item the target directly holds, whether or not children were
-///   requested. `--children` decides which held Tickets are Promotion
-///   Children, but promoting a Container also snapshots Containment for the
-///   Tickets it already holds on the same Backend, so the planner needs
-///   them either way. Origin is not filtered here because both questions
-///   are the planner's;
-/// - the target's Container, when it has one — Containment is a
-///   facet the operation has to decide about;
-/// - both endpoints of every Dependency edge that touches any of the above.
-///
-/// Edges are collected from that pre-expansion set alone: Promotion inspects
-/// one hop out to judge the resulting graph but never follows Dependencies to
-/// discover further items (ADR-0035). That bound is what keeps both endpoints
-/// of every returned edge present in `items`.
+/// Start with the target, its Container, and the Tickets it holds directly.
+/// The planner needs those Tickets even without `--children` because
+/// Promotion can make their Containment Backend intent (ADR-0035).
+/// Read Dependencies one hop from that set and include both endpoints.
 ///
 /// Edges whose Blocking Item is `done` are retained — a done Blocking Item
 /// resolves readiness without removing its Dependency (ADR-0035), so the
@@ -129,6 +116,17 @@ pub fn read_graph(
     }
 
     let mut item_ids = core;
+    if children_requested {
+        // A Promotion Child can already hold Backend Tickets. Include those
+        // Tickets for Containment without extending the Dependency walk.
+        let mut stmt = conn.prepare(
+            "select held.id from items as child join items as held on held.container_id = child.id \
+             where child.container_id = ?1 and child.origin = 'local'",
+        )?;
+        for id in stmt.query_map([target_id], |row| row.get::<_, String>(0))? {
+            item_ids.insert(id?);
+        }
+    }
     for (blocked_id, blocking_id) in &edges {
         item_ids.insert(blocked_id.clone());
         item_ids.insert(blocking_id.clone());
@@ -158,7 +156,7 @@ fn read_graph_item(conn: &Connection, id: &str) -> Result<GraphItem, ReadGraphEr
     let backend_binding = mutations::resolve_backend_binding(conn, id)?;
     let item = conn.query_row(
         "select display_value, item_class, ticket_kind, selection_state, status, \
-                title, body, created_seq, container_id \
+                title, body, created_seq, container_id, backend_key \
            from items where id = ?1",
         params![id],
         |r| {
@@ -174,6 +172,7 @@ fn read_graph_item(conn: &Connection, id: &str) -> Result<GraphItem, ReadGraphEr
                 created_seq: r.get(7)?,
                 container_id: r.get(8)?,
                 backend_binding,
+                backend_key: r.get(9)?,
             })
         },
     )?;

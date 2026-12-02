@@ -17,7 +17,9 @@ use crate::domain::mutation_type::MutationType;
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
 use crate::domain::promotion_graph::{GraphItem, PromotionGraph};
 use crate::domain::promotion_plan::{MutationDraft, PromotionPlan};
-use crate::domain::relationship_plan::{self, RelationshipFinding};
+use crate::domain::relationship_plan::{
+    self, BindingChange, ContainmentRejection, RelationshipFinding,
+};
 use crate::domain::selection_state::SelectionState;
 use crate::domain::ticket_kind::TicketKind;
 
@@ -67,14 +69,16 @@ pub fn promotion_requirements(
         }
     }
 
-    let relationship_facets =
-        relationship_plan::requirements(&graph.items, &graph.dependencies, &promoted, backend);
+    let relationship_facets = relationship_plan::requirements(
+        &graph.items,
+        &graph.dependencies,
+        BindingChange::Promote(&promoted),
+        backend,
+    );
     if relationship_facets.requires_dependencies() {
         requirements = requirements.with_dependencies();
     }
-    if relationship_facets.requires_containment() {
-        requirements = requirements.with_containment();
-    }
+    requirements.containment = relationship_facets.containment;
 
     requirements
 }
@@ -110,9 +114,12 @@ pub enum PromotionFinding {
     /// leave the backend-backed Blocked Item exposing an incomplete blocking
     /// relationship (ADR-0035).
     DependencyNotRepresentable { blocked: ItemRef, blocking: ItemRef },
-    /// Containment the operation would make backend intent, on a Backend
-    /// that cannot represent Containment.
-    ContainmentNotRepresentable { ticket: ItemRef, container: ItemRef },
+    /// Containment the Backend cannot represent for this Promotion.
+    ContainmentNotRepresentable {
+        ticket: ItemRef,
+        container: ItemRef,
+        reason: ContainmentRejection,
+    },
 }
 
 impl From<RelationshipFinding> for PromotionFinding {
@@ -145,18 +152,21 @@ impl From<RelationshipFinding> for PromotionFinding {
                     },
                 }
             }
-            RelationshipFinding::ContainmentNotRepresentable { ticket, container } => {
-                Self::ContainmentNotRepresentable {
-                    ticket: ItemRef {
-                        id: ticket.id,
-                        display_id: ticket.display_id,
-                    },
-                    container: ItemRef {
-                        id: container.id,
-                        display_id: container.display_id,
-                    },
-                }
-            }
+            RelationshipFinding::ContainmentNotRepresentable {
+                ticket,
+                container,
+                reason,
+            } => Self::ContainmentNotRepresentable {
+                ticket: ItemRef {
+                    id: ticket.id,
+                    display_id: ticket.display_id,
+                },
+                container: ItemRef {
+                    id: container.id,
+                    display_id: container.display_id,
+                },
+                reason,
+            },
         }
     }
 }
@@ -174,7 +184,7 @@ impl From<RelationshipFinding> for PromotionFinding {
 /// in endpoint order.
 pub fn plan_promotion(
     graph: &PromotionGraph,
-    capabilities: PromotionCapabilities,
+    capabilities: &PromotionCapabilities,
     backend: BackendKind,
 ) -> Result<PromotionPlan, Vec<PromotionFinding>> {
     // `graph.items` is in creation order, so every list derived from this one
@@ -204,7 +214,7 @@ pub fn plan_promotion(
     let relationship_mutations = match relationship_plan::plan(
         &graph.items,
         &graph.dependencies,
-        &promoted,
+        BindingChange::Promote(&promoted),
         capabilities,
         backend,
     ) {
@@ -248,7 +258,7 @@ fn is_promoted(graph: &PromotionGraph, item: &GraphItem) -> bool {
 
 fn collect_item_findings(
     item: &GraphItem,
-    capabilities: PromotionCapabilities,
+    capabilities: &PromotionCapabilities,
     findings: &mut Vec<PromotionFinding>,
 ) {
     if item.selection_state == Some(SelectionState::Triage) {
@@ -324,6 +334,7 @@ mod tests {
             created_seq,
             container_id: None,
             backend_binding: BackendBinding::Local,
+            backend_key: None,
         }
     }
 
@@ -392,12 +403,12 @@ mod tests {
     }
 
     fn plan(graph: &PromotionGraph) -> PromotionPlan {
-        plan_promotion(graph, PromotionCapabilities::all(), BackendKind::Github).expect("plan")
+        plan_promotion(graph, &PromotionCapabilities::all(), BackendKind::Github).expect("plan")
     }
 
     fn findings(
         graph: &PromotionGraph,
-        capabilities: PromotionCapabilities,
+        capabilities: &PromotionCapabilities,
     ) -> Vec<PromotionFinding> {
         plan_promotion(graph, capabilities, BackendKind::Github).expect_err("findings")
     }
@@ -570,7 +581,7 @@ mod tests {
         );
 
         assert_eq!(
-            findings(&g, PromotionCapabilities::all()),
+            findings(&g, &PromotionCapabilities::all()),
             vec![PromotionFinding::TriageTicket {
                 item: ItemRef {
                     id: "t1".to_owned(),
@@ -586,7 +597,7 @@ mod tests {
         let capabilities = PromotionCapabilities::none().with_item_class(ItemClass::Ticket);
 
         assert!(matches!(
-            findings(&g, capabilities).as_slice(),
+            findings(&g, &capabilities).as_slice(),
             [PromotionFinding::ItemClassNotRepresentable {
                 item_class: ItemClass::Epic,
                 ..
@@ -608,7 +619,7 @@ mod tests {
             .with_ticket_kind(TicketKind::Task);
 
         assert!(matches!(
-            findings(&g, capabilities).as_slice(),
+            findings(&g, &capabilities).as_slice(),
             [PromotionFinding::TicketKindNotRepresentable {
                 ticket_kind: TicketKind::Bug,
                 ..
@@ -631,7 +642,7 @@ mod tests {
         // that takes the Item Class still reports both.
         let capabilities = PromotionCapabilities::none().with_item_class(ItemClass::Ticket);
         assert!(matches!(
-            findings(&g, capabilities).as_slice(),
+            findings(&g, &capabilities).as_slice(),
             [
                 PromotionFinding::TriageTicket { .. },
                 PromotionFinding::TicketKindNotRepresentable { .. },
@@ -652,7 +663,7 @@ mod tests {
         );
 
         assert!(matches!(
-            findings(&g, PromotionCapabilities::none()).as_slice(),
+            findings(&g, &PromotionCapabilities::none()).as_slice(),
             [PromotionFinding::ItemClassNotRepresentable { .. }]
         ));
     }
@@ -676,7 +687,7 @@ mod tests {
         );
 
         assert_eq!(
-            findings(&g, PromotionCapabilities::all()),
+            findings(&g, &PromotionCapabilities::all()),
             vec![PromotionFinding::DependencyRejected {
                 blocked: ItemRef {
                     id: "t1".to_owned(),
@@ -702,7 +713,7 @@ mod tests {
         );
 
         assert!(matches!(
-            findings(&g, PromotionCapabilities::all()).as_slice(),
+            findings(&g, &PromotionCapabilities::all()).as_slice(),
             [PromotionFinding::DependencyRejected {
                 reason: DependencyRejection::BackendKindMismatch,
                 ..
@@ -770,7 +781,7 @@ mod tests {
             .with_ticket_kind(TicketKind::Task);
 
         assert!(matches!(
-            findings(&g, capabilities).as_slice(),
+            findings(&g, &capabilities).as_slice(),
             [PromotionFinding::DependencyNotRepresentable { .. }]
         ));
     }
@@ -821,7 +832,7 @@ mod tests {
             .with_ticket_kind(TicketKind::Task);
 
         assert!(matches!(
-            findings(&g, capabilities).as_slice(),
+            findings(&g, &capabilities).as_slice(),
             [PromotionFinding::ContainmentNotRepresentable { .. }]
         ));
     }
@@ -927,7 +938,7 @@ mod tests {
 
     #[test]
     fn findings_are_ordered_item_findings_then_relationships_in_endpoint_order() {
-        let named: Vec<String> = findings(&ordering_graph(), PromotionCapabilities::none())
+        let named: Vec<String> = findings(&ordering_graph(), &PromotionCapabilities::none())
             .iter()
             .map(|finding| match finding {
                 PromotionFinding::ItemClassNotRepresentable { item, .. } => {
@@ -936,7 +947,9 @@ mod tests {
                 PromotionFinding::TicketKindNotRepresentable { item, .. } => {
                     format!("kind {}", item.id)
                 }
-                PromotionFinding::ContainmentNotRepresentable { ticket, container } => {
+                PromotionFinding::ContainmentNotRepresentable {
+                    ticket, container, ..
+                } => {
                     format!("containment {}->{}", ticket.id, container.id)
                 }
                 PromotionFinding::DependencyNotRepresentable { blocked, blocking } => {

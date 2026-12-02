@@ -38,7 +38,7 @@ use crate::domain::mutation_type::MutationType;
 use crate::domain::origin::Origin;
 use crate::domain::priority::Priority;
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
-use crate::domain::relationship_plan::{self, RelationshipFinding};
+use crate::domain::relationship_plan::{self, BindingChange, RelationshipFinding};
 use crate::domain::selection_state::SelectionState;
 use crate::domain::status::ItemStatus;
 use crate::domain::ticket_kind::TicketKind;
@@ -268,7 +268,7 @@ pub fn adopt_backend_item(
     expected_kind: BackendKind,
     rng: &mut dyn rand::Rng,
     adopted: &AdoptedItem,
-    capabilities: PromotionCapabilities,
+    capabilities: &PromotionCapabilities,
     now: &str,
 ) -> Result<AdoptOutcome, AdoptStoreError> {
     let tx = crate::store::write_transaction(conn)?;
@@ -366,11 +366,10 @@ pub fn readopt_requirements(
     };
     ensure_backend_cohort(conn, backend_kind)?;
     let graph = readopt_graph(conn, &former_item_id)?;
-    let bound_ids = HashSet::from([former_item_id.as_str()]);
     Ok(Some(relationship_plan::requirements(
         &graph.items,
         &graph.dependencies,
-        &bound_ids,
+        BindingChange::Readopt(&former_item_id, &adopted.identity),
         backend_kind,
     )))
 }
@@ -391,7 +390,7 @@ fn readopt_backend_item(
     backend_kind: BackendKind,
     item_id: &str,
     adopted: &AdoptedItem,
-    capabilities: PromotionCapabilities,
+    capabilities: &PromotionCapabilities,
     now: &str,
 ) -> Result<ReadoptReport, AdoptStoreError> {
     let (item_class, display_id, work_state, closing_reason): (
@@ -429,11 +428,10 @@ fn readopt_backend_item(
         BackendBinding::Local => {}
     }
     let graph = readopt_graph(conn, item_id)?;
-    let bound_ids = HashSet::from([item_id]);
     let relationship_drafts = relationship_plan::plan(
         &graph.items,
         &graph.dependencies,
-        &bound_ids,
+        BindingChange::Readopt(item_id, &adopted.identity),
         capabilities,
         backend_kind,
     )
@@ -806,6 +804,11 @@ pub fn resolve_backend_operation(
             BackendOperation::Edit(BackendEdit::SetTicketContainer {
                 ticket: target()?,
                 container: backend_identity(conn, &reference.container_id, mutation_type)?,
+                container_class: conn.query_row(
+                    "select item_class from items where id = ?1",
+                    [&reference.container_id],
+                    |row| row.get(0),
+                )?,
             })
         }
         (MutationType::ClearTicketContainer, MutationPayload::ContainerRef(_)) => {
@@ -2769,7 +2772,7 @@ mod tests {
             backend_kind,
             rng,
             item,
-            PromotionCapabilities::all(),
+            &PromotionCapabilities::all(),
             now,
         )
     }
@@ -6195,7 +6198,7 @@ mod tests {
             BackendKind::Github,
             &mut StdRng::seed_from_u64(7),
             &snapshot,
-            PromotionCapabilities::none(),
+            &PromotionCapabilities::none(),
             NOW,
         )
         .unwrap_err();
@@ -6269,7 +6272,7 @@ mod tests {
             BackendKind::Github,
             &mut StdRng::seed_from_u64(7),
             &snapshot,
-            PromotionCapabilities::none(),
+            &PromotionCapabilities::none(),
             NOW,
         )
         .unwrap_err();
@@ -6279,7 +6282,7 @@ mod tests {
             AdoptStoreError::ReadoptRelationships { ref findings, .. }
                 if matches!(
                     findings.as_slice(),
-                    [RelationshipFinding::ContainmentNotRepresentable { ticket, container }]
+                    [RelationshipFinding::ContainmentNotRepresentable { ticket, container, .. }]
                         if ticket.display_id == "tk-1" && container.display_id == "gh-9"
                 )
         ));

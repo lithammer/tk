@@ -17,6 +17,7 @@ use crate::proc::{ProcError, RunOutput};
 use crate::remote::adapter::{AdapterReadError, ApplyError};
 
 mod close;
+mod containment;
 mod dependency;
 
 use dependency::DependencyEdit;
@@ -47,6 +48,12 @@ impl JiraAdapter<'_> {
             BackendEdit::RemoveDependency { blocked, blocking } => {
                 self.edit_dependency(blocked, blocking, DependencyEdit::Remove)
             }
+            BackendEdit::SetTicketContainer {
+                ticket,
+                container,
+                container_class,
+            } => self.edit_containment(ticket, Some((container, *container_class))),
+            BackendEdit::ClearTicketContainer { ticket } => self.edit_containment(ticket, None),
             _ => {
                 return Err(ApplyError::Unavailable(
                     "this Jira edit is unavailable in this build",
@@ -132,9 +139,7 @@ impl JiraAdapter<'_> {
         target: Target<'_>,
         class: ItemClass,
     ) -> Result<Issue, AdapterReadError> {
-        let issue = self.get_issue(target.issue_key(), target.issue_id, ISSUE_FIELDS)?;
-        self.check_edit_binding(target, class, &issue)?;
-        Ok(issue)
+        self.read_bound_issue(target, class).map(|(issue, _)| issue)
     }
 
     fn read_priority_for_clear(
@@ -146,28 +151,12 @@ impl JiraAdapter<'_> {
         let PriorityIssue { issue, priority } = self.get_issue(key, target.issue_id, &fields)?;
         let PriorityValue(priority) =
             priority.ok_or_else(|| unsupported(key, "get reply omitted Priority"))?;
-        self.check_edit_binding(target, ItemClass::Ticket, &issue)?;
+        self.check_binding_class(target, ItemClass::Ticket, &issue)?;
         issue.check_edit_body()?;
         if priority.as_ref().is_some_and(|value| !value.has_valid_id()) {
             return Err(unsupported(key, "get reply has an invalid Priority ID"));
         }
         Ok(priority)
-    }
-
-    fn check_edit_binding(
-        &self,
-        target: Target<'_>,
-        class: ItemClass,
-        issue: &Issue,
-    ) -> Result<(), AdapterReadError> {
-        let key = target.issue_key();
-        self.check_binding(target, issue)?;
-        if issue.class()?.ticket_kind().is_some() != (class == ItemClass::Ticket) {
-            return Err(AdapterReadError::Failed(format!(
-                "{key}: Jira issue class changed. Check the issue in Jira or use 'tk detach {key}' to keep it locally"
-            )));
-        }
-        Ok(())
     }
 
     fn confirm_update(
@@ -249,6 +238,41 @@ impl JiraAdapter<'_> {
             .get("site")
             .is_none_or(|site| site == self.config.site())
     }
+}
+
+/// TWG can fail after Jira applies the change. The read-back returns
+/// `Ok(None)` when Jira already shows the requested relationship.
+fn confirm_relationship_write(
+    write: Result<RunOutput, ProcError>,
+    receipt_error: impl FnOnce(&RunOutput) -> Option<String>,
+    read_back: impl FnOnce(&Result<RunOutput, ProcError>) -> Result<Option<String>, AdapterReadError>,
+    failure: impl FnOnce(Option<String>, String) -> String,
+) -> Result<(), EditError> {
+    if let Err(error @ (ProcError::ExecutableNotFound | ProcError::SpawnFailed)) = write {
+        return Err(error.into());
+    }
+
+    let read = read_back(&write);
+    let unobserved = read.is_err()
+        && match &write {
+            Err(ProcError::OutcomeUnobserved) => true,
+            Ok(output) => !output.succeeded() && output.stdout.is_empty(),
+            _ => false,
+        };
+    let read_error = match read {
+        Ok(None) => return Ok(()),
+        Ok(Some(detail)) => detail,
+        Err(error) => error.to_string(),
+    };
+    let write_error = match write {
+        Ok(output) => receipt_error(&output),
+        Err(error) => Some(error.to_string()),
+    };
+    let message = failure(write_error, read_error);
+    if unobserved {
+        return Err(EditError::Command(ApplyError::Unobserved(message)));
+    }
+    Err(EditError::Failed(Failure::unknown(message)))
 }
 
 impl Issue {
