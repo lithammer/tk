@@ -80,6 +80,7 @@ pub enum BackendEdit {
     SetTicketContainer {
         ticket: BackendItemIdentity,
         container: BackendItemIdentity,
+        container_class: ItemClass,
     },
     /// Clearing a Ticket's Container names only the Ticket: Containment is
     /// 0..1, so the Repository Store's cleared `container_id` is the whole

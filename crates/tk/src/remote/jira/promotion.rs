@@ -9,7 +9,9 @@ use super::{
 use crate::domain::backend_operation::{BackendCreate, BackendItemIdentity, BackendItemInspection};
 use crate::domain::backend_outcome::BackendCreateOutcome;
 use crate::domain::item_class::ItemClass;
-use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
+use crate::domain::promotion_capability::{
+    ContainmentEndpoint, PromotionCapabilities, PromotionRequirements,
+};
 use crate::domain::ticket_kind::TicketKind;
 use crate::proc::{ProcError, RunOutput};
 use crate::remote::adapter::AdapterReadError;
@@ -17,18 +19,38 @@ use crate::remote::adapter::AdapterReadError;
 impl JiraAdapter<'_> {
     pub(super) fn promotion_capabilities(
         &self,
-        requirements: PromotionRequirements,
+        mut requirements: PromotionRequirements,
     ) -> Result<PromotionCapabilities, AdapterReadError> {
         let mut capabilities = PromotionCapabilities::none();
         let needs_dependencies = requirements.requires_dependencies();
         let needs_ticket = requirements.requires_item_class(ItemClass::Ticket);
         let needs_epic = requirements.requires_item_class(ItemClass::Epic);
         let creates_items = needs_ticket || needs_epic;
-        if !creates_items && !needs_dependencies {
+        if !creates_items && !needs_dependencies && !requirements.requires_containment() {
             return Ok(capabilities);
         }
 
         self.check_read_version()?;
+        if let Some(checks) = requirements.containment.take() {
+            for check in &checks {
+                if check.promotes_under_ticket() {
+                    // Jira would need to create a Sub-task. The planner reports
+                    // that refusal.
+                    continue;
+                }
+                let ticket = self.containment_endpoint_class(&check.ticket)?;
+                let container = self.containment_endpoint_class(&check.container)?;
+                if let Some(rule) =
+                    IssueClass::parent_refusal(ticket == IssueClass::Subtask, Some(container))
+                {
+                    return Err(AdapterReadError::Failed(format!(
+                        "cannot attach {} to {} in Jira: {rule}. Change the Ticket's Container and retry",
+                        check.ticket.display_id, check.container.display_id,
+                    )));
+                }
+            }
+            capabilities = capabilities.with_checked_containment(checks);
+        }
         if needs_dependencies {
             self.resolve_blocks_type()?;
             capabilities = capabilities.with_dependencies();
@@ -128,6 +150,25 @@ impl JiraAdapter<'_> {
             body,
             classification: class.backend_classification(),
         })
+    }
+
+    fn containment_endpoint_class(
+        &self,
+        endpoint: &ContainmentEndpoint,
+    ) -> Result<IssueClass, AdapterReadError> {
+        let Some(backend_key) = &endpoint.backend_key else {
+            return Ok(match endpoint.class {
+                ItemClass::Ticket => IssueClass::Standard(TicketKind::Task),
+                ItemClass::Epic => IssueClass::Epic,
+            });
+        };
+        let identity = BackendItemIdentity {
+            backend_key: backend_key.clone(),
+            display_id: endpoint.display_id.clone(),
+        };
+        let target = self.bound_target(&identity)?;
+        self.read_bound_issue(target, endpoint.class)
+            .map(|(_, class)| class)
     }
 
     fn prepare_create<'a>(

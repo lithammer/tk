@@ -294,7 +294,7 @@ impl Adapter for GithubAdapter<'_> {
             capabilities = capabilities.with_dependencies();
         }
         if requirements.requires_containment() {
-            capabilities = capabilities.with_containment();
+            capabilities = capabilities.with_promotion_under_ticket();
         }
         Ok(capabilities)
     }
@@ -2637,6 +2637,7 @@ mod tests {
         let edit = BackendEdit::SetTicketContainer {
             ticket: address("42"),
             container: address("9"),
+            container_class: crate::domain::item_class::ItemClass::Ticket,
         };
         assert_eq!(
             adapter.apply_edit(&edit).unwrap(),

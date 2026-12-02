@@ -1,13 +1,11 @@
-use std::collections::BTreeMap;
-
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::links::{BlocksType, IssueLink, LinkRelationship};
 use super::priority::{NativePriority, Priorities};
 use super::{
-    ISSUE_FIELDS, Issue, IssueClass, IssueRef, JiraAdapter, Target, bound_body, error_detail,
-    is_positive_integer, project_from_key,
+    ISSUE_FIELDS, Issue, IssueClass, IssueRef, JiraAdapter, Parent, Target, bound_body,
+    error_detail,
 };
 use super::{twg_failure, unsupported};
 use crate::domain::backend_kind::BackendKind;
@@ -223,64 +221,13 @@ impl JiraAdapter<'_> {
         issue_key: &str,
         linked: &IssueRef,
     ) -> Result<BackendItemIdentity, AdapterReadError> {
-        if !is_positive_integer(&linked.id)
-            || !project_from_key(&linked.key).is_some_and(|project| {
-                project.starts_with(|ch: char| ch.is_ascii_alphabetic())
-                    && project
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            })
-        {
+        if !linked.has_valid_identity() {
             return Err(unsupported(
                 issue_key,
                 "issue link or parent has an invalid Jira identity",
             ));
         }
         Ok(self.identity(&linked.id, linked.key.clone()))
-    }
-
-    fn confirm_empty_parents(&self, targets: &[Target<'_>]) -> Result<(), AdapterReadError> {
-        let Some(first) = targets.first() else {
-            return Ok(());
-        };
-        let ids = targets
-            .iter()
-            .map(|target| target.issue_id)
-            .collect::<Vec<_>>()
-            .join(", ");
-        // Bulk fetch can leave out parent. Confirm absence before clearing Containment.
-        let jql = format!(
-            "project = \"{}\" AND id IN ({ids}) AND parent IS EMPTY",
-            self.config.project()
-        );
-        let found = self.query::<IssueRef>(first.issue_key(), &jql, targets.len(), "key")?;
-        let mut by_id = BTreeMap::new();
-        for issue in &found {
-            if by_id
-                .insert(issue.id.as_str(), issue.key.as_str())
-                .is_some()
-            {
-                return Err(unsupported(
-                    first.issue_key(),
-                    "duplicate issue in parent check",
-                ));
-            }
-        }
-        for target in targets {
-            if by_id.remove(target.issue_id) != Some(target.issue_key()) {
-                return Err(unsupported(
-                    target.issue_key(),
-                    "bulk reply omitted parent and Jira did not confirm it is empty",
-                ));
-            }
-        }
-        if !by_id.is_empty() {
-            return Err(unsupported(
-                first.issue_key(),
-                "parent check returned an unexpected issue",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -388,20 +335,8 @@ struct PullIssue {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     priority: Option<NativePriority>,
     issuelinks: Vec<IssueLink>,
-    #[serde(default, deserialize_with = "present_parent")]
+    #[serde(default)]
     parent: Parent,
-}
-
-#[derive(Default)]
-enum Parent {
-    #[default]
-    Omitted,
-    Empty,
-    Issue(IssueRef),
-}
-
-fn present_parent<'de, D: Deserializer<'de>>(input: D) -> Result<Parent, D::Error> {
-    Option::deserialize(input).map(|parent| parent.map_or(Parent::Empty, Parent::Issue))
 }
 
 fn complete_counts(counts: &Value, count: usize) -> bool {

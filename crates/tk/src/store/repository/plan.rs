@@ -319,7 +319,7 @@ mod tests {
                 body: String::new(),
                 status: Lifecycle::Done,
             },
-            PromotionCapabilities::all(),
+            &PromotionCapabilities::all(),
             "2026-05-12T00:00:00.000Z",
         )
         .unwrap();

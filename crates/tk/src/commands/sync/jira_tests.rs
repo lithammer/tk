@@ -11,6 +11,7 @@ use crate::store::testing::{
     insert_fixture_mutation, insert_fixture_remote, item_count, mutation_count, state_of,
 };
 
+mod containment;
 mod dependencies;
 
 const SITE: &str = "example.atlassian.net";

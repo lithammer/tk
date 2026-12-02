@@ -1,8 +1,8 @@
 use serde::Deserialize;
 
 use super::{
-    IssueRef, JiraAdapter, Target, decode_native_reply, error_detail, is_positive_integer, moved,
-    twg_failure, unsupported,
+    IssueRef, IssueRefMatch, JiraAdapter, Target, decode_native_reply, error_detail,
+    is_positive_integer, moved, twg_failure, unsupported,
 };
 use crate::remote::adapter::AdapterReadError;
 
@@ -115,20 +115,21 @@ impl BlocksType {
                 continue;
             };
             let other = relationship.peer();
-            if other.id != blocking.issue_id && other.key != blocking.issue_key() {
-                continue;
-            }
-            if other.key != blocking.issue_key() {
-                return Err(moved(blocking.issue_key(), &other.key, project));
-            }
-            if other.id != blocking.issue_id {
-                return Err(unsupported(
-                    key,
-                    format!(
-                        "link has a different numeric issue ID for {}",
-                        blocking.issue_key()
-                    ),
-                ));
+            match other.match_target(blocking) {
+                IssueRefMatch::Same => {}
+                IssueRefMatch::Other => continue,
+                IssueRefMatch::KeyChanged => {
+                    return Err(moved(blocking.issue_key(), &other.key, project));
+                }
+                IssueRefMatch::IdChanged => {
+                    return Err(unsupported(
+                        key,
+                        format!(
+                            "link has a different numeric issue ID for {}",
+                            blocking.issue_key()
+                        ),
+                    ));
+                }
             }
             if !is_blocks || !matches!(relationship, LinkRelationship::BlockedBy(_)) {
                 continue;

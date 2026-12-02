@@ -69,7 +69,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         expected,
         &mut *deps.rng,
         &adopted,
-        capabilities,
+        &capabilities,
         &now,
     )
     .map_err(adopt_store_error)?;
@@ -245,7 +245,9 @@ fn readopt_refusal(
                     readopt_display_id(blocking, item_id, backend_display_id)
                 );
             }
-            RelationshipFinding::ContainmentNotRepresentable { ticket, container } => {
+            RelationshipFinding::ContainmentNotRepresentable {
+                ticket, container, ..
+            } => {
                 let _ = write!(
                     body,
                     "{} is held by {}, and the {backend_kind} Backend cannot represent Containment",
@@ -899,6 +901,7 @@ mod tests {
                 RelationshipFinding::ContainmentNotRepresentable {
                     ticket: item("stable", "gh-42", ItemClass::Ticket),
                     container: item("parent", "gh-9", ItemClass::Epic),
+                    reason: crate::domain::relationship_plan::ContainmentRejection::Unsupported,
                 },
             ],
         });

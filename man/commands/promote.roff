@@ -8,7 +8,14 @@ Operation. Promotion preflight rejects the whole operation before any Backend
 write when its Item classes, Ticket Kinds, Dependencies, or Containment
 cannot be represented.
 .PP
-Jira Promotion creates standalone Tasks, Bugs, and Epics. To send a
-Priority, tk must verify the project's current ranking from existing Jira
-issues. Effort stays local. For a locally done Item, tk creates the issue,
-then closes it through the configured Done target.
+Jira Promotion creates Tasks, Bugs, and Epics. A promoted Ticket can join
+an existing or newly promoted Epic in the same project. When a Local
+Container becomes Jira-bound, Promotion queues supported parent changes
+for the Jira Tickets it already holds in tk. See
+.B tk sync
+for supported parent changes. If Promotion would need to create a
+Sub-task, preflight refuses the whole operation.
+.PP
+To send a Priority, tk must verify the project's current ranking from
+existing Jira issues. Effort stays local. For a locally done Item, tk
+creates the issue, then closes it through the configured Done target.

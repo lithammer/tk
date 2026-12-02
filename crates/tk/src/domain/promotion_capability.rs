@@ -75,13 +75,11 @@ impl TicketKinds {
     }
 }
 
-/// The exhaustive facet set shared by requirements and resolved capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PromotionFacets {
     item_classes: ItemClasses,
     ticket_kinds: TicketKinds,
     dependencies: bool,
-    containment: bool,
 }
 
 impl PromotionFacets {
@@ -89,13 +87,11 @@ impl PromotionFacets {
         item_classes: ItemClasses::NONE,
         ticket_kinds: TicketKinds::NONE,
         dependencies: false,
-        containment: false,
     };
     const ALL: Self = Self {
         item_classes: ItemClasses::ALL,
         ticket_kinds: TicketKinds::ALL,
         dependencies: true,
-        containment: true,
     };
 
     fn with_item_class(mut self, class: ItemClass) -> Self {
@@ -112,11 +108,6 @@ impl PromotionFacets {
         self.dependencies = true;
         self
     }
-
-    fn with_containment(mut self) -> Self {
-        self.containment = true;
-        self
-    }
 }
 
 /// The Backend capability facets one Promotion graph requires.
@@ -124,9 +115,30 @@ impl PromotionFacets {
 /// Pure graph analysis derives this value without contacting the Backend. The
 /// Adapter resolves it before the Promotion planner runs; only
 /// repository-specific facets need a Backend read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromotionRequirements {
     facets: PromotionFacets,
+    pub(crate) containment: Option<Vec<ContainmentCheck>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContainmentCheck {
+    pub ticket: ContainmentEndpoint,
+    pub container: ContainmentEndpoint,
+    pub promotes_ticket: bool,
+}
+
+impl ContainmentCheck {
+    pub(crate) fn promotes_under_ticket(&self) -> bool {
+        self.promotes_ticket && self.container.class == ItemClass::Ticket
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContainmentEndpoint {
+    pub class: ItemClass,
+    pub display_id: String,
+    pub backend_key: Option<String>,
 }
 
 impl PromotionRequirements {
@@ -135,6 +147,7 @@ impl PromotionRequirements {
     pub fn none() -> Self {
         Self {
             facets: PromotionFacets::NONE,
+            containment: None,
         }
     }
 
@@ -159,49 +172,51 @@ impl PromotionRequirements {
         self
     }
 
-    /// Add the Containment facet.
+    /// Require Containment support without naming a pair to check.
     #[must_use]
     pub fn with_containment(mut self) -> Self {
-        self.facets = self.facets.with_containment();
+        self.containment.get_or_insert_with(Vec::new);
         self
     }
 
     /// Whether the Promotion requires the given Item Class facet.
     #[must_use]
-    pub fn requires_item_class(self, class: ItemClass) -> bool {
+    pub fn requires_item_class(&self, class: ItemClass) -> bool {
         self.facets.item_classes.allows(class)
     }
 
     /// Whether the Promotion requires the given Ticket Kind facet.
     #[must_use]
-    pub fn requires_ticket_kind(self, kind: TicketKind) -> bool {
+    pub fn requires_ticket_kind(&self, kind: TicketKind) -> bool {
         self.facets.ticket_kinds.allows(kind)
     }
 
     /// Whether the Promotion requires the Dependency facet.
     #[must_use]
-    pub fn requires_dependencies(self) -> bool {
+    pub fn requires_dependencies(&self) -> bool {
         self.facets.dependencies
     }
 
     /// Whether the Promotion requires the Containment facet.
     #[must_use]
-    pub fn requires_containment(self) -> bool {
-        self.facets.containment
+    pub fn requires_containment(&self) -> bool {
+        self.containment.is_some()
     }
 }
 
-/// The Promotion facets a Backend Adapter has resolved: which Item Classes and
-/// Ticket Kinds it can create, whether it can represent a Dependency, and
-/// whether it can represent Containment.
-///
-/// Facets are queried by typed value (`can_create_item_class`,
-/// `can_create_ticket_kind`) rather than as a collection callers index
-/// themselves, so a caller asks the typed question directly and the enum
-/// variant, not an integer, selects the answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the Backend can create and which relationships it can write.
+/// A Backend can limit Containment to the pairs it checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromotionCapabilities {
     facets: PromotionFacets,
+    containment: ContainmentSupport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ContainmentSupport {
+    None,
+    Attach(Option<Vec<ContainmentCheck>>),
+    PromoteUnderTicket,
 }
 
 impl PromotionCapabilities {
@@ -210,6 +225,7 @@ impl PromotionCapabilities {
     pub fn none() -> Self {
         Self {
             facets: PromotionFacets::NONE,
+            containment: ContainmentSupport::None,
         }
     }
 
@@ -222,6 +238,7 @@ impl PromotionCapabilities {
     pub fn all() -> Self {
         Self {
             facets: PromotionFacets::ALL,
+            containment: ContainmentSupport::PromoteUnderTicket,
         }
     }
 
@@ -246,11 +263,26 @@ impl PromotionCapabilities {
         self
     }
 
-    /// Mark Containment as representable on this Backend.
+    /// Allow attachments, including new Tickets under Epics.
     #[must_use]
     pub fn with_containment(mut self) -> Self {
-        self.facets = self.facets.with_containment();
+        if self.containment == ContainmentSupport::None {
+            self.containment = ContainmentSupport::Attach(None);
+        }
         self
+    }
+
+    /// Allow Containment, including Promotion under a Ticket.
+    #[must_use]
+    pub fn with_promotion_under_ticket(mut self) -> Self {
+        self.containment = ContainmentSupport::PromoteUnderTicket;
+        self
+    }
+
+    /// Whether Promotion can create a Ticket held by another Backend Ticket.
+    #[must_use]
+    pub fn can_promote_under_ticket(&self) -> bool {
+        self.containment == ContainmentSupport::PromoteUnderTicket
     }
 
     /// Whether Promotion can create the given Item Class on this Backend.
@@ -274,7 +306,22 @@ impl PromotionCapabilities {
     /// Whether Promotion can represent Containment on this Backend.
     #[must_use]
     pub fn can_represent_containment(&self) -> bool {
-        self.facets.containment
+        self.containment != ContainmentSupport::None
+    }
+
+    pub(crate) fn with_checked_containment(mut self, checks: Vec<ContainmentCheck>) -> Self {
+        self.containment = ContainmentSupport::Attach(Some(checks));
+        self
+    }
+
+    pub(crate) fn accepts_containment(&self, check: &ContainmentCheck) -> bool {
+        // Re-Adopt reads the graph again inside the Store transaction. A
+        // changed pair needs a fresh Jira check.
+        match &self.containment {
+            ContainmentSupport::None => false,
+            ContainmentSupport::Attach(Some(checks)) => checks.contains(check),
+            ContainmentSupport::Attach(None) | ContainmentSupport::PromoteUnderTicket => true,
+        }
     }
 }
 

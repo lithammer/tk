@@ -26,6 +26,7 @@ use crate::domain::item_class::ItemClass;
 use crate::domain::mutation_state::MutationState;
 use crate::domain::promotion_graph::{GraphItem, PromotionGraph};
 use crate::domain::promotion_plan::PromotionPlan;
+use crate::domain::relationship_plan::ContainmentRejection;
 use crate::promotion::plan::{PromotionFinding, plan_promotion, promotion_requirements};
 use crate::remote::adapter::{Adapter, AdapterReadError};
 use crate::remote::factory;
@@ -533,7 +534,7 @@ fn promote(
     let capabilities = adapter
         .resolve_promotion_capabilities(requirements)
         .map_err(capability_error)?;
-    let plan = plan_promotion(&graph, capabilities, backend)
+    let plan = plan_promotion(&graph, &capabilities, backend)
         .map_err(|findings| refusal(&target.display_id, &findings, backend))?;
 
     let captured = capture_promotion_mappings(&graph, &plan);
@@ -906,7 +907,27 @@ fn render_finding(finding: &PromotionFinding, backend: BackendKind) -> String {
             "{} depends on {}, and the {backend} Backend cannot represent a Dependency under Promotion.",
             blocked.display_id, blocking.display_id
         ),
-        PromotionFinding::ContainmentNotRepresentable { ticket, container } => format!(
+        PromotionFinding::ContainmentNotRepresentable {
+            ticket,
+            container,
+            reason: ContainmentRejection::NestedTicketCreation,
+        } => {
+            let child = match backend {
+                BackendKind::Github => "GitHub sub-issue",
+                BackendKind::Jira => "Jira Sub-task",
+            };
+            format!(
+                "{ticket} is held by {container}. Promoting it there would create a {child}. \
+                 Move {ticket} under an Epic or run 'tk update {ticket} --no-parent' before promoting it.",
+                ticket = ticket.display_id,
+                container = container.display_id,
+            )
+        }
+        PromotionFinding::ContainmentNotRepresentable {
+            ticket,
+            container,
+            reason: ContainmentRejection::Unsupported,
+        } => format!(
             "{} is held by {}, and the {backend} Backend cannot represent Containment under Promotion.",
             ticket.display_id, container.display_id
         ),
@@ -2478,6 +2499,7 @@ mod tests {
             PromotionFinding::ContainmentNotRepresentable {
                 ticket: item_ref("tk-2"),
                 container: item_ref("tk-1"),
+                reason: ContainmentRejection::Unsupported,
             },
         ];
 

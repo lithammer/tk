@@ -42,12 +42,27 @@ check those settings in Jira and retry.
 Sync reads back the link after a write. If Jira already shows the requested
 Dependency change, sync records it as applied without another write. If a
 queued change finds duplicate links, leave one matching link in Jira and
-retry. After a lost TWG write response and a failed link read, the Mutation
-keeps its prior state. Retry
-.B tk sync
-to check the link again.
+retry.
 .PP
-Sync stops at Jira Containment Mutations.
+Jira sync can set or clear the Epic parent of a Task, Story, or Bug. It can
+also move an existing Sub-task to another Task, Story, or Bug in the same
+project. When the Ticket and its current Container are Jira-bound,
+.B "tk update TICKET \-\-no-parent"
+queues a clear. Moving that Ticket under a Local Container does the same.
+.PP
+If an edit would require changing the issue type, sync stops at that
+Mutation. Use
+.B tk update
+to queue a supported parent change, then run
+.B "tk sync \-\-skip MUTATION-ID"
+with the failed Mutation's sequence. If Jira already shows the requested
+parent, sync marks the edit applied without writing. After a write, sync
+checks the parent again.
+.PP
+After a lost TWG write response and a failed read-back, a Jira Dependency
+or Containment Mutation keeps its prior state. Retry
+.B tk sync
+to check Jira again.
 .PP
 Pull also brings in the Backend's Dependencies between Items bound to it: it
 adds the ones the Backend lists and removes the ones it no longer does, except

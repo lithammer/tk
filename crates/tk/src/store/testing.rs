@@ -414,7 +414,7 @@ pub fn commit_promotion(conn: &mut Connection, id: &str) {
         crate::store::promotion::read_graph(conn, id, false).expect("read the Promotion graph");
     let plan = crate::promotion::plan::plan_promotion(
         &graph,
-        PromotionCapabilities::all(),
+        &PromotionCapabilities::all(),
         BackendKind::Github,
     )
     .expect("a promotable fixture");
