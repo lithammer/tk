@@ -47,7 +47,7 @@ impl JiraAdapter<'_> {
             }
             "Jira still reports an open issue after the transition".to_owned()
         } else {
-            let reply = decode_native_reply::<Value>(key, "transition", &output);
+            let reply = decode_native_reply::<Value>(key, "jira.workitem.transition", &output);
             let error = reply
                 .ok()
                 .filter(|reply| self.matches_transition_target(target, &reply.request))
@@ -82,7 +82,8 @@ impl JiraAdapter<'_> {
         if !output.succeeded() {
             return Err(twg_failure(key, &output).into());
         }
-        let reply = decode_native_reply::<AvailableTransitions>(key, "transition", &output)?;
+        let reply =
+            decode_native_reply::<AvailableTransitions>(key, "jira.workitem.transition", &output)?;
         if !self.matches_transition_target(target, &reply.request) {
             return Err(unsupported(
                 key,

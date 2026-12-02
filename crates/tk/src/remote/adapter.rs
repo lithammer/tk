@@ -57,10 +57,8 @@ pub trait Adapter {
     /// and no extras. A failure prevents any refresh from being merged.
     fn pull(&mut self, items: &[BackendItemIdentity]) -> Result<BackendPull, AdapterReadError>;
 
-    /// Inspect one Backend object for Promotion recovery.
-    ///
-    /// This narrow read returns canonical identity, content, and Ticket Kind.
-    /// It does not map the Backend object's Lifecycle.
+    /// Resolve a candidate's key to its canonical identity and read the
+    /// title, body, and classification for Promotion Reconciliation.
     fn inspect_item(&mut self, key: &str) -> Result<BackendItemInspection, AdapterReadError>;
 
     /// Apply one non-Promotion Mutation to an existing Backend object.
@@ -68,12 +66,6 @@ pub trait Adapter {
     /// The engine records outcomes on the Mutation (ADR-0009). An
     /// [`ApplyError`] leaves its state as it was before Apply.
     fn apply_edit(&mut self, edit: &BackendEdit) -> Result<BackendEditOutcome, ApplyError>;
-
-    /// Refuse unsupported Promotions before either promote or retry can
-    /// write to the Mutation Log.
-    fn check_promotion_support(&self) -> Result<(), AdapterReadError> {
-        Ok(())
-    }
 
     /// Apply one Promotion by creating a new Backend object.
     ///

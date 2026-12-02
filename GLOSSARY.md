@@ -700,17 +700,20 @@ _Avoid_: ticket, tickets
 - A failed edit or certified-no-effect creation keeps a **Mutation Failure**
   and is retried by the next sync. An `applying` creation is never retried
   automatically.
-- **Promotion Reconciliation** and **Promotion Retry** resolve nonterminal
-  Promotions explicitly. Recovery cannot pass an earlier `pending`, `failed`,
-  or `applying` **Mutation** in global **Mutation Sequence** order.
+- **Promotion Reconciliation** binds an `applying` **Promotion** to a
+  confirmed Backend identity. **Promotion Retry** returns an `applying`
+  **Promotion** to `pending` and runs sync. Retry also resumes a `pending`
+  **Promotion**. Both require earlier `pending`, `failed`, or `applying`
+  **Mutations** to resolve first in **Mutation Sequence** order.
 - Exact **Promotion Reconciliation** requires the inspected Backend title and
-  body to match the retained Promotion snapshot. Forced reconciliation binds
-  the confirmed Backend identity and appends current local title and body as
-  convergence intent in the same **Promotion Operation**.
+  body to match the retained **Promotion** snapshot. On a content mismatch,
+  forced reconciliation binds the confirmed Backend identity and queues the
+  current local title and body in the same **Promotion Operation**.
 - **Promotion Reconciliation** refuses a Backend identity another **Item**
-  already holds, with or without force.
-- Backend status is authoritative after reconciliation. The nested sync may
-  import a closed Backend object as a `done` Item.
+  owns, including a **Former Backend Identity**.
+- After reconciliation, **Backend Pull** can mark an open local **Item**
+  done if the Backend object is closed. For an **Item** already done locally,
+  tk runs its queued close.
 - **Promotion Cancellation** withdraws the whole **Promotion Operation** the
   named item's **Promotion** belongs to, not one **Mutation**.
 - Any unresolved **Promotion** may be cancelled. A `pending` or `failed` one

@@ -21,7 +21,7 @@ use thiserror::Error;
 use crate::domain::backend_binding::BackendBinding;
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemIdentity,
+    AdoptedItem, BackendCreate, BackendEdit, BackendItemClassification, BackendItemIdentity,
     BackendItemRefresh, BackendOperation, BackendTicketFields, PullBindingObservation,
 };
 use crate::domain::backend_outcome::{
@@ -300,9 +300,10 @@ pub fn adopt_backend_item(
         tx.commit()?;
         return Ok(AdoptOutcome::Readopted(report));
     }
-    let ticket_kind = match adopted.class {
-        AdoptionClass::TicketKindOnly(kind) | AdoptionClass::Ticket(kind) => kind,
-        AdoptionClass::Epic => {
+    let ticket_kind = match adopted.classification {
+        BackendItemClassification::TicketKindOnly(kind)
+        | BackendItemClassification::Ticket(kind) => kind,
+        BackendItemClassification::Epic => {
             return Err(AdoptStoreError::UnknownBackendEpic(
                 adopted.identity.display_id.clone(),
             ));
@@ -404,17 +405,10 @@ fn readopt_backend_item(
         params![item_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    let ticket_kind = match (item_class, adopted.class) {
-        (ItemClass::Ticket, AdoptionClass::TicketKindOnly(kind) | AdoptionClass::Ticket(kind)) => {
-            Some(kind)
-        }
-        (ItemClass::Epic, AdoptionClass::TicketKindOnly(_) | AdoptionClass::Epic) => None,
-        _ => {
-            return Err(AdoptStoreError::BackendClassChanged(
-                adopted.identity.display_id.clone(),
-            ));
-        }
-    };
+    let ticket_kind = adopted
+        .classification
+        .ticket_kind_for(item_class)
+        .map_err(|_| AdoptStoreError::BackendClassChanged(adopted.identity.display_id.clone()))?;
     let backend_display_id = &adopted.identity.display_id;
 
     // Re-Adopt would leave a Pending Promotion without a Local Item to bind
@@ -2756,7 +2750,7 @@ mod tests {
                 backend_key: backend_key.into(),
                 display_id: display_id.into(),
             },
-            class: AdoptionClass::TicketKindOnly(TicketKind::Task),
+            classification: BackendItemClassification::TicketKindOnly(TicketKind::Task),
             title: title.into(),
             body: "Body".into(),
             status,

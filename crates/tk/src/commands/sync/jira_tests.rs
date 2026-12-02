@@ -123,10 +123,6 @@ fn class_drift_and_moved_done_endpoints_stop_the_merge() {
         let mut h = Harness::new(&dir, &store);
         expect_start(&h, &store);
         expect_bulk(&h, &["1"], batch(&["1"], vec![observed]), 0);
-        if case != "class" {
-            expect_metadata(&h, "1", true);
-            expect_ranking(&h, RANK_ORDER);
-        }
 
         sync_fails(&mut h, expected);
         assert!(h.err().contains("tk detach"), "{}", h.err());
@@ -192,8 +188,6 @@ fn sync_reports_skipped_relationships_before_an_unavailable_edit() {
     expect_start(&h, &store);
     let ids = ["1", "2"];
     expect_bulk(&h, &ids, batch(&ids, vec![child, issue("2", false)]), 0);
-    expect_metadata(&h, "1", true);
-    expect_ranking(&h, RANK_ORDER);
 
     let unavailable = "tk sync: this Jira edit is unavailable in this build";
     sync_fails(&mut h, unavailable);

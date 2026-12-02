@@ -1,8 +1,7 @@
-use std::io::Write as _;
-
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::fields::{FieldsInput, FieldsInputError};
 use super::priority::NativePriority;
 use super::{
     ISSUE_FIELDS, Issue, JiraAdapter, Target, bound_body, decode_native_reply, error_detail,
@@ -18,11 +17,6 @@ use crate::proc::{ProcError, RunOutput};
 use crate::remote::adapter::{AdapterReadError, ApplyError};
 
 mod close;
-
-// Leave room for Windows command-line quoting, the executable path, and flags.
-const INLINE_FIELDS_LIMIT: usize = 12 * 1024;
-const FILE_FIELDS_LIMIT: usize = 256 * 1024;
-const MIN_FIELDS_JSON_INPUT_PATCH: u32 = 8;
 
 impl JiraAdapter<'_> {
     pub(super) fn apply_issue_edit(
@@ -80,37 +74,10 @@ impl JiraAdapter<'_> {
         }
         let payload = serde_json::to_string(&fields).expect("Jira fields serialize as JSON");
         self.check_edit_target(target, class)?;
-        let output = if payload.len() <= INLINE_FIELDS_LIMIT {
-            self.run_workitem(&["update", "--id", target.issue_id, "--fields-json", &payload])?
-        } else {
-            if payload.len() > FILE_FIELDS_LIMIT {
-                return Err(invalid_content(
-                    target,
-                    "the Jira field payload exceeds TWG's 256 KiB limit",
-                ));
-            }
-            if twg_patch < MIN_FIELDS_JSON_INPUT_PATCH {
-                return Err(EditError::Command(ApplyError::Preparation(format!(
-                    "{}: this body needs TWG 1.4.8 or later in the 1.4 series. Update TWG and retry.",
-                    target.issue_key()
-                ))));
-            }
-            let mut file =
-                tempfile::NamedTempFile::new().map_err(|error| edit_file_error(target, error))?;
-            file.write_all(payload.as_bytes())
-                .map_err(|error| edit_file_error(target, error))?;
-            let path = file
-                .path()
-                .to_str()
-                .ok_or_else(|| edit_file_error(target, "the temporary path is not UTF-8"))?;
-            self.run_workitem(&[
-                "update",
-                "--id",
-                target.issue_id,
-                "--fields-json-input",
-                path,
-            ])?
-        };
+        let input = FieldsInput::new(payload, twg_patch)
+            .map_err(|error| edit_fields_error(target, &error))?;
+        let [flag, value] = input.args();
+        let output = self.run_workitem(&["update", "--id", target.issue_id, flag, value])?;
         let expected: Vec<_> = fields.keys().map(String::as_str).collect();
         self.confirm_update(target, &output, &expected)
     }
@@ -215,7 +182,7 @@ impl JiraAdapter<'_> {
         fields: &[&str],
     ) -> Result<(), AdapterReadError> {
         let key = target.issue_key();
-        let reply = decode_native_reply::<Value>(key, "update", output)?;
+        let reply = decode_native_reply::<Value>(key, "jira.workitem.update", output)?;
         if let Some(error) = &reply.error {
             return Err(unsupported(key, error_detail(error)));
         }
@@ -297,11 +264,14 @@ fn invalid_content(target: Target<'_>, detail: &str) -> EditError {
     ))
 }
 
-fn edit_file_error(target: Target<'_>, error: impl std::fmt::Display) -> EditError {
-    EditError::Command(ApplyError::Preparation(format!(
-        "{}: could not prepare the Jira field payload ({error})",
-        target.issue_key()
-    )))
+fn edit_fields_error(target: Target<'_>, error: &FieldsInputError) -> EditError {
+    match error {
+        FieldsInputError::TooLarge => invalid_content(target, &error.to_string()),
+        _ => EditError::Command(ApplyError::Preparation(format!(
+            "{}: {error}",
+            target.issue_key()
+        ))),
+    }
 }
 
 enum EditError {

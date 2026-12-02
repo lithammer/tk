@@ -224,9 +224,7 @@ pub fn plan_promotion(
 
     let mut mutations = promotions;
     mutations.extend(relationship_mutations);
-    // A Promotion creates an open backend object, so a locally active or
-    // closed Item needs its status pushed after creation. The Closing Reason
-    // is a Local Field and never travels.
+    // Closes need Backend identities from the creation Mutations.
     mutations.extend(statuses);
     Ok(PromotionPlan { mutations })
 }

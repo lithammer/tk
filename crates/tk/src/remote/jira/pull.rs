@@ -39,16 +39,28 @@ impl JiraAdapter<'_> {
         for targets in targets.chunks(BATCH_SIZE) {
             observed.extend(self.read_batch(targets)?);
         }
-        let mut tickets: Vec<_> = observed
-            .iter()
-            .filter(|item| item.ticket.is_some())
-            .collect();
-        tickets.sort_by_key(|item| item.status == Lifecycle::Done);
-        let candidates: Vec<_> = tickets
-            .into_iter()
-            .map(|item| (item.target.issue_key(), item.target.issue_id))
-            .collect();
-        let priorities = self.read_priorities(&candidates)?;
+        let needs_ranking = observed.iter().any(|item| {
+            item.ticket
+                .as_ref()
+                .is_some_and(|ticket| ticket.priority.is_some())
+        });
+        let priorities = if needs_ranking {
+            let mut tickets: Vec<_> = observed
+                .iter()
+                .filter(|item| item.ticket.is_some())
+                .collect();
+            tickets.sort_by_key(|item| item.status == Lifecycle::Done);
+            let candidates: Vec<_> = tickets
+                .into_iter()
+                .map(|item| (item.target.issue_key(), item.target.issue_id))
+                .collect();
+            let (&first, remaining) = candidates
+                .split_first()
+                .expect("a native Priority comes from a Ticket");
+            Some(self.read_priorities(first, remaining)?)
+        } else {
+            None
+        };
         let pulled = observed
             .into_iter()
             .map(|item| item.into_pull_item(priorities.as_ref()))
@@ -314,9 +326,12 @@ impl Observation<'_> {
         priorities: Option<&Priorities>,
     ) -> Result<BackendPullItem, AdapterReadError> {
         let (ticket_kind, ticket_fields, container) = if let Some(ticket) = self.ticket {
-            let priority = priorities
-                .expect("Pull reads Priority ranks when it observes a Ticket")
-                .map(self.target.issue_key(), ticket.priority.as_ref())?;
+            let priority = match ticket.priority.as_ref() {
+                Some(priority) => priorities
+                    .expect("Pull reads ranks when it observes a native Priority")
+                    .map(self.target.issue_key(), priority)?,
+                None => None,
+            };
             (
                 Some(ticket.kind),
                 Some(BackendTicketFields {

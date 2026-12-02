@@ -7,3 +7,8 @@ includes the Local Tickets an Epic or Ticket holds directly in the same Promotio
 Operation. Promotion preflight rejects the whole operation before any Backend
 write when its Item classes, Ticket Kinds, Dependencies, or Containment
 cannot be represented.
+.PP
+Jira Promotion creates standalone Tasks, Bugs, and Epics. To send a
+Priority, tk must verify the project's current ranking from existing Jira
+issues. Effort stays local. For a locally done Item, tk creates the issue,
+then closes it through the configured Done target.

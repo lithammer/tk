@@ -29,22 +29,18 @@ impl std::fmt::Display for BackendItemIdentity {
     }
 }
 
-/// Canonical Backend identity and content observed while recovering a
-/// Promotion whose creation outcome was indeterminate.
+/// A candidate Backend object for Promotion Reconciliation.
 ///
-/// The Backend Adapter owns canonicalizing the Backend key and Display ID;
-/// recovery workflows use the returned identity to bind the Pending
-/// Promotion and the title/body to reconcile the local item.
+/// Reconciliation checks the classification against the target Item and
+/// compares the exact title and body with the retained Promotion snapshot.
+/// A forced content edit uses the current local title and body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendItemInspection {
     /// Canonical identity assigned by the Backend Adapter.
     pub identity: BackendItemIdentity,
-    /// Current Backend title observed during inspection.
     pub title: String,
-    /// Current Backend body observed during inspection.
     pub body: String,
-    /// Ticket Kind mapped from the Backend representation.
-    pub ticket_kind: TicketKind,
+    pub classification: BackendItemClassification,
 }
 
 /// An ordinary Mutation applied to objects that already exist remotely.
@@ -121,7 +117,7 @@ pub enum BackendOperation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdoptedItem {
     pub identity: BackendItemIdentity,
-    pub class: AdoptionClass,
+    pub classification: BackendItemClassification,
     pub title: String,
     pub body: String,
     /// Backend Lifecycle: the only Item Status axis an Adapter observes
@@ -130,11 +126,24 @@ pub struct AdoptedItem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdoptionClass {
-    /// Fresh Adopt creates a Ticket. Re-Adopt keeps the existing Item Class.
+pub enum BackendItemClassification {
+    /// The Adapter supplies a Ticket Kind. The Store keeps the existing Item Class.
     TicketKindOnly(TicketKind),
     Ticket(TicketKind),
     Epic,
+}
+
+impl BackendItemClassification {
+    /// A compatible Epic yields `Ok(None)`. A conflict returns the observed
+    /// Item Class in `Err`.
+    pub fn ticket_kind_for(self, existing: ItemClass) -> Result<Option<TicketKind>, ItemClass> {
+        match (existing, self) {
+            (ItemClass::Ticket, Self::Ticket(kind) | Self::TicketKindOnly(kind)) => Ok(Some(kind)),
+            (ItemClass::Epic, Self::Epic | Self::TicketKindOnly(_)) => Ok(None),
+            (ItemClass::Ticket, Self::Epic) => Err(ItemClass::Epic),
+            (ItemClass::Epic, Self::Ticket(_)) => Err(ItemClass::Ticket),
+        }
+    }
 }
 
 /// Backend-owned fields returned by one Backend Pull refresh.

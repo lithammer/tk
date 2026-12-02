@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::adapter::{Adapter, AdapterReadError, ApplyError};
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemIdentity,
+    AdoptedItem, BackendCreate, BackendEdit, BackendItemClassification, BackendItemIdentity,
     BackendItemInspection, BackendPull,
 };
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
@@ -20,12 +20,13 @@ use crate::proc::{ProcError, ProcRunner, RunOutput};
 
 mod adf;
 mod edit;
+mod fields;
 mod markdown;
 mod priority;
+mod promotion;
 mod pull;
 
 const ISSUE_FIELDS: &[&str] = &["summary", "description", "issuetype", "status", "project"];
-const PROMOTION_UNAVAILABLE: &str = "Jira Promotion is unavailable in this build";
 
 pub(super) struct JiraAdapter<'a> {
     config: JiraRemote,
@@ -52,18 +53,12 @@ impl Adapter for JiraAdapter<'_> {
 
     fn read_for_adopt(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError> {
         let issue = self.read_issue(input)?;
-        let class = issue
-            .class()?
-            .ticket_kind()
-            .map_or(AdoptionClass::Epic, AdoptionClass::Ticket);
+        let classification = issue.class()?.backend_classification();
         let status = issue.lifecycle()?;
         let body = body(&issue.key, issue.description.unwrap_or_default())?;
         Ok(AdoptedItem {
-            identity: BackendItemIdentity {
-                backend_key: self.backend_key(&issue.id),
-                display_id: issue.key,
-            },
-            class,
+            identity: self.identity(&issue.id, issue.key),
+            classification,
             title: issue.summary,
             body,
             status,
@@ -74,34 +69,23 @@ impl Adapter for JiraAdapter<'_> {
         self.pull_items(items)
     }
 
-    fn inspect_item(&mut self, _: &str) -> Result<BackendItemInspection, AdapterReadError> {
-        Err(AdapterReadError::Failed(
-            "Jira Promotion recovery is unavailable in this build".into(),
-        ))
+    fn inspect_item(&mut self, key: &str) -> Result<BackendItemInspection, AdapterReadError> {
+        self.inspect_promotion_candidate(key)
     }
 
     fn apply_edit(&mut self, edit: &BackendEdit) -> Result<BackendEditOutcome, ApplyError> {
         self.apply_issue_edit(edit)
     }
 
-    fn check_promotion_support(&self) -> Result<(), AdapterReadError> {
-        Err(AdapterReadError::Failed(PROMOTION_UNAVAILABLE.into()))
-    }
-
-    fn create_item(&mut self, _: &BackendCreate) -> BackendCreateOutcome {
-        BackendCreateOutcome::rejected(PROMOTION_UNAVAILABLE)
+    fn create_item(&mut self, create: &BackendCreate) -> BackendCreateOutcome {
+        self.create_issue(create)
     }
 
     fn resolve_promotion_capabilities(
         &mut self,
         requirements: PromotionRequirements,
     ) -> Result<PromotionCapabilities, AdapterReadError> {
-        if requirements == PromotionRequirements::none() {
-            return Ok(PromotionCapabilities::none());
-        }
-        Err(AdapterReadError::Failed(
-            "Jira Promotion and relationship delivery are unavailable in this build".into(),
-        ))
+        self.promotion_capabilities(requirements)
     }
 }
 
@@ -131,7 +115,7 @@ impl JiraAdapter<'_> {
         }
         if issue.key != key {
             return Err(fail(&format!(
-                "Jira returned a different issue key ({}); adopt it by its current key",
+                "Jira returned a different issue key ({}); use its current key",
                 issue.key
             )));
         }
@@ -171,8 +155,19 @@ impl JiraAdapter<'_> {
         format!("https://{}/rest/api/3/issue/{id}", self.config.site())
     }
 
+    fn identity(&self, id: &str, display_id: String) -> BackendItemIdentity {
+        BackendItemIdentity {
+            backend_key: self.backend_key(id),
+            display_id,
+        }
+    }
+
     fn run_workitem(&self, args: &[&str]) -> Result<RunOutput, ProcError> {
-        let mut argv = vec!["twg", "jira", "workitem"];
+        self.run_jira("workitem", args)
+    }
+
+    fn run_jira(&self, resource: &str, args: &[&str]) -> Result<RunOutput, ProcError> {
+        let mut argv = vec!["twg", "jira", resource];
         argv.extend_from_slice(args);
         argv.extend([
             "--site",
@@ -193,7 +188,7 @@ impl JiraAdapter<'_> {
         command: &str,
         output: &RunOutput,
     ) -> Result<Response<T>, AdapterReadError> {
-        let response = decode_native_reply(context, command, output)?;
+        let response = decode_native_reply(context, &format!("jira.workitem.{command}"), output)?;
         if response.request["site"] != self.config.site() {
             return Err(unsupported(
                 context,
@@ -340,7 +335,7 @@ fn decode_native_reply<T: DeserializeOwned>(
         }
     })?;
     if response.api_version != "v2"
-        || response.command != format!("jira.workitem.{command}")
+        || response.command != command
         || response.meta.source_mode != "native"
     {
         return Err(unsupported(
@@ -486,25 +481,16 @@ impl Issue {
     }
 
     fn class(&self) -> Result<IssueClass, AdapterReadError> {
-        let issue_type = &self.issuetype;
-        match (
-            issue_type.hierarchy_level,
-            issue_type.subtask,
-            issue_type.name.as_str(),
-        ) {
-            (-1, true, _) => Ok(IssueClass::Subtask),
-            (0, false, "Story" | "Task") => Ok(IssueClass::Standard(TicketKind::Task)),
-            (0, false, "Bug") => Ok(IssueClass::Standard(TicketKind::Bug)),
-            (1, false, "Epic") => Ok(IssueClass::Epic),
-            _ => Err(AdapterReadError::Failed(format!(
+        self.issuetype.class().ok_or_else(|| {
+            AdapterReadError::Failed(format!(
                 "{}: unsupported Jira issue type '{}'",
-                self.key, issue_type.name
-            ))),
-        }
+                self.key, self.issuetype.name
+            ))
+        })
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum IssueClass {
     Epic,
     Standard(TicketKind),
@@ -512,6 +498,13 @@ enum IssueClass {
 }
 
 impl IssueClass {
+    fn backend_classification(self) -> BackendItemClassification {
+        self.ticket_kind().map_or(
+            BackendItemClassification::Epic,
+            BackendItemClassification::Ticket,
+        )
+    }
+
     fn ticket_kind(self) -> Option<TicketKind> {
         match self {
             Self::Epic => None,
@@ -521,12 +514,24 @@ impl IssueClass {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IssueType {
     name: String,
     hierarchy_level: i32,
     subtask: bool,
+}
+
+impl IssueType {
+    fn class(&self) -> Option<IssueClass> {
+        match (self.hierarchy_level, self.subtask, self.name.as_str()) {
+            (-1, true, _) => Some(IssueClass::Subtask),
+            (0, false, "Story" | "Task") => Some(IssueClass::Standard(TicketKind::Task)),
+            (0, false, "Bug") => Some(IssueClass::Standard(TicketKind::Bug)),
+            (1, false, "Epic") => Some(IssueClass::Epic),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
