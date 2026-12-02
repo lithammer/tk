@@ -665,6 +665,38 @@ mod tests {
     }
 
     #[test]
+    fn jira_adopt_refuses_duplicate_links_with_different_destinations() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        let remote = jira_remote_args("example.atlassian.net", "PROJ");
+        local_command(&mut h, &store, &remote, Exit::Ok);
+
+        let description = json!({
+            "type": "doc",
+            "version": 1,
+            "content": [{
+                "type": "paragraph",
+                "content": [{
+                    "type": "text",
+                    "text": "Two links",
+                    "marks": [
+                        {"type": "link", "attrs": {"href": "https://example.test/first"}},
+                        {"type": "link", "attrs": {"href": "https://example.test/second"}}
+                    ]
+                }]
+            }]
+        });
+
+        let error = adopt_jira_issue(&mut h, &store, "PROJ-42", description, Exit::Failure);
+        assert!(
+            error.contains("unsupported Jira description content (duplicate text mark)"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn jira_readopt_keeps_the_detached_ticket_when_description_is_unsupported() {
         let store = TmpStore::new("repo");
         seed_store(&store);

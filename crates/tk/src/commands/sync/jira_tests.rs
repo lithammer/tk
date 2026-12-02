@@ -343,13 +343,17 @@ fn priority_clear_requires_valid_unset_evidence() {
 }
 
 #[test]
-fn invalid_adf_structure_stops_a_combined_edit_before_writing() {
+fn unrepresentable_jira_body_stops_a_combined_edit_before_writing() {
     for (markdown, diagnostic) in [
         ("> # Heading", "Jira blockquote cannot contain a heading"),
         (">", "Jira blockquote needs at least one block"),
         (
             "- lead\n\n  # Heading",
             "Jira listItem cannot contain a heading",
+        ),
+        (
+            "**&#32;marked&#32;**",
+            "body cannot round-trip between Markdown and Jira ADF",
         ),
     ] {
         let store = TmpStore::new("repo");
