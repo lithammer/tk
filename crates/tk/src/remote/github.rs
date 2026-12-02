@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, AdoptionClass, BackendCreate, BackendEdit, BackendItemIdentity,
+    AdoptedItem, BackendCreate, BackendEdit, BackendItemClassification, BackendItemIdentity,
     BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem, BackendTicketFields,
 };
 use crate::domain::backend_outcome::{
@@ -1090,7 +1090,7 @@ impl GhIssue {
         let status = self.lifecycle()?;
         Ok(AdoptedItem {
             identity,
-            class: AdoptionClass::TicketKindOnly(ticket_kind),
+            classification: BackendItemClassification::TicketKindOnly(ticket_kind),
             title: self.title,
             body: self.body,
             status,
@@ -1139,7 +1139,7 @@ impl GhIssue {
             identity,
             title: self.title,
             body: self.body,
-            ticket_kind,
+            classification: BackendItemClassification::TicketKindOnly(ticket_kind),
         }
     }
 }
@@ -2229,7 +2229,10 @@ mod tests {
         let s = adapter.read_for_adopt("42").unwrap();
         assert_eq!(s.identity.backend_key, "https://github.com/o/r/issues/42");
         assert_eq!(s.identity.display_id, "gh-42");
-        assert_eq!(s.class, AdoptionClass::TicketKindOnly(TicketKind::Task));
+        assert_eq!(
+            s.classification,
+            BackendItemClassification::TicketKindOnly(TicketKind::Task)
+        );
         assert_eq!(s.status, Lifecycle::Open);
         assert_eq!(s.title, "T42");
         runner.assert_all_consumed();

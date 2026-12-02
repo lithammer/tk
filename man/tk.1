@@ -1744,6 +1744,11 @@ includes the Local Tickets an Epic or Ticket holds directly in the same Promotio
 Operation. Promotion preflight rejects the whole operation before any Backend
 write when its Item classes, Ticket Kinds, Dependencies, or Containment
 cannot be represented.
+.PP
+Jira Promotion creates standalone Tasks, Bugs, and Epics. To send a
+Priority, tk must verify the project's current ranking from existing Jira
+issues. Effort stays local. For a locally done Item, tk creates the issue,
+then closes it through the configured Done target.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk promote reconcile"
@@ -1777,18 +1782,24 @@ Display ID or Alias of the Pending Promotion
 <\fIBACKEND\-KEY\fR>
 Backend\-native key or URL of the object to inspect
 .PP
-Recover a Promotion whose Backend creation outcome is indeterminate. tk
-inspects the candidate Backend object and by default requires its title and
-body to match the retained Promotion snapshot exactly.
+Recover a Promotion whose Backend creation outcome is indeterminate. By
+default, tk requires the candidate's title and body to match the retained
+Promotion snapshot exactly.
 .PP
+For Jira, give the issue key or its browse URL. The Markdown tk reads back
+can differ from the original even when the rendered text matches.
+.PP
+Use
 .B \-\-force
-accepts a content mismatch only after the operator confirms the candidate.
-The confirmed identity is attached atomically and current local title and body
-are queued to converge the Backend object. Normal Backend Pull remains
-authoritative for whether the Item is open or done after attachment. A Backend
-object another
-Item already tracks is refused with or without
-.BR \-\-force .
+only after confirming the candidate is the object this Promotion created.
+If the title or body differs, tk binds the candidate and queues the current
+local title and body in the same transaction.
+.PP
+tk refuses a candidate whose Backend identity or Display ID belongs to
+another Item. This includes Former Backend Identities and Aliases.
+.PP
+After binding, Backend Pull can mark an open local Item done if the Backend
+object is closed. For an Item already done locally, tk runs its queued close.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk promote retry"

@@ -2,20 +2,14 @@
 //! `tk promote`, the outbox commit that follows planning, and receipt
 //! application at the end of it (ADR-0035, ADR-0036).
 //!
-//! [`read_graph`] gathers the facts
-//! [`crate::domain::promotion_graph::PromotionGraph`] carries; the planner that
-//! reasons over them owns every decision.
+//! [`read_graph`] reads the Items and relationships the planner needs.
 //!
 //! [`commit_plan`] writes the planner's ordered
 //! [`crate::domain::promotion_plan::PromotionPlan`] to the Mutation Log outbox
-//! as one Promotion Operation, in the single local transaction ADR-0035
-//! requires before any Backend call.
+//! as one Promotion Operation before any Backend write (ADR-0035).
 //!
-//! [`apply_receipt`] runs inside the caller's open transaction — it
-//! takes a borrowed connection and neither begins nor commits one — so the
-//! conversion commits together with the Mutation Log state transition that
-//! records the Promotion as applied. No window exists in which a Mutation is
-//! `applied` while its Item is still Local.
+//! [`apply_receipt`] uses the caller's transaction so the Item's Binding and
+//! the Promotion's `applied` state commit together.
 //!
 //! After sync, [`unresolved_in_operation`] reports which Mutations in the
 //! Promotion Operation still await an outcome.
@@ -37,11 +31,11 @@ use thiserror::Error;
 
 use crate::domain::backend_binding::BackendBinding;
 use crate::domain::backend_kind::BackendKind;
-use crate::domain::backend_operation::BackendItemIdentity;
+use crate::domain::backend_operation::{BackendItemIdentity, BackendItemInspection};
 use crate::domain::binding_display_provenance::BindingDisplayProvenance;
 use crate::domain::dependency_rule::{self, DependencyClassification, DependencyRejection};
 use crate::domain::item_class::ItemClass;
-use crate::domain::mutation_payload::{ContentEdit, MutationPayload, Promotion};
+use crate::domain::mutation_payload::{ContentEdit, MutationPayload, Promotion, TitleBody};
 use crate::domain::mutation_state::MutationState;
 use crate::domain::mutation_type::MutationType;
 use crate::domain::origin::Origin;
@@ -197,6 +191,10 @@ pub enum CommitPlanError {
     Append(#[from] mutations::AppendError),
     #[error(transparent)]
     BackendCohort(#[from] crate::store::sync::BackendCohortError),
+    #[error(transparent)]
+    ReadGraph(#[from] ReadGraphError),
+    #[error("Items changed while preparing the Promotion. Retry 'tk promote'")]
+    GraphChanged,
     /// The configured Remote changed after Promotion preflight.
     #[error("Remote changed while preparing the Promotion; retry the command")]
     RemoteChanged {
@@ -205,26 +203,17 @@ pub enum CommitPlanError {
     },
 }
 
-/// Commit `plan` to the Mutation Log outbox as one Promotion Operation, in
-/// the single local transaction ADR-0035 requires before any Backend call: a
-/// process failure part-way through must leave no partial Promotion.
+/// Assign Mutation Sequences in plan order and commit them under one
+/// Promotion Operation ID before any Backend write (ADR-0035, ADR-0036).
+/// An empty plan returns `None`.
 ///
-/// Mints one Promotion Operation identity for the invocation with
-/// [`generate_internal_id`] — the same opaque-ID scheme `items.id` uses,
-/// reused rather than inventing a second one — and stamps every appended
-/// Mutation with it (ADR-0036), so a caller can later ask whether every
-/// Mutation belonging to it resolved (GLOSSARY.md Promotion Operation).
-/// Drafts are appended in plan order, which is what makes the resulting
-/// ascending Mutation Sequence order match the plan's contract order: `append`
-/// allocates sequences as it goes.
-///
-/// An empty plan appends nothing and returns `None` rather than minting an
-/// identity that would own zero Mutations. The workflow guard proves the
-/// caller owns the Remote workflow while appending behind any unresolved
-/// creation; ordered sync remains blocked at that earlier Mutation.
+/// The Remote workflow lock guards the configuration. Local edits can still
+/// commit during capability discovery, so check the graph again under the
+/// Store write lock before appending.
 pub fn commit_plan<R: Rng + ?Sized>(
     conn: &mut Connection,
     _workflow: &RemoteWorkflowGuard,
+    preflight: &PromotionGraph,
     plan: &PromotionPlan,
     expected_kind: BackendKind,
     rng: &mut R,
@@ -235,7 +224,6 @@ pub fn commit_plan<R: Rng + ?Sized>(
     }
     let tx = crate::store::write_transaction(conn)?;
 
-    let operation_id = generate_internal_id(rng);
     let actual = crate::store::sync::configured_remote_kind(&tx)?;
     if actual != Some(expected_kind) {
         return Err(CommitPlanError::RemoteChanged {
@@ -244,6 +232,11 @@ pub fn commit_plan<R: Rng + ?Sized>(
         });
     }
     crate::store::sync::ensure_backend_cohort(&tx, expected_kind)?;
+    if read_graph(&tx, &preflight.target_id, preflight.children_requested)? != *preflight {
+        return Err(CommitPlanError::GraphChanged);
+    }
+
+    let operation_id = generate_internal_id(rng);
     for draft in &plan.mutations {
         mutations::append(
             &tx,
@@ -338,32 +331,47 @@ pub fn apply_receipt(
     Ok(())
 }
 
-/// Immutable Store data needed to recover one nonterminal Promotion.
-///
-/// A value read outside a transaction is only a candidate: every transition
-/// re-reads the Promotion under its own write transaction and acts on that
-/// row. Fields the command layer does not need stay module-private so the
-/// authoritative copy is the one the transition reads.
+/// A nonterminal Promotion selected for recovery. The recovery transaction
+/// reads it again before writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryPromotion {
     /// Mutation Sequence that fixes recovery ordering.
     pub sequence: i64,
     /// Local Display ID to retain as an Alias when reconciliation succeeds.
     pub outgoing_display_id: String,
-    /// Original Promotion snapshot and retained Backend payload.
-    pub promotion: Promotion,
-    /// Typed Backend kind decoded from the retained Promotion payload.
+    /// Title and body retained from the Promotion payload.
+    snapshot: TitleBody,
+    /// Backend named by the retained Promotion payload.
     pub backend_kind: BackendKind,
     /// Current Ticket Kind from the Repository Store; `None` for Epics.
-    pub ticket_kind: Option<TicketKind>,
+    ticket_kind: Option<TicketKind>,
     /// Mutation state as of this read.
     state: MutationState,
     /// Stable internal Item ID, unaffected by receipt Display ID replacement.
     item_id: String,
-    /// Item Class as of this read.
-    pub item_class: ItemClass,
     /// Promotion Operation grouping as of this read.
     operation_id: String,
+}
+
+impl RecoveryPromotion {
+    /// Reconciliation can bind a candidate while the Promotion is
+    /// `applying` (ADR-0037).
+    pub fn require_indeterminate(&self) -> Result<(), RecoveryPromotionError> {
+        if self.state != MutationState::Applying {
+            return Err(RecoveryPromotionError::ReconcileNotApplying {
+                sequence: self.sequence,
+                state: self.state,
+            });
+        }
+        Ok(())
+    }
+
+    fn item_class(&self) -> ItemClass {
+        match self.ticket_kind {
+            Some(_) => ItemClass::Ticket,
+            None => ItemClass::Epic,
+        }
+    }
 }
 
 /// One pre-sync display mapping candidate captured from the complete Promotion
@@ -419,12 +427,31 @@ pub enum RecoveryPromotionError {
     },
     #[error("Promotion Mutation {sequence} no longer targets a Local Item")]
     TargetNotLocal { sequence: i64 },
+    #[error("Backend item {display_id} has Item Class {}, but the retained Promotion targets {}", observed.label(), expected.label())]
+    CandidateItemClass {
+        display_id: String,
+        observed: ItemClass,
+        expected: ItemClass,
+    },
+    #[error("Backend item {display_id} has Ticket Kind {}, but the retained Promotion targets {}", observed.label(), expected.label())]
+    CandidateTicketKind {
+        display_id: String,
+        observed: TicketKind,
+        expected: TicketKind,
+    },
+    #[error("Backend item {display_id} does not match the retained Promotion snapshot ({fields})")]
+    CandidateContent {
+        display_id: String,
+        fields: ContentMismatch,
+    },
     /// The confirmed Backend identity already belongs to another Item, so
     /// attaching it would break the Repository Store's Backend Item and
     /// Display ID uniqueness. Reported before any write so the operator sees
     /// the collision rather than a SQL constraint.
     #[error("Backend object {display_id} is already tracked by tk")]
     BackendIdentityTaken { display_id: String },
+    #[error("Promotion Mutation {sequence} is in state {state} and has no indeterminate creation")]
+    ReconcileNotApplying { sequence: i64, state: MutationState },
     /// `tk promote retry` exists to resolve an indeterminate creation. A
     /// `failed` Promotion is already retried by ordinary sync, so routing it
     /// through recovery would claim a duplicate-creation risk the operator
@@ -449,6 +476,16 @@ pub enum RecoveryPromotionError {
     /// so this names a Store-layer contract break.
     #[error(transparent)]
     Transition(#[from] mutations::IllegalTransition),
+}
+
+#[derive(Debug, Clone, Copy, Error)]
+pub enum ContentMismatch {
+    #[error("title")]
+    Title,
+    #[error("body")]
+    Body,
+    #[error("title and body")]
+    Both,
 }
 
 impl From<mutations::TransitionError> for RecoveryPromotionError {
@@ -555,8 +592,10 @@ pub fn recoverable_promotion(
         state: row.state,
         item_id: item_id.into(),
         outgoing_display_id: row.display,
-        item_class: row.item_class,
-        promotion,
+        snapshot: TitleBody {
+            title: promotion.title,
+            body: promotion.body,
+        },
         backend_kind,
         ticket_kind: row.ticket_kind,
         operation_id,
@@ -597,30 +636,20 @@ pub fn capture_recovery_mappings(
     Ok(rows)
 }
 
-/// Reconcile a confirmed Backend identity into the Repository Store atomically.
+/// Recheck the Promotion and the candidate under the write lock. The
+/// Binding, applied state, and Sync Cursor commit together (ADR-0037).
+/// Return the Display IDs from before binding for the recovery report.
 ///
-/// Re-reads the Promotion under its own write transaction and refuses unless it
-/// is still the nonterminal Promotion `target` named, its Item is still Local,
-/// the Remote and the retained Backend cohort still match, no earlier Mutation
-/// is nonterminal, and no other Item holds `identity`. Success converts the
-/// Local Item into a Backend Item, marks the Promotion applied, and advances the
-/// Sync Cursor in that one transaction, so a refusal changes nothing
-/// (ADR-0037).
-///
-/// `force_convergence` additionally appends an update Mutation carrying the
-/// Item's current title and body into the same Promotion Operation, so the
-/// Backend object durably converges on current local content (ADR-0037). The
-/// caller sets it when the candidate's content no longer matched the retained
-/// Promotion snapshot and the operator supplied `--force`; it relaxes none of
-/// the refusals above.
+/// If `allow_content_mismatch` admits a different title or body, queue the
+/// current local title and body in the same Promotion Operation.
 pub fn reconcile_promotion(
     conn: &mut Connection,
     _workflow: &RemoteWorkflowGuard,
     target: &RecoveryPromotion,
-    identity: &BackendItemIdentity,
-    force_convergence: bool,
+    candidate: &BackendItemInspection,
+    allow_content_mismatch: bool,
     now: &str,
-) -> Result<(), RecoveryPromotionError> {
+) -> Result<Vec<RecoveryPromotionMapping>, RecoveryPromotionError> {
     let tx = crate::store::write_transaction(conn)?;
     let current = recoverable_promotion(&tx, &target.item_id)?;
     if current.sequence != target.sequence {
@@ -647,6 +676,25 @@ pub fn reconcile_promotion(
     }
     crate::store::sync::ensure_backend_cohort(&tx, current.backend_kind)?;
     ensure_no_earlier_nonterminal(&tx, current.sequence)?;
+    current.require_indeterminate()?;
+    let identity = &candidate.identity;
+    check_candidate_classification(&current, candidate)?;
+    let mismatch = match (
+        candidate.title == current.snapshot.title,
+        candidate.body == current.snapshot.body,
+    ) {
+        (true, true) => None,
+        (false, true) => Some(ContentMismatch::Title),
+        (true, false) => Some(ContentMismatch::Body),
+        (false, false) => Some(ContentMismatch::Both),
+    };
+    if let Some(fields) = mismatch.filter(|_| !allow_content_mismatch) {
+        return Err(RecoveryPromotionError::CandidateContent {
+            display_id: identity.display_id.clone(),
+            fields,
+        });
+    }
+    let mappings = capture_recovery_mappings(&tx)?;
     ensure_identity_unclaimed(&tx, &target.item_id, current.backend_kind, identity)?;
     apply_receipt(
         &tx,
@@ -655,22 +703,20 @@ pub fn reconcile_promotion(
         identity,
         now,
     )?;
-    if force_convergence {
-        // Convergence intent is current local title and body (GLOSSARY.md
-        // Promotion Reconciliation), and Promotion leaves both untouched, so
-        // the read is the same either side of the receipt.
+    if mismatch.is_some() {
+        // Push the current text so edits since the original attempt survive.
         let (title, body): (String, String) = tx.query_row(
             "select title, body from items where id = ?1",
             params![&target.item_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let mutation_type = current.item_class.update_mutation_type();
+        let item_class = current.item_class();
         mutations::append(
             &tx,
             mutations::AppendRequest {
-                mutation_type,
+                mutation_type: item_class.update_mutation_type(),
                 item_id: &current.item_id,
-                item_class: current.item_class,
+                item_class,
                 payload: &MutationPayload::ContentEdit(ContentEdit::Both { title, body }),
                 promotion_operation_id: Some(&current.operation_id),
                 now_iso: now,
@@ -679,6 +725,32 @@ pub fn reconcile_promotion(
     }
     mutations::mark_applied(&tx, current.sequence, current.state, now)?;
     tx.commit()?;
+    Ok(mappings)
+}
+
+fn check_candidate_classification(
+    promotion: &RecoveryPromotion,
+    candidate: &BackendItemInspection,
+) -> Result<(), RecoveryPromotionError> {
+    let display_id = &candidate.identity.display_id;
+    let item_class = promotion.item_class();
+    let observed_kind = candidate
+        .classification
+        .ticket_kind_for(item_class)
+        .map_err(|observed| RecoveryPromotionError::CandidateItemClass {
+            display_id: display_id.clone(),
+            observed,
+            expected: item_class,
+        })?;
+    if let (Some(expected), Some(observed)) = (promotion.ticket_kind, observed_kind)
+        && observed != expected
+    {
+        return Err(RecoveryPromotionError::CandidateTicketKind {
+            display_id: display_id.clone(),
+            observed,
+            expected,
+        });
+    }
     Ok(())
 }
 
@@ -708,12 +780,8 @@ pub fn ensure_no_earlier_nonterminal(
     }
 }
 
-/// Refuse a confirmed Backend identity that another Item already holds.
-///
-/// `apply_receipt` would otherwise hit `items_backend_unique` or the
-/// `item_ids.value` primary key and surface a SQL constraint to the operator.
-/// A mistyped Backend key and an object already imported by Adopt both land
-/// here.
+/// Ownership survives Detach. Check Former Backend Identities as well as
+/// active Bindings and Display IDs to diagnose conflicts before binding.
 fn ensure_identity_unclaimed(
     conn: &Connection,
     item_id: &str,
@@ -723,7 +791,11 @@ fn ensure_identity_unclaimed(
     let backend_taken = conn
         .query_row(
             "select 1 from items \
-              where backend_kind = ?1 and backend_key = ?2 and id <> ?3",
+              where backend_kind = ?1 and backend_key = ?2 and id <> ?3 \
+             union all \
+             select 1 from former_backend_identities \
+              where backend_kind = ?1 and backend_key = ?2 and item_id <> ?3 \
+             limit 1",
             params![backend_kind, &identity.backend_key, item_id],
             |_| Ok(()),
         )
@@ -1249,6 +1321,7 @@ pub fn unresolved_in_operation(
 mod tests {
     use super::*;
     use crate::domain::backend_binding::BackendBinding;
+    use crate::domain::backend_operation::BackendItemClassification;
     use crate::domain::item_class::ItemClass;
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::mutation_payload::{
@@ -1799,7 +1872,13 @@ mod tests {
         now: &str,
     ) -> Result<Option<String>, CommitPlanError> {
         let workflow = RemoteWorkflowGuard::for_test();
-        commit_plan(conn, &workflow, plan, expected_kind, rng, now)
+        let target = &plan
+            .mutations
+            .first()
+            .expect("nonempty fixture plan")
+            .item_id;
+        let graph = read_graph(conn, target, false)?;
+        commit_plan(conn, &workflow, &graph, plan, expected_kind, rng, now)
     }
 
     /// The `mutation_seq` counter's current value. It lives in `sequences`,
@@ -1826,6 +1905,15 @@ mod tests {
                 body: String::new(),
                 backend_kind: "github".into(),
             }),
+        }
+    }
+
+    fn candidate(backend_key: &str, display_id: &str) -> BackendItemInspection {
+        BackendItemInspection {
+            identity: receipt(backend_key, display_id),
+            title: "Original title".into(),
+            body: "Original body".into(),
+            classification: BackendItemClassification::TicketKindOnly(TicketKind::Task),
         }
     }
 
@@ -1928,7 +2016,7 @@ mod tests {
             assert_eq!(target.sequence, 4);
             assert_eq!(target.state, state);
             assert_eq!(target.outgoing_display_id, "tk-1");
-            assert_eq!(target.promotion.title, "Original title");
+            assert_eq!(target.snapshot.title, "Original title");
             assert_eq!(target.operation_id, "op-1");
         }
     }
@@ -1992,7 +2080,10 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("42", "gh-42"),
+                &BackendItemInspection {
+                    title: "Different title".into(),
+                    ..candidate("42", "gh-42")
+                },
                 true,
                 NOW,
             )
@@ -2054,7 +2145,7 @@ mod tests {
             &mut conn,
             &workflow,
             &target,
-            &receipt("42", "gh-42"),
+            &candidate("42", "gh-42"),
             false,
             NOW,
         )
@@ -2097,7 +2188,7 @@ mod tests {
                     &mut conn,
                     &workflow,
                     &target,
-                    &receipt("42", "gh-42"),
+                    &candidate("42", "gh-42"),
                     false,
                     NOW
                 ),
@@ -2132,7 +2223,7 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("42", "gh-42"),
+                &candidate("42", "gh-42"),
                 false,
                 NOW,
             )
@@ -2161,7 +2252,7 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("https://github.com/o/r/issues/42", "gh-42"),
+                &candidate("https://github.com/o/r/issues/42", "gh-42"),
                 false,
                 NOW,
             ),
@@ -2402,7 +2493,7 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("42", "gh-42"),
+                &candidate("42", "gh-42"),
                 false,
                 NOW
             ),
@@ -2428,7 +2519,7 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("42", "gh-42"),
+                &candidate("42", "gh-42"),
                 false,
                 NOW
             ),
@@ -2483,8 +2574,11 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("https://github.com/o/r/issues/42", "gh-42"),
-                // Force cannot buy past a claimed identity.
+                &BackendItemInspection {
+                    title: "Different title".into(),
+                    ..candidate("https://github.com/o/r/issues/42", "gh-42")
+                },
+                // A forced content mismatch still needs an unclaimed identity.
                 true,
                 NOW,
             )
@@ -2533,7 +2627,7 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("42", "gh-42"),
+                &candidate("42", "gh-42"),
                 false,
                 NOW,
             ),
@@ -2565,7 +2659,10 @@ mod tests {
                 &mut conn,
                 &workflow,
                 &target,
-                &receipt("42", "gh-42"),
+                &BackendItemInspection {
+                    title: "Different title".into(),
+                    ..candidate("42", "gh-42")
+                },
                 true,
                 NOW,
             ),
@@ -2596,9 +2693,13 @@ mod tests {
     #[test]
     fn commit_promotion_plan_on_an_empty_plan_mints_no_operation() {
         let mut conn = open_seeded();
+        seed_ticket(&conn, "t1", "tk-1", 1);
+        let graph = read_graph(&conn, "t1", false).unwrap();
 
-        let result = commit_plan_for_test(
+        let result = commit_plan(
             &mut conn,
+            &RemoteWorkflowGuard::for_test(),
+            &graph,
             &PromotionPlan::default(),
             BackendKind::Github,
             &mut seeded_rng(),

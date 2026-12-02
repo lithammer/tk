@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -8,8 +8,41 @@ use crate::domain::priority::Priority;
 use crate::remote::adapter::AdapterReadError;
 
 const TK_PRIORITY_BY_RANK: [Priority; 4] = [Priority::P0, Priority::P1, Priority::P2, Priority::P3];
+const CREATE_PRIORITY_SOURCE_LIMIT: usize = 10;
 
 impl JiraAdapter<'_> {
+    pub(super) fn priority_id_for_create(
+        &self,
+        rank: Priority,
+    ) -> Result<String, AdapterReadError> {
+        let project = self.config.project();
+        let jql = format!(r#"project = "{project}" ORDER BY updated DESC"#);
+        let sources = self.query::<IssueRef>(project, &jql, CREATE_PRIORITY_SOURCE_LIMIT, "key")?;
+        let [first, remaining @ ..] = sources.as_slice() else {
+            return Err(rank_error(
+                project,
+                "Jira returned no issue to read Priority choices from",
+            ));
+        };
+        let mut ids = BTreeSet::new();
+        if sources.len() > CREATE_PRIORITY_SOURCE_LIMIT
+            || sources
+                .iter()
+                .any(|issue| !issue.in_project(project) || !ids.insert(&issue.id))
+        {
+            return Err(unsupported(
+                project,
+                "Jira returned an invalid Priority metadata source",
+            ));
+        }
+        let remaining = remaining
+            .iter()
+            .map(|issue| (issue.key.as_str(), issue.id.as_str()))
+            .collect::<Vec<_>>();
+        let ranked = self.read_priorities((&first.key, &first.id), &remaining)?;
+        Ok(ranked.jira_id(rank).to_owned())
+    }
+
     pub(super) fn resolve_priority_id(
         &self,
         target: Target<'_>,
@@ -32,15 +65,15 @@ impl JiraAdapter<'_> {
 
     pub(super) fn read_priorities(
         &self,
-        candidates: &[(&str, &str)],
-    ) -> Result<Option<Priorities>, AdapterReadError> {
-        let Some(&(context, _)) = candidates.first() else {
-            return Ok(None);
-        };
+        first: (&str, &str),
+        remaining: &[(&str, &str)],
+    ) -> Result<Priorities, AdapterReadError> {
+        let (context, _) = first;
+        let mut candidates = std::iter::once(first).chain(remaining.iter().copied());
         let mut first_failure = None;
-        for &(key, issue_id) in candidates {
+        for (key, issue_id) in candidates.clone() {
             match self.read_rankable_choices(key, issue_id) {
-                Ok(choices) => return self.rank_choices(key, choices).map(Some),
+                Ok(choices) => return self.rank_choices(key, choices),
                 Err(error @ AdapterReadError::Env(_)) => return Err(error),
                 Err(error) => {
                     first_failure.get_or_insert(error);
@@ -48,10 +81,10 @@ impl JiraAdapter<'_> {
             }
         }
 
-        // Edit screens and workflow state can hide Priority on a tracked issue.
+        // Edit screens and workflow state can hide Priority on an issue.
         let ids = candidates
-            .iter()
-            .map(|(_, id)| *id)
+            .clone()
+            .map(|(_, id)| id)
             .collect::<Vec<_>>()
             .join(", ");
         let jql = format!(
@@ -61,7 +94,7 @@ impl JiraAdapter<'_> {
         let sources = self.query::<IssueRef>(context, &jql, 1, "key")?;
         if let [source] = sources.as_slice() {
             if !source.in_project(self.config.project())
-                || candidates.iter().any(|(_, id)| *id == source.id)
+                || candidates.any(|(_, id)| id == source.id)
             {
                 return Err(unsupported(
                     context,
@@ -69,9 +102,9 @@ impl JiraAdapter<'_> {
                 ));
             }
             let choices = self.read_rankable_choices(&source.key, &source.id)?;
-            return self.rank_choices(&source.key, choices).map(Some);
+            return self.rank_choices(&source.key, choices);
         }
-        Err(first_failure.expect("at least one tracked source was tried"))
+        Err(first_failure.expect("at least one Priority source was tried"))
     }
 
     fn read_choices(&self, context: &str, issue_id: &str) -> Result<Choices, AdapterReadError> {
@@ -254,11 +287,8 @@ impl Priorities {
     pub(super) fn map(
         &self,
         context: &str,
-        priority: Option<&NativePriority>,
+        priority: &NativePriority,
     ) -> Result<Option<Priority>, AdapterReadError> {
-        let Some(priority) = priority else {
-            return Ok(None);
-        };
         if self.unset.contains(priority) {
             return Ok(None);
         }

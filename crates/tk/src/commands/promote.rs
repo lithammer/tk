@@ -1,23 +1,15 @@
 //! `tk promote` — convert a Local Ticket or Local Epic into a backend-backed
 //! object through the configured Remote (GLOSSARY.md Promotion).
 //!
-//! One `tk promote <id>` invocation is one Promotion Operation. The whole
-//! operation is preflighted against a Repository Store snapshot before a byte
-//! is written (ADR-0035): a refused Promotion leaves the outbox empty and calls
-//! no Backend. What survives preflight commits to the Mutation Log in a single
-//! local transaction and is then drained by the same [`crate::sync::run_sync`]
-//! engine `tk sync` drives, so a Promotion applies behind whatever the outbox
-//! already held. The ADR-0037 `reconcile` and `retry` subcommands recover an
-//! existing Promotion Operation instead of minting a new one.
+//! `tk promote <id>` plans one Promotion Operation from a Repository Store
+//! snapshot. Preflight may read Backend capabilities. tk commits the plan
+//! before any Backend write, then calls [`crate::sync::run_sync`] to apply it
+//! in Mutation Sequence order (ADR-0035).
 //!
-//! Preflight reports every finding at once rather than the first (ADR-0036);
-//! [`crate::promotion::plan`] carries them as typed parts and this module owns
-//! their wording. Reporting reads persisted state only: a receipt replaces the
-//! Display ID in place and keeps the outgoing one as an Alias, so re-resolving
-//! what was captured before sync is what yields the old-to-new mapping.
-//!
-//! [`run`] returns `Result<Exit, CommandError>` and the dispatch
-//! seam frames failures as `tk promote: <body>`.
+//! After capability discovery, [`crate::promotion::plan`] collects all item
+//! and relationship findings (ADR-0036) for this module to render. A receipt
+//! replaces the Display ID and keeps the outgoing one as an Alias. The
+//! report resolves that Alias after sync to find the new Display ID.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -128,9 +120,6 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         deps.runner,
         deps.cwd,
     ))?;
-    adapter
-        .check_promotion_support()
-        .map_err(CommandError::failure)?;
     promote(
         deps,
         &mut store,
@@ -183,9 +172,6 @@ fn run_retry(deps: &mut Deps<'_>, args: RetryArgs) -> Result<Exit, CommandError>
         deps.runner,
         deps.cwd,
     ))?;
-    adapter
-        .check_promotion_support()
-        .map_err(CommandError::failure)?;
     retry(deps, &mut store, &mut *adapter, &workflow, &recovery, &now)
 }
 
@@ -228,57 +214,26 @@ fn reconcile(
     now: &str,
 ) -> Result<Exit, CommandError> {
     ensure_recovery_backend(adapter, recovery)?;
-    // Ordering is a local precondition, so refuse before spending a Backend
-    // round trip — and before a content mismatch sends the operator after
-    // '--force' for a refusal that would not have applied anyway.
+    // Reject local recovery blockers before looking up the candidate. The
+    // Store checks them again in the binding transaction.
     store_promotion::ensure_no_earlier_nonterminal(store.conn(), recovery.sequence)
+        .map_err(|err| recovery_error(err, &recovery.outgoing_display_id))?;
+    recovery
+        .require_indeterminate()
         .map_err(|err| recovery_error(err, &recovery.outgoing_display_id))?;
     let inspection = adapter
         .inspect_item(&args.backend_key)
         .map_err(|err| inspection_error(&args.backend_key, err))?;
-    if recovery.item_class == ItemClass::Ticket {
-        let retained_kind = recovery
-            .ticket_kind
-            .expect("Ticket recovery has a Ticket Kind");
-        if retained_kind != inspection.ticket_kind {
-            return Err(CommandError::failure(format!(
-                "Backend item {} has Ticket Kind {}, but the retained Promotion targets {}. Correct the Backend item before reconciling; '--force' cannot override a classification mismatch.",
-                inspection.identity.display_id,
-                inspection.ticket_kind.label(),
-                retained_kind.label(),
-            )));
-        }
-    }
-    let title_matches = inspection.title == recovery.promotion.title;
-    let body_matches = inspection.body == recovery.promotion.body;
-    let exact = title_matches && body_matches;
-    if !exact && !args.force {
-        let mut fields = Vec::new();
-        if !title_matches {
-            fields.push("title");
-        }
-        if !body_matches {
-            fields.push("body");
-        }
-        return Err(CommandError::failure(format!(
-            "Backend item {} does not match the retained Promotion snapshot ({})\nRe-run with '--force' only after confirming it is the object this Promotion created.",
-            inspection.identity.display_id,
-            fields.join(" and ")
-        )));
-    }
-
-    let mappings = store_promotion::capture_recovery_mappings(store.conn())
-        .map_err(|err| recovery_error(err, &recovery.outgoing_display_id))?;
-    let mappings = project_recovery_mappings(mappings);
-    store_promotion::reconcile_promotion(
+    let mappings = store_promotion::reconcile_promotion(
         store.conn_mut(),
         workflow,
         recovery,
-        &inspection.identity,
-        !exact,
+        &inspection,
+        args.force,
         now,
     )
     .map_err(|err| recovery_error(err, &recovery.outgoing_display_id))?;
+    let mappings = project_recovery_mappings(mappings);
     let sync_result = sync_and_warn(
         deps.stderr,
         "promote",
@@ -560,12 +515,8 @@ fn recovery_storage_error(action: RecoveryAction, storage: &rusqlite::Error) -> 
     }
 }
 
-/// Preflight, commit, sync, report — the operation itself, once the Repository
-/// Store and the Backend Adapter are open.
-///
-/// Split from [`run`] at the Adapter seam so the Promotion transaction and
-/// recovery paths can be exercised with a scripted Adapter independently of
-/// the concrete GitHub subprocess mapping.
+/// Plan and commit the Promotion, then drain the Mutation Log under the
+/// Remote workflow lock.
 fn promote(
     deps: &mut Deps<'_>,
     store: &mut Store,
@@ -589,6 +540,7 @@ fn promote(
     let operation_id = store_promotion::commit_plan(
         store.conn_mut(),
         workflow,
+        &graph,
         &plan,
         backend,
         &mut *deps.rng,
@@ -978,6 +930,8 @@ fn commit_error(err: CommitPlanError) -> CommandError {
         CommitPlanError::Append(e @ AppendError::Sequence(_)) => {
             CommandError::failure(format!("Repository Store corruption: {e}"))
         }
+        CommitPlanError::ReadGraph(err) => read_graph_error(err),
+        CommitPlanError::GraphChanged => CommandError::failure(err),
         CommitPlanError::RemoteChanged { .. } => CommandError::failure(
             "the configured Remote changed while preparing the Promotion; retry 'tk promote'",
         ),
@@ -1007,6 +961,13 @@ fn recovery_error(err: RecoveryPromotionError, display_id: &str) -> CommandError
         RecoveryPromotionError::RemoteChanged { .. } => CommandError::failure(format!(
             "the configured Remote changed while recovering the Promotion for {display_id}; retry the command"
         )),
+        err @ (RecoveryPromotionError::CandidateItemClass { .. }
+        | RecoveryPromotionError::CandidateTicketKind { .. }) => CommandError::failure(format!(
+            "{err}. Correct the Backend item before reconciling; '--force' cannot override a classification mismatch."
+        )),
+        err @ RecoveryPromotionError::CandidateContent { .. } => CommandError::failure(format!(
+            "{err}\nRe-run with '--force' only after confirming it is the object this Promotion created."
+        )),
         RecoveryPromotionError::BackendIdentityTaken {
             display_id: backend_display_id,
         } => CommandError::failure(format!(
@@ -1015,6 +976,11 @@ fn recovery_error(err: RecoveryPromotionError, display_id: &str) -> CommandError
         RecoveryPromotionError::RetryNotApplying { sequence, state } => {
             CommandError::failure(format!(
                 "the Promotion for {display_id} is {state}, not an indeterminate creation; Mutation {sequence} is retried by 'tk sync'"
+            ))
+        }
+        RecoveryPromotionError::ReconcileNotApplying { sequence, state } => {
+            CommandError::failure(format!(
+                "the Promotion for {display_id} is {state} and has no indeterminate creation. Run 'tk sync' to deliver Mutation {sequence}."
             ))
         }
         RecoveryPromotionError::MultipleNonterminalPromotions { first, second, .. } => {
@@ -1150,7 +1116,8 @@ mod tests {
         expect_github_pull, expect_github_ticket_fields,
     };
     use crate::domain::backend_operation::{
-        BackendEdit, BackendItemIdentity, BackendItemInspection, BackendItemRefresh,
+        BackendEdit, BackendItemClassification, BackendItemIdentity, BackendItemInspection,
+        BackendItemRefresh,
     };
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::mutation_state::MutationState;
@@ -1322,7 +1289,7 @@ mod tests {
             },
             title: title.into(),
             body: body.into(),
-            ticket_kind,
+            classification: BackendItemClassification::TicketKindOnly(ticket_kind),
         }
     }
 
@@ -1439,34 +1406,6 @@ mod tests {
         assert!(
             h.err()
                 .contains("tk promote: no Remote configured; run 'tk remote set <kind>' first"),
-            "{}",
-            h.err()
-        );
-        assert_eq!(mutation_count(&conn).unwrap(), 0);
-    }
-
-    #[test]
-    fn jira_promotion_refuses_before_queuing_creation() {
-        let fixture = TmpStore::new("repo");
-        let conn = seed_store(&fixture);
-        conn.execute(
-            "update remotes set backend_kind = 'jira', config_json = ?1",
-            [r#"{"site":"example.atlassian.net","project":"PROJ","done_status":"Done"}"#],
-        )
-        .unwrap();
-        conn.execute("update sync_cursors set backend_kind = 'jira'", [])
-            .unwrap();
-        local_ticket(&conn, "t1", "tk-1", 1);
-        let cwd_path = cwd();
-        let mut h = Harness::with_seed(&cwd_path, &fixture, 7);
-        expect_git(&h, &fixture);
-
-        let code = run_rendered(&mut h, "tk-1", false);
-
-        assert_eq!(code, Exit::Failure);
-        assert!(
-            h.err()
-                .contains("Jira Promotion is unavailable in this build"),
             "{}",
             h.err()
         );

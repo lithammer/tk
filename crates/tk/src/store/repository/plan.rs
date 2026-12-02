@@ -249,7 +249,9 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
 mod tests {
     use super::*;
     use crate::domain::backend_kind::BackendKind;
-    use crate::domain::backend_operation::{AdoptedItem, AdoptionClass, BackendItemIdentity};
+    use crate::domain::backend_operation::{
+        AdoptedItem, BackendItemClassification, BackendItemIdentity,
+    };
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::promotion_capability::PromotionCapabilities;
     use crate::domain::ticket_kind::TicketKind;
@@ -312,7 +314,7 @@ mod tests {
             &mut rng,
             &AdoptedItem {
                 identity,
-                class: AdoptionClass::TicketKindOnly(TicketKind::Task),
+                classification: BackendItemClassification::TicketKindOnly(TicketKind::Task),
                 title: "Updated remotely".into(),
                 body: String::new(),
                 status: Lifecycle::Done,
