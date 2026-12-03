@@ -108,8 +108,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, Error> {
 }
 
 fn run_sync(deps: &mut Deps<'_>, skip: Option<i64>) -> Result<Exit, Error> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let now = deps.clock.now_iso();
     let workflow = store
         .lock_remote_workflow()
@@ -150,8 +149,7 @@ fn run_sync(deps: &mut Deps<'_>, skip: Option<i64>) -> Result<Exit, Error> {
 
 fn run_log(deps: &mut Deps<'_>, args: LogArgs) -> Result<Exit, CommandError> {
     let styler = deps.styler.for_stdout();
-    let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
 
     if let Some(seq) = args.id {
         let detail = store_sync::show_mutation_log(store.conn(), seq).map_err(|err| match err {
@@ -875,9 +873,13 @@ mod tests {
         );
         crate::store::testing::expect_pointer(&holder_runner);
         let clock = FakeClock::new(1_778_284_800_000);
-        let first =
-            resolver::open_for_command(&holder_runner, &cwd_path, &clock, Some(&store.data_root))
-                .unwrap();
+        let first = crate::store::repository::open_existing(
+            &holder_runner,
+            &cwd_path,
+            &clock,
+            Some(&store.data_root),
+        )
+        .unwrap();
         let first_guard = first.lock_remote_workflow().unwrap();
         let mut h = Harness::new(&cwd_path, &store);
         expect_git(&h, &store);

@@ -7,27 +7,19 @@
 //! `tk start` / `tk stop` / `tk done`; the `tk <command>:` frame is supplied
 //! by the dispatch seam.
 
-use std::path::Path;
-
-use crate::cli::CommandError;
-use crate::clock::Clock;
+use crate::cli::{CommandError, Deps};
 use crate::commands::resolver;
-use crate::proc::ProcRunner;
 use crate::store::repository::{ResolvedItemRef, Store};
 
 /// Open the Repository Store and resolve both endpoints of a Dependency edge,
 /// refusing a self-edge. On failure returns the [`CommandError`] for the
 /// dispatch seam to frame as `tk block:` / `tk unblock:`.
-pub fn resolve<R: ProcRunner + ?Sized>(
-    runner: &R,
-    cwd: &Path,
-    clock: &dyn Clock,
-    data_root: Option<&Path>,
+pub fn resolve(
+    deps: &mut Deps<'_>,
     blocked_arg: &str,
     blocking_arg: &str,
 ) -> Result<(Store, ResolvedItemRef, ResolvedItemRef), CommandError> {
-    let store = resolver::open_for_command(runner, cwd, clock, data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
 
     let blocked = match resolver::resolve(&store, blocked_arg) {
         Ok(r) => r,

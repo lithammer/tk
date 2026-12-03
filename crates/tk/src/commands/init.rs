@@ -1,8 +1,7 @@
 //! `tk init` creates, validates, or recovers a Store Association (ADR-0053).
 use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::resolver;
-use crate::git::discovery;
-use crate::store::initialize::{self, Initialized, Mode};
+use crate::store::initialize::{Initialized, Mode};
 use clap::Args as ClapArgs;
 
 /// Initialize the current repository's Store Association.
@@ -17,25 +16,12 @@ pub struct Args {
 }
 
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let paths = discovery::discover_paths(deps.runner, deps.cwd)
-        .map_err(|e| CommandError::failure(e.to_string()))?;
-    let result = initialize::initialize(
-        deps.runner,
-        deps.cwd,
-        deps.clock,
-        deps.rng,
-        deps.data_root,
-        &paths,
-        initialize::Options {
-            observe: deps.migration_boundary,
-            mode: match args.attach.as_deref() {
-                Some(id) => Mode::Attach(id),
-                None if args.new => Mode::New,
-                None => Mode::Plain,
-            },
-        },
-    );
-    let (path, prefix) = match result.map_err(|e| resolver::open_error(&e))? {
+    let mode = match args.attach.as_deref() {
+        Some(id) => Mode::Attach(id),
+        None if args.new => Mode::New,
+        None => Mode::Plain,
+    };
+    let (path, prefix) = match resolver::initialize_for_command(deps, mode)? {
         Initialized::Migrated { from, path } => {
             let dir = path.parent().unwrap();
             let id = dir.file_name().unwrap().to_string_lossy();

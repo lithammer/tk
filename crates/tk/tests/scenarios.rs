@@ -39,6 +39,147 @@ fn stderr_diagnostics_honor_forced_color_and_no_color() {
 }
 
 #[test]
+fn failed_migration_reports_the_backup_before_the_error() {
+    use rusqlite::{Connection, OpenFlags};
+    use tk::store::migrations::{MIGRATION_1, current_version};
+
+    let repo = Repo::new("upgrade");
+    let conn = repo.seed_old_schema();
+    conn.execute_batch(
+        "create trigger refuse_upgrade before insert on schema_migrations
+         begin select raise(abort, 'migration refused by fixture'); end;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let output = support::run(&repo.cwd, &repo.root, &["list".into()], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let (notice, error) = stderr.split_once('\n').unwrap();
+    let path = notice
+        .strip_prefix("tk: Store Backup written to ")
+        .unwrap_or_else(|| panic!("expected the backup notice before the error: {stderr}"));
+    assert_eq!(
+        error,
+        "tk list: failed to apply pending migrations to the Repository Store\nmigration refused by fixture\n"
+    );
+    let copy = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("the notice should name a readable backup");
+    assert_eq!(
+        current_version(&copy).unwrap(),
+        i64::from(MIGRATION_1.version)
+    );
+    let live = Connection::open(repo.db_path()).unwrap();
+    assert_eq!(
+        current_version(&live).unwrap(),
+        i64::from(MIGRATION_1.version)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn blocked_backup_notice_leaves_upgrade_locks_free() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    use tk::store::migrations::{MAX_KNOWN_VERSION, current_version};
+
+    for subcommand in ["list", "init"] {
+        let repo = Repo::new("upgrade");
+        let other = Repo::new("other");
+        drop(repo.seed_old_schema());
+        let (reader, endpoint) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        endpoint.set_nonblocking(true).unwrap();
+        let mut reader = fs::File::from(OwnedFd::from(reader));
+        let mut writer = fs::File::from(OwnedFd::from(endpoint.try_clone().unwrap()));
+        let mut filled = 0;
+        // A short notice can fit when a large write would block. Fill the rest a byte at a time.
+        for bytes in [&[b'x'; 4096][..], b"x"] {
+            loop {
+                match writer.write(bytes) {
+                    Ok(n) => filled += n,
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                    Err(err) => panic!("fill stderr stream: {err}"),
+                }
+            }
+        }
+        endpoint.set_nonblocking(false).unwrap();
+        drop(endpoint);
+        let mut child = support::command(&repo.cwd, &repo.root)
+            .arg(subcommand)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(writer))
+            .spawn()
+            .unwrap();
+
+        let db_path = repo.db_path();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let upgraded_while_blocked = loop {
+            let version = rusqlite::Connection::open(&db_path).and_then(|conn| {
+                conn.busy_timeout(Duration::ZERO)?;
+                current_version(&conn)
+            });
+            if version.is_ok_and(|v| v == i64::from(MAX_KNOWN_VERSION)) {
+                break true;
+            }
+            if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let (same, unrelated) = loop {
+            let same = support::run(&repo.cwd, &repo.root, &["list".into()], &[]);
+            let unrelated = support::run(&other.cwd, &repo.root, &["init".into()], &[]);
+            // SQLite can expose the new version just before the upgrade lock drops.
+            if same.status.success() && unrelated.status.success() || Instant::now() >= deadline {
+                break (same, unrelated);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let waiting_at_notice = child.try_wait().unwrap().is_none();
+
+        let mut stderr = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let drained = loop {
+            match reader.read_to_end(&mut stderr) {
+                Err(err) if err.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => break result,
+            }
+        };
+        drop(reader);
+        if drained.is_err() {
+            let _ = child.kill();
+        }
+        let output = child.wait_with_output().unwrap();
+
+        assert!(
+            upgraded_while_blocked,
+            "{subcommand} held up the upgrade while stderr was full"
+        );
+        assert!(
+            waiting_at_notice,
+            "{subcommand} should wait for its notice to drain"
+        );
+        assert!(
+            same.status.success(),
+            "a read of the upgraded Store failed: {same:?}"
+        );
+        assert!(
+            unrelated.status.success(),
+            "init in the same data root failed: {unrelated:?}"
+        );
+        drained.unwrap();
+        assert!(output.status.success());
+        assert!(stderr[filled..].starts_with(b"tk: Store Backup written to "));
+    }
+}
+
+#[test]
 fn plan_bulk_edits_reject_invalid_batches_without_partial_changes() {
     let repo = Repo::new("plan");
     repo.run("init");
@@ -271,6 +412,33 @@ impl Repo {
             .join("data/tk/stores")
             .join(self.git(&["config", "--local", "--get", "tk.storeId"]))
             .join("tk.db")
+    }
+
+    /// Use the current Store association with the first schema, so future
+    /// migrations still leave this fixture behind the current version.
+    fn seed_old_schema(&self) -> rusqlite::Connection {
+        use tk::store::migrations::{APPLICATION_ID, MIGRATION_1};
+
+        assert!(self.run("init").starts_with("Initialized Repository Store"));
+        let path = self.db_path();
+        fs::remove_file(&path).unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(MIGRATION_1.sql).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        conn.pragma_update(None, "user_version", MIGRATION_1.version)
+            .unwrap();
+        conn.execute(
+            "insert into schema_migrations values (?1, '2026-05-09T00:00:00.000Z')",
+            [MIGRATION_1.version],
+        )
+        .unwrap();
+        conn.execute(
+            "insert into store_config values ('display_prefix', 'upgrade')",
+            [],
+        )
+        .unwrap();
+        conn
     }
 
     fn move_to_legacy(&self) -> PathBuf {
@@ -1814,8 +1982,8 @@ fn grep_context_zero_shows_only_the_matching_line() {
     ");
 }
 
-/// `-q` suppresses all output and carries the answer in the exit code alone
-/// (ADR-0026, tk-119): a match is a silent exit 0, a no-match a silent exit 1.
+/// With a current Store, `-q` leaves both streams empty. A match exits 0
+/// and a no-match exits 1 (ADR-0026).
 #[test]
 fn grep_quiet_is_silent_and_signals_via_exit_code() {
     let p = Repo::new("project");
@@ -1961,9 +2129,8 @@ fn grep_output_modes_conflict() {
     ");
 }
 
-/// The pattern is required (clap usage error), an empty pattern is rejected, and
-/// a no-match exits 1 with empty streams — the `grep -q`-style predicate where
-/// empty stderr distinguishes "no match" from "broken" (ADR-0026).
+/// Missing and empty patterns are usage errors. With a current Store, a
+/// no-match exits 1 with empty streams (ADR-0026).
 #[test]
 fn grep_requires_a_pattern_and_signals_no_match_with_exit_one() {
     let p = Repo::new("project");

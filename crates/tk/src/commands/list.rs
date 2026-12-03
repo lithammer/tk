@@ -67,8 +67,7 @@ pub struct Args {
 }
 
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
 
     // Read every part of the view from one snapshot before writing anything.
     let tx = store

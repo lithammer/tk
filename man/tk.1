@@ -355,13 +355,22 @@ same attach command; if Git already installed the pointer, plain init confirms i
 is idempotent. If the store already exists and is current, it reports the
 existing path instead of recreating it.
 .PP
-Opening a store created by an older
+When a Store needs a schema upgrade,
 .B tk
-applies the pending schema migrations first. Before doing so,
+writes a Store Backup to
+\fI<local data>/tk/stores/<Store ID>/backups/\fR before it runs any schema
+migrations. It keeps the new backup and up to nine existing backups with
+the latest timestamps. Backups with the same timestamp and schema version
+get distinct names. If the backup fails,
 .B tk
-writes a compacted copy of the store to
-\fI<local data>/tk/stores/<Store ID>/backups/\fR and keeps the ten most recent. If that copy
-cannot be written, the migration is refused and the store is left untouched.
+leaves the Store at its original schema.
+.PP
+After releasing the exclusive locks, the command prints
+.B "tk: Store Backup written to"
+on stderr followed by the path, even when a migration fails.
+It quotes and escapes paths with control characters or line separators.
+.B tk prime
+skips the backup notice.
 .PP
 Restoring a backup does not reverse an upgrade: the current binary re-applies
 the same migrations the next time it opens the store. To recover a value a migration lost, read it out of
@@ -998,7 +1007,7 @@ Show N lines of context after each match (overrides \-C)
 Show N lines of context before each match (overrides \-C)
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
-Suppress all output and exit on the first match
+Suppress match output and exit on the first match
 .TP
 \fB\-c\fR, \fB\-\-count\fR
 Print the count of matching items instead of the match blocks
@@ -1049,7 +1058,7 @@ override the trailing and leading side independently, and
 shows only the matching lines.
 .PP
 .B \-q
-suppresses all output and exits on the first match;
+suppresses match output and exits on the first match;
 .B \-c
 prints the count of matching items instead of the blocks.
 .B \-l
@@ -1069,13 +1078,15 @@ dates, Mutation markers, and Pending Promotion labels or Binding rows.
 .BR \-c ,
 and
 .B \-l
-are mutually exclusive. All three keep the
-exit-status predicate described below.
+are mutually exclusive and use the same exit codes.
 .PP
 .B tk grep
-overloads its exit status as a \fBgrep \-q\fR\-style predicate: it exits 0 when
-at least one item matches and 1 when none do, leaving stderr empty so a script
-can tell \(lqno match\(rq from a real failure. A usage error exits 2.
+exits 0 when at least one Item matches, 1 when none do, and 2 for a usage
+error. With a current Store, a no-match result leaves stderr empty. An
+upgrade can print a backup path on stderr even with
+.B \-q
+(see
+.BR "tk init" ).
 .PP
 By default, on success it prints one
 .B tk show

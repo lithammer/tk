@@ -1,4 +1,5 @@
-//! Project-aware agent briefing, silent on Store-open errors (ADR-0020).
+//! Agent briefing for global hooks. Prime suppresses Store-open errors and
+//! Store Backup notices (ADR-0020, ADR-0048).
 
 use std::io::Write;
 
@@ -9,7 +10,7 @@ use crate::commands::{item_row, next as next_command, plan as plan_command, reso
 use crate::domain::mutation_state::MutationState;
 use crate::domain::status::ItemStatus;
 use crate::render::{sanitize, styler::SubStyler};
-use crate::store::repository::{ResolvedItemRef, Store, list, next, plan};
+use crate::store::repository::{self, ResolvedItemRef, Store, list, next, plan};
 use crate::store::sync;
 
 /// Core commands remain available even when the Store has no work yet.
@@ -38,9 +39,9 @@ enum CurrentWork {
     InvalidScope(String),
 }
 
-/// Open errors stay silent for hooks; later read errors leave stdout empty.
+/// Build the briefing before writing stdout so a read error leaves it empty.
 pub fn run(deps: &mut Deps<'_>, _args: Args) -> Result<Exit, CommandError> {
-    let Ok(store) = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
+    let Ok(store) = repository::open_existing(deps.runner, deps.cwd, deps.clock, deps.data_root)
     else {
         return Ok(Exit::Ok);
     };
@@ -259,6 +260,7 @@ mod tests {
                 .unwrap()
                 .starts_with("# tk Context")
         );
+        assert!(stderr.is_empty(), "Prime reported its upgrade: {stderr:?}");
 
         let conn = Connection::open(store.db_path()).unwrap();
         assert_eq!(

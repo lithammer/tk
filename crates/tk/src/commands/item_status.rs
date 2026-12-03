@@ -70,8 +70,7 @@ pub fn transition(
     change: Transition<'_>,
     success: SuccessLabel,
 ) -> Result<Exit, CommandError> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
 
     let resolved = match resolver::resolve(&store, id) {
         Ok(r) => r,

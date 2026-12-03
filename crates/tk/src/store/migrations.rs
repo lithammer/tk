@@ -362,6 +362,15 @@ pub enum ApplyError {
 /// this binary return [`ApplyError::StoreFromFutureVersion`] instead of
 /// attempting a downgrade.
 pub fn apply_all(conn: &mut Connection, now_iso: &str) -> Result<(), ApplyError> {
+    apply_all_recording_backup(conn, now_iso, &mut None)
+}
+
+/// Leave the backup path available to callers when a migration fails.
+pub(super) fn apply_all_recording_backup(
+    conn: &mut Connection,
+    now_iso: &str,
+    backup_path: &mut Option<std::path::PathBuf>,
+) -> Result<(), ApplyError> {
     debug_assert_eq!(
         MAX_KNOWN_VERSION,
         ALL_MIGRATIONS
@@ -375,12 +384,12 @@ pub fn apply_all(conn: &mut Connection, now_iso: &str) -> Result<(), ApplyError>
         return Err(ApplyError::StoreFromFutureVersion);
     }
 
-    // One Store Backup per run, before the run (ADR-0048). A store at version
-    // 0 is being created and has nothing to lose, which is the case `tk init`
-    // brings here; below `MAX_KNOWN_VERSION` is what the loop finds pending,
-    // since `ALL_MIGRATIONS` ascends to it.
-    if recorded > 0 && recorded < i64::from(MAX_KNOWN_VERSION) {
-        backup::take(conn, now_iso)?;
+    // A Store at schema zero has no prior data to protect (ADR-0048).
+    if recorded > 0
+        && recorded < i64::from(MAX_KNOWN_VERSION)
+        && let Some(path) = backup::take(conn, now_iso)?
+    {
+        *backup_path = Some(path);
     }
 
     for mig in ALL_MIGRATIONS {

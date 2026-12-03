@@ -1,30 +1,21 @@
-//! Command-side Repository Store access seam.
-//!
-//! Every item command runs the same prologue: open the Repository Store,
-//! then resolve a Display ID or Alias into an internal stable item ID.
-//! This module owns the typed errors that prologue can raise plus the
-//! shared [`CommandError`] builders ([`open_error`], [`storage_error`],
-//! [`backend_binding_error`]); the
-//! per-command not-found phrasing is owned by the command itself, inlined into
-//! its own typed error variant.
+//! Open or initialize the Repository Store and resolve Display IDs or Aliases.
 
+use std::borrow::Cow;
+use std::io::Write;
 use std::path::Path;
 
 use thiserror::Error;
 
-use crate::cli::CommandError;
-use crate::clock::Clock;
-use crate::proc::ProcRunner;
+use crate::cli::{CommandError, Deps};
+use crate::git::discovery;
 use crate::remote::adapter::Adapter;
+use crate::store::initialize::{self, Initialized, Mode};
 use crate::store::mutations;
 use crate::store::repository::containment::ContainmentError;
-use crate::store::repository::{self, ResolvedItemRef, Store};
+use crate::store::repository::{self, OpenError, ResolvedItemRef, Store};
 use crate::store::sync::ReadRemoteError;
 
-/// Errors re-exported from the store layer, where the operations that produce
-/// them live. [`OpenError`] is turned into a [`CommandError`] by [`open_error`];
-/// the resolve errors are matched and rendered by each command.
-pub use crate::store::repository::{OpenError, ResolveContainerError};
+pub use crate::store::repository::ResolveContainerError;
 
 /// Failure of [`resolve`].
 #[derive(Debug, Error)]
@@ -35,18 +26,64 @@ pub enum ResolveError {
     Storage(rusqlite::Error),
 }
 
-/// Open the Repository Store for a command.
-///
-/// A thin command-facing alias for [`repository::open_existing`]; the rich
-/// [`OpenError`] now flows straight through (commands hand it to
-/// [`open_error`] without inspecting variants).
-pub fn open_for_command<R: ProcRunner + ?Sized>(
-    runner: &R,
-    cwd: &Path,
-    clock: &dyn Clock,
-    data_root: Option<&Path>,
-) -> Result<Store, OpenError> {
-    repository::open_existing(runner, cwd, clock, data_root)
+/// Print the Store Backup notice even if opening the Store fails after
+/// writing the backup.
+pub fn open_for_command(deps: &mut Deps<'_>) -> Result<Store, CommandError> {
+    let mut backup_path = None;
+    let result = repository::open_existing_recording_backup(
+        deps.runner,
+        deps.cwd,
+        deps.clock,
+        deps.data_root,
+        &mut backup_path,
+    );
+    report_backup(deps.stderr, backup_path.as_deref());
+    result.map_err(open_error)
+}
+
+pub(super) fn initialize_for_command(
+    deps: &mut Deps<'_>,
+    mode: Mode<'_>,
+) -> Result<Initialized, CommandError> {
+    let paths = discovery::discover_paths(deps.runner, deps.cwd)
+        .map_err(OpenError::from)
+        .map_err(open_error)?;
+    let mut backup_path = None;
+    let result = initialize::initialize(
+        deps.runner,
+        deps.cwd,
+        deps.clock,
+        deps.rng,
+        deps.data_root,
+        &paths,
+        initialize::Options {
+            mode,
+            observe: deps.migration_boundary,
+            backup_path: &mut backup_path,
+        },
+    );
+    report_backup(deps.stderr, backup_path.as_deref());
+    result.map_err(open_error)
+}
+
+/// Call after releasing the exclusive locks so other commands can open
+/// the Store while stderr is blocked.
+fn report_backup(stderr: &mut dyn Write, path: Option<&Path>) {
+    let Some(path) = path else {
+        return;
+    };
+    let text = path.to_string_lossy();
+    let display = if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        Cow::Owned(format!("\"{}\"", text.escape_debug()))
+    } else {
+        text
+    };
+    // Keep the prefix and path together when processes share a stderr pipe.
+    let notice = format!("tk: Store Backup written to {display}\n");
+    let _ = stderr.write_all(notice.as_bytes());
 }
 
 /// Resolve a Display ID or Alias against an opened store.
@@ -81,33 +118,22 @@ pub(crate) fn no_remote() -> CommandError {
     CommandError::failure("no Remote configured; run 'tk remote set <kind>' first")
 }
 
-/// Build the [`CommandError`] for an [`OpenError`]. The body is the
-/// stable user-facing line minus the `tk <command>:` frame, which the seam
-/// supplies. The phrasing is identical across commands.
+/// Give Store-open failures the same wording across commands.
 #[must_use]
-pub fn open_error(err: &OpenError) -> CommandError {
-    match err {
-        // SQLite faults route through the busy-aware storage classifier; every
-        // other variant's `Display` is already the stable user-facing body
-        // (including DiscoveryFailed, which forwards git's own message).
+fn open_error(err: OpenError) -> CommandError {
+    match &err {
         OpenError::Sqlite(e) => storage_error(e),
-        // An open-time migration failure surfaces its static line plus the
-        // underlying SQLite cause (matching the storage-error shape), so the
-        // upgrade fault is not reduced to a bare headline.
-        OpenError::MigrationFailed(e) => CommandError::failure(format!("{err}\n{e}")),
-        // Same shape: the refusal headline plus the underlying cause, so the
-        // user can tell a full disk from an unwritable directory (ADR-0048).
-        OpenError::BackupFailed(e) => CommandError::failure(format!("{err}\n{e}")),
-        // Exhaustive on purpose: every variant left here renders as its own
-        // `Display` and carries no inner cause to lose. A catch-all would let
-        // the next variant that *does* carry one fall through and drop it.
+        // Keep the cause so users can act on failures such as a full disk.
+        OpenError::MigrationFailed(e) => CommandError::failure(format_args!("{err}\n{e}")),
+        OpenError::BackupFailed(e) => CommandError::failure(format_args!("{err}\n{e}")),
+        // List the variants so a new error cannot silently lose its cause.
         OpenError::Association(_)
         | OpenError::DiscoveryFailed(_)
         | OpenError::StoreMissing
         | OpenError::NotRepositoryStore
         | OpenError::FromFutureVersion
         | OpenError::UpgradeBusy
-        | OpenError::MigrationForeignKeyCheck(_) => CommandError::failure(format!("{err}")),
+        | OpenError::MigrationForeignKeyCheck(_) => CommandError::failure(err),
     }
 }
 
@@ -165,4 +191,45 @@ pub fn is_busy_error(err: &rusqlite::Error) -> bool {
         );
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backup_notice_escapes_paths_and_writes_one_record() {
+        for (path, line) in [
+            (
+                "backup with spaces.db",
+                "tk: Store Backup written to backup with spaces.db\n",
+            ),
+            (
+                "backup\n\x1b.db",
+                "tk: Store Backup written to \"backup\\n\\u{1b}.db\"\n",
+            ),
+            (
+                "backup\u{2028}\u{2029}.db",
+                "tk: Store Backup written to \"backup\\u{2028}\\u{2029}.db\"\n",
+            ),
+        ] {
+            let mut writer = Writes::default();
+            report_backup(&mut writer, Some(Path::new(path)));
+            assert_eq!(writer.0, [line.as_bytes()], "notice for {path:?}");
+        }
+    }
 }

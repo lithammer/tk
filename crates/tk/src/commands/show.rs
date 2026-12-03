@@ -57,8 +57,7 @@ pub struct Args {
 /// seam to frame as `tk show:`; on success returns the process
 /// [`Exit`].
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
 
     let detail = match show::show_item(&store, &args.id) {
         Ok(Some(detail)) => detail,

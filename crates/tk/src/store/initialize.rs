@@ -29,10 +29,11 @@ pub enum Mode<'a> {
     New,
 }
 
-#[derive(Clone, Copy)]
 pub struct Options<'a> {
     pub mode: Mode<'a>,
     pub observe: super::relocation::Observer,
+    /// Path of the Store Backup, if init writes one before returning.
+    pub backup_path: &'a mut Option<PathBuf>,
 }
 
 /// Hold the lifecycle lock through inspection, publication, and pointer writes.
@@ -49,13 +50,17 @@ pub fn initialize(
     use crate::git::association as git;
     let root = association::stores_root(data_root)?;
     let common = association::canonical_common(paths)?;
-    let mode = options.mode;
+    let Options {
+        mode,
+        observe,
+        backup_path,
+    } = options;
     let _guard = association::lock_init(&root)?;
     if super::relocation::pending(&common)? {
         if !matches!(mode, Mode::Plain) {
             return Err(association::Error::Legacy.into());
         }
-        let path = super::relocation::migrate(runner, cwd, &root, &common, rng, options.observe)?;
+        let path = super::relocation::migrate(runner, cwd, &root, &common, rng, observe)?;
         return Ok(Initialized::Migrated {
             from: common.join("tk"),
             path,
@@ -72,7 +77,7 @@ pub fn initialize(
                 if !matches!(mode, Mode::Plain) {
                     return Err(association::Error::Healthy.into());
                 }
-                let store = repository::open_associated(&dir, guard, clock, || {
+                let store = repository::open_associated(&dir, guard, clock, backup_path, || {
                     Ok(association::validate(&root, id, &common)?)
                 })?;
                 configure_repository_store(store.conn())?;

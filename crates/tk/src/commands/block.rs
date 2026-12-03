@@ -18,14 +18,8 @@ pub struct Args {
 }
 
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let (mut store, blocked, blocking) = dependency_edge::resolve(
-        deps.runner,
-        deps.cwd,
-        deps.clock,
-        deps.data_root,
-        &args.blocked,
-        &args.blocking,
-    )?;
+    let (mut store, blocked, blocking) =
+        dependency_edge::resolve(deps, &args.blocked, &args.blocking)?;
 
     match dependency::add_dependency(
         &mut store,
