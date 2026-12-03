@@ -171,7 +171,7 @@ fn inspect_connection(path: &Path) -> Result<rusqlite::Connection, super::reposi
     }
     let version = migrations::current_version(&conn)?;
     if version > i64::from(migrations::MAX_KNOWN_VERSION) {
-        return Err(OpenError::FromFutureVersion);
+        return Err(OpenError::FromFutureVersion { recorded: version });
     }
     if version == 0 {
         return Err(OpenError::NotRepositoryStore);

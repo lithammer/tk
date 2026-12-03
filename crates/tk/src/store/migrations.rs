@@ -338,15 +338,13 @@ pub const ALL_MIGRATIONS: &[Migration] = &[
 pub const MAX_KNOWN_VERSION: u32 = MIGRATION_25.version;
 
 /// Errors returned while applying migrations.
-///
-/// `StoreFromFutureVersion` is the only "domain" arm; everything else is a
-/// pass-through of the rusqlite error so command-side stderr can render the
-/// SQLite errmsg verbatim.
 #[derive(Debug, Error)]
 pub enum ApplyError {
     /// Store records a higher schema version than this binary knows.
-    #[error("store was created by a newer tk version")]
-    StoreFromFutureVersion,
+    #[error(
+        "store was created by a newer tk version (schema {recorded}, this build supports up to {MAX_KNOWN_VERSION})"
+    )]
+    StoreFromFutureVersion { recorded: i64 },
     /// A foreign-keys-off migration (a table rebuild) left a dangling
     /// reference; `pragma foreign_key_check` named this child table. The
     /// migration transaction rolls back so the rebuild is all-or-nothing.
@@ -388,7 +386,7 @@ pub(super) fn apply_all_recording_backup(
     );
     let recorded = current_version(conn)?;
     if recorded > i64::from(MAX_KNOWN_VERSION) {
-        return Err(ApplyError::StoreFromFutureVersion);
+        return Err(ApplyError::StoreFromFutureVersion { recorded });
     }
 
     // A Store at schema zero has no prior data to protect (ADR-0048).
@@ -1294,7 +1292,7 @@ mod tests {
 
         assert!(matches!(
             apply_all(&mut conn, "2026-05-09T00:00:00.000Z"),
-            Err(ApplyError::StoreFromFutureVersion)
+            Err(ApplyError::StoreFromFutureVersion { recorded: 999 })
         ));
     }
 
