@@ -1,4 +1,5 @@
 //! Test-only process entry point for real-Git command scenarios.
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -8,6 +9,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = std::path::PathBuf::from(std::env::var_os("TK_TEST_ROOT").unwrap());
     let mut stdout = std::io::stdout();
+    let stdout_is_terminal = stdout.is_terminal();
     let mut stderr = std::io::stderr();
     let mut stdin = std::io::empty();
     let runner = InjectedRunner(tk::proc::RealRunner::new());
@@ -27,6 +29,7 @@ fn main() -> ExitCode {
     };
     let deps = tk::cli::Deps {
         stdout: &mut stdout,
+        stdout_is_terminal,
         stderr: &mut stderr,
         stdin: &mut stdin,
         runner: &runner,
@@ -35,7 +38,7 @@ fn main() -> ExitCode {
         cwd: &cwd,
         data_root: data_root.as_deref(),
         migration_boundary,
-        styler: tk::render::resolve_styler_from_env(),
+        styler: tk::render::resolve_styler_from_env(stdout_is_terminal),
     };
 
     let exit = tk::cli::run_argv(deps, &args).unwrap();

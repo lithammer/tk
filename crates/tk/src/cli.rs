@@ -144,6 +144,7 @@ pub struct Deps<'a> {
     /// An error stops migration at the checkpoint; production uses a no-op.
     pub migration_boundary: crate::store::relocation::Observer,
     pub stdout: &'a mut dyn Write,
+    pub stdout_is_terminal: bool,
     pub stderr: &'a mut dyn Write,
     /// Stdin reader; consumed only by write commands that accept
     /// `-F -` to read a Ticket message from a pipe.

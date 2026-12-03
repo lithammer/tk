@@ -1,8 +1,6 @@
-//! The staged-filename shape shared by the atomic stage-and-rename installs in
-//! `tk self-update` and `tk manpage --install`.
+//! Build temporary names for self-update and manpage installation.
 //!
-//! Both commands write a temporary file beside their target and rename it into
-//! place, so both need a name that cannot collide with a concurrent stager's.
+//! Both commands stage on the target filesystem so the final rename is atomic.
 
 use rand::Rng;
 
