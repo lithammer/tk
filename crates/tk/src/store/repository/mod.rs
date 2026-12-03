@@ -226,8 +226,11 @@ pub enum OpenError {
     #[error("Repository Store is not a tk Repository Store")]
     NotRepositoryStore,
     /// The store records a higher schema version than this binary knows.
-    #[error("Repository Store was created by a newer tk version")]
-    FromFutureVersion,
+    #[error(
+        "Repository Store was created by a newer tk version (schema {recorded}, this build supports up to {supported})",
+        supported = migrations::MAX_KNOWN_VERSION,
+    )]
+    FromFutureVersion { recorded: i64 },
     #[error("Repository Store is in use; let other tk commands finish, then retry the upgrade")]
     UpgradeBusy,
     /// A forward migration applied at open failed; the inner SQLite error is
@@ -314,7 +317,7 @@ pub(super) fn open_associated(
         let mut conn = connect_database(&validate()?)?;
         let current = migrations::current_version(&conn)?;
         if current > supported {
-            return Err(OpenError::FromFutureVersion);
+            return Err(OpenError::FromFutureVersion { recorded: current });
         }
         if !exclusive && current == supported {
             return Ok(Store {
@@ -365,7 +368,9 @@ fn connect_database(db_path: &Path) -> Result<Connection, OpenError> {
 impl From<migrations::ApplyError> for OpenError {
     fn from(err: migrations::ApplyError) -> Self {
         match err {
-            migrations::ApplyError::StoreFromFutureVersion => OpenError::FromFutureVersion,
+            migrations::ApplyError::StoreFromFutureVersion { recorded } => {
+                OpenError::FromFutureVersion { recorded }
+            }
             migrations::ApplyError::ForeignKeyCheck(table) => {
                 OpenError::MigrationForeignKeyCheck(table)
             }
@@ -734,7 +739,7 @@ mod tests {
         let runner = fake_runner_for(&store);
         assert!(matches!(
             open_existing(&runner, &cwd(), &fixed_clock(), Some(&store.data_root)),
-            Err(OpenError::FromFutureVersion)
+            Err(OpenError::FromFutureVersion { recorded: 999 })
         ));
     }
 

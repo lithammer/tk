@@ -95,4 +95,8 @@ For conditional output, inspect examples that exercise the changed
 conditions. Distinguish prose wrapping from intentionally unwrapped data
 rows.
 
+When a change writes output during an operation that holds a shared
+resource lock, block the output reader. Verify that another process can
+take the lock before the reader drains the output.
+
 Use existing rendering helpers where the output contract matches.

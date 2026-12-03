@@ -131,7 +131,7 @@ fn open_error(err: OpenError) -> CommandError {
         | OpenError::DiscoveryFailed(_)
         | OpenError::StoreMissing
         | OpenError::NotRepositoryStore
-        | OpenError::FromFutureVersion
+        | OpenError::FromFutureVersion { .. }
         | OpenError::UpgradeBusy
         | OpenError::MigrationForeignKeyCheck(_) => CommandError::failure(err),
     }
