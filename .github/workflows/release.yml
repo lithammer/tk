@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 # Per ADR-0011, release builds cross-compile every supported triple on a single
-# Linux host (cargo-zigbuild keeps Zig as the C cross-compiler/linker for the
-# bundled SQLite) and the smoke matrix verifies the artifacts on native runners.
+# Linux host. cargo-zigbuild uses Zig to compile bundled SQLite, and the smoke
+# matrix verifies the artifacts on native runners.
 # The release matrix defines per-triple linkage. The five-triple matrix is the supported
 # install surface; ARM64 Windows is deferred (ADR-0011 Consequences).
 #
@@ -39,9 +39,10 @@ permissions:
 env:
   # Reproducibility levers recorded alongside rust-toolchain.toml (ADR-0011):
   # the Zig CC version and the glibc floor are pinned so the same source
-  # revision produces the same artifacts. cargo-zigbuild is pinned too.
+  # revision produces the same artifacts.
   ZIG_VERSION: "0.16.0"
-  CARGO_ZIGBUILD_VERSION: "0.20.1"
+  # This version maps Rust's Windows synchronization import to Zig's API set.
+  CARGO_ZIGBUILD_VERSION: "0.24.1"
   # macOS SDK for cross-linking aarch64-apple-darwin from Linux. A 14.x SDK
   # targets back to MACOSX_DEPLOYMENT_TARGET=11.0 (ADR-0011); the checksum turns
   # a wrong or tampered download into a loud failure instead of a bad artifact.
@@ -139,6 +140,9 @@ jobs:
       - name: Cross-compile release triples
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Rust's linker keeps the Cortex-A53 workaround that Zig rejects.
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C linker-flavor=ld.lld -C link-arg=--fix-cortex-a53-843419
         run: |
           set -euo pipefail
           mkdir -p dist
