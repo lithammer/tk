@@ -9,10 +9,11 @@ use std::collections::VecDeque;
 
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
-    AdoptedItem, BackendCreate, BackendEdit, BackendItemIdentity, BackendItemInspection,
-    BackendItemRefresh, BackendPull, BackendPullItem,
+    AdoptedItem, BackendCreate, BackendEdit, BackendItemClassification, BackendItemIdentity,
+    BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem, BoundItemContent,
 };
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
+use crate::domain::item_class::ItemClass;
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
 use crate::proc::ProcError;
 
@@ -179,6 +180,23 @@ impl Adapter for FakeAdapter {
             .collect();
         Ok(BackendPull::new(items, pulled)
             .expect("FakeAdapter pairs each scripted refresh with its requested key"))
+    }
+
+    fn read_bound_content(
+        &mut self,
+        item: &BackendItemIdentity,
+    ) -> Result<BoundItemContent, AdapterReadError> {
+        let inspection = self.inspect_item(&item.backend_key)?;
+        assert_eq!(inspection.identity, *item);
+        Ok(BoundItemContent {
+            title: inspection.title,
+            body: inspection.body,
+            item_class: match inspection.classification {
+                BackendItemClassification::TicketKindOnly(_) => None,
+                BackendItemClassification::Ticket(_) => Some(ItemClass::Ticket),
+                BackendItemClassification::Epic => Some(ItemClass::Epic),
+            },
+        })
     }
 
     fn inspect_item(&mut self, key: &str) -> Result<BackendItemInspection, AdapterReadError> {

@@ -18,12 +18,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
     AdoptedItem, BackendCreate, BackendEdit, BackendItemClassification, BackendItemIdentity,
     BackendItemInspection, BackendItemRefresh, BackendPull, BackendPullItem, BackendTicketFields,
+    BoundItemContent,
 };
 use crate::domain::backend_outcome::{
     BackendCreateOutcome, BackendEditOutcome, Failure, FailureClass,
@@ -114,6 +115,8 @@ pub(crate) fn create_issue_request_body(
 /// (see [`is_pull_request_url`]); `state` arrives UPPERCASE; `issueType` is an
 /// object-or-null; `id` is the node ID that issue field mutations address.
 const ISSUE_JSON_FIELDS: &str = "id,number,title,body,state,issueType,url";
+// gh before 2.94 rejects `issueType` in `issue view --json`.
+const ISSUE_CONTENT_JSON_FIELDS: &str = "number,title,body,url";
 const REPOSITORY_JSON_FIELDS: &str = "id,nameWithOwner,url";
 
 /// Issue Type names Promotion requires, matched case-insensitively (ADR-0054).
@@ -158,8 +161,8 @@ impl Adapter for GithubAdapter<'_> {
     }
 
     fn read_for_adopt(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError> {
-        let issue = self.view_issue(input)?;
-        let identity = issue.validated_identity()?;
+        let issue: GhIssue = self.view_issue(input, ISSUE_JSON_FIELDS)?;
+        let identity = issue.content.validated_identity()?;
         let ticket_kind = classify_ticket_kind(&issue);
         issue.into_adopted_item(identity, ticket_kind)
     }
@@ -168,9 +171,29 @@ impl Adapter for GithubAdapter<'_> {
         self.pull_items(items)
     }
 
+    fn read_bound_content(
+        &mut self,
+        item: &BackendItemIdentity,
+    ) -> Result<BoundItemContent, AdapterReadError> {
+        let key = item.backend_key.as_str();
+        let issue: GhIssueContent = self.view_issue(key, ISSUE_CONTENT_JSON_FIELDS)?;
+        issue.validate_identity()?;
+        if issue.url != key {
+            return Err(AdapterReadError::Failed(format!(
+                "{}: GitHub returned a different issue identity ({})",
+                item.display_id, issue.url
+            )));
+        }
+        Ok(BoundItemContent {
+            title: issue.title,
+            body: issue.body,
+            item_class: None,
+        })
+    }
+
     fn inspect_item(&mut self, key: &str) -> Result<BackendItemInspection, AdapterReadError> {
         let issue = self.view_matching_issue(key)?;
-        let identity = issue.validated_identity()?;
+        let identity = issue.content.validated_identity()?;
         let ticket_kind = classify_ticket_kind(&issue);
         Ok(issue.into_inspection(identity, ticket_kind))
     }
@@ -584,14 +607,21 @@ impl GithubAdapter<'_> {
         })
     }
 
-    /// Fetch and parse one GitHub issue view by the caller's Backend key.
-    fn view_issue(&self, key: &str) -> Result<GhIssue, AdapterReadError> {
-        let output = self.runner.run(
-            &["gh", "issue", "view", key, "--json", ISSUE_JSON_FIELDS],
-            self.cwd,
-        )?;
+    fn view_issue<T: DeserializeOwned>(
+        &self,
+        key: &str,
+        fields: &str,
+    ) -> Result<T, AdapterReadError> {
+        let output = self
+            .runner
+            .run(&["gh", "issue", "view", key, "--json", fields], self.cwd)?;
         if !output.succeeded() {
-            return Err(AdapterReadError::Failed(output.stderr_text()));
+            let detail = output.stderr_text();
+            return Err(AdapterReadError::Failed(if detail.is_empty() {
+                format!("gh issue view for {key} exited {}", output.exit_code)
+            } else {
+                detail
+            }));
         }
         serde_json::from_slice(&output.stdout).map_err(|e| {
             AdapterReadError::Failed(format!("could not parse gh issue JSON for #{key}: {e}"))
@@ -601,8 +631,8 @@ impl GithubAdapter<'_> {
     /// Fetch one issue and reject if `gh` returns another identity. Adopt
     /// remains the separate canonicalization entrypoint.
     fn view_matching_issue(&self, key: &str) -> Result<GhIssue, AdapterReadError> {
-        let issue = self.view_issue(key)?;
-        issue.validate_key(key)?;
+        let issue: GhIssue = self.view_issue(key, ISSUE_JSON_FIELDS)?;
+        issue.content.validate_key(key)?;
         Ok(issue)
     }
 
@@ -751,16 +781,13 @@ impl GithubAdapter<'_> {
 /// Serde ignores fields tk does not map.
 #[derive(Debug, Deserialize)]
 struct GhIssue {
-    number: i64,
-    title: String,
-    body: String,
+    #[serde(flatten)]
+    content: GhIssueContent,
     /// UPPERCASE `OPEN`/`CLOSED` (raw GraphQL `IssueState`); a PR can also yield
     /// `MERGED`, but the `url` guard rejects PRs before state is mapped.
     state: String,
     #[serde(rename = "issueType")]
     issue_type: Option<GhIssueType>,
-    /// Canonical issue/PR URL used for identity and the PR guard.
-    url: String,
     /// Present only in `gh issue view`.
     #[serde(default)]
     id: Option<String>,
@@ -774,6 +801,14 @@ struct GhIssue {
     /// key out.
     #[serde(default, deserialize_with = "super::present")]
     parent: Option<Parent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhIssueContent {
+    number: i64,
+    title: String,
+    body: String,
+    url: String,
 }
 
 /// An issue's `parent` key, null for an issue with no parent.
@@ -982,8 +1017,8 @@ fn decode_pull_item(
         }
         PullObject::Issue { issue } => {
             let issue = *issue;
-            issue.validate_key(key)?;
-            issue.validate_identity()?;
+            issue.content.validate_key(key)?;
+            issue.content.validate_identity()?;
             let ticket_kind = classify_ticket_kind(&issue);
             // An Epic issue carries no Ticket fields, so it needs none.
             let ticket_fields = if issue.has_type(EPIC_ISSUE_TYPE) {
@@ -1021,7 +1056,7 @@ struct GhIssueType {
     name: String,
 }
 
-impl GhIssue {
+impl GhIssueContent {
     fn validate_key(&self, key: &str) -> Result<(), AdapterReadError> {
         if key == self.number.to_string() || key == self.url {
             return Ok(());
@@ -1067,7 +1102,9 @@ impl GhIssue {
         }
         Ok(())
     }
+}
 
+impl GhIssue {
     /// Map the backend-owned issue state onto Lifecycle; GitHub distinguishes
     /// only open from closed, which is exactly the axis an Adapter sees
     /// (ADR-0043).
@@ -1077,7 +1114,7 @@ impl GhIssue {
             "CLOSED" => Ok(Lifecycle::Done),
             other => Err(AdapterReadError::Failed(format!(
                 "#{}: unexpected issue state '{other}'",
-                self.number
+                self.content.number
             ))),
         }
     }
@@ -1091,8 +1128,8 @@ impl GhIssue {
         Ok(AdoptedItem {
             identity,
             classification: BackendItemClassification::TicketKindOnly(ticket_kind),
-            title: self.title,
-            body: self.body,
+            title: self.content.title,
+            body: self.content.body,
             status,
         })
     }
@@ -1103,19 +1140,19 @@ impl GhIssue {
         ticket_fields: Option<BackendTicketFields>,
     ) -> Result<BackendItemRefresh, AdapterReadError> {
         let status = self.lifecycle()?;
-        let blocked_by = blocking_keys(self.number, self.blocked_by)?;
+        let blocked_by = blocking_keys(self.content.number, self.blocked_by)?;
         // The Repository Store clears a bound Container GitHub does not name,
         // so a response without the key fails the Pull instead (ADR-0056).
         let container = self.parent.ok_or_else(|| {
             AdapterReadError::Failed(format!(
                 "#{}: GitHub returned no parent field for it",
-                self.number
+                self.content.number
             ))
         })?;
         Ok(BackendItemRefresh {
             binding: None,
-            title: self.title,
-            body: self.body,
+            title: self.content.title,
+            body: self.content.body,
             status,
             ticket_kind: Some(ticket_kind),
             ticket_fields,
@@ -1137,8 +1174,8 @@ impl GhIssue {
     ) -> BackendItemInspection {
         BackendItemInspection {
             identity,
-            title: self.title,
-            body: self.body,
+            title: self.content.title,
+            body: self.content.body,
             classification: BackendItemClassification::TicketKindOnly(ticket_kind),
         }
     }
@@ -2212,6 +2249,71 @@ mod tests {
     }
 
     // ---- directional reads ---------------------------------------------
+
+    #[test]
+    fn bound_content_uses_a_narrow_view_and_checks_the_reply() {
+        let item = identity("https://github.com/o/r/issues/42");
+        let reply = |number, url| {
+            ok(&serde_json::json!({
+                "number": number, "url": url, "title": "Current title", "body": "Current body",
+            })
+            .to_string())
+        };
+        let cases = [
+            (reply(42, item.backend_key.as_str()), None),
+            (
+                reply(42, "https://github.com/other/r/issues/42"),
+                Some("different issue identity"),
+            ),
+            (
+                reply(41, item.backend_key.as_str()),
+                Some("URL for a different number"),
+            ),
+            (
+                RunOutput {
+                    exit_code: 3,
+                    stdout: vec![],
+                    stderr: vec![],
+                },
+                Some("gh issue view for https://github.com/o/r/issues/42 exited 3"),
+            ),
+            (
+                RunOutput {
+                    exit_code: 3,
+                    stdout: vec![],
+                    stderr: b"issue is unreadable\n".to_vec(),
+                },
+                Some("issue is unreadable"),
+            ),
+        ];
+        let runner = FakeRunner::new();
+        let mut adapter = GithubAdapter::new(&runner, cwd());
+        for (output, failure) in cases {
+            runner.expect_fields(
+                &[
+                    "gh",
+                    "issue",
+                    "view",
+                    &item.backend_key,
+                    "--json",
+                    "number,title,body,url",
+                ],
+                "--json",
+                output,
+            );
+            match (adapter.read_bound_content(&item), failure) {
+                (Ok(content), None) => {
+                    assert_eq!(content.title, "Current title");
+                    assert_eq!(content.body, "Current body");
+                }
+                (Err(AdapterReadError::Failed(detail)), Some(expected)) => {
+                    assert!(detail.contains(expected), "{detail}");
+                }
+                (_, expected) => panic!("unexpected content read outcome, expected {expected:?}"),
+            }
+        }
+        runner.assert_all_consumed();
+    }
 
     #[test]
     fn adopt_requests_exact_argv_and_parses_canonical_open_issue() {

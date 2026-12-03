@@ -10,12 +10,13 @@ use super::adapter::{Adapter, AdapterReadError, ApplyError};
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
     AdoptedItem, BackendCreate, BackendEdit, BackendItemClassification, BackendItemIdentity,
-    BackendItemInspection, BackendPull,
+    BackendItemInspection, BackendPull, BoundItemContent,
 };
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
 use crate::domain::item_class::ItemClass;
 use crate::domain::jira_remote::JiraRemote;
 use crate::domain::lifecycle::Lifecycle;
+use crate::domain::mutation_payload::TitleBody;
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
 use crate::domain::ticket_kind::TicketKind;
 use crate::proc::{ProcError, ProcRunner, RunOutput};
@@ -56,8 +57,9 @@ impl Adapter for JiraAdapter<'_> {
 
     fn read_for_adopt(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError> {
         let issue = self.read_issue(input)?;
-        let classification = issue.class()?.backend_classification();
+        let classification = issue.content.class()?.backend_classification();
         let status = issue.lifecycle()?;
+        let issue = issue.content;
         let body = body(&issue.key, issue.description.unwrap_or_default())?;
         Ok(AdoptedItem {
             identity: self.identity(&issue.id, issue.key),
@@ -70,6 +72,27 @@ impl Adapter for JiraAdapter<'_> {
 
     fn pull(&mut self, items: &[BackendItemIdentity]) -> Result<BackendPull, AdapterReadError> {
         self.pull_items(items)
+    }
+
+    fn read_bound_content(
+        &mut self,
+        item: &BackendItemIdentity,
+    ) -> Result<BoundItemContent, AdapterReadError> {
+        let target = self.bound_target(item)?;
+        self.check_read_version()?;
+        let issue: IssueContent = self.get_issue(
+            target.issue_key(),
+            target.issue_id,
+            &["summary", "description", "issuetype", "project"],
+        )?;
+        self.check_binding(target, &issue)?;
+        let item_class = issue.class()?.item_class();
+        let TitleBody { title, body } = issue.into_title_body()?;
+        Ok(BoundItemContent {
+            title,
+            body,
+            item_class: Some(item_class),
+        })
     }
 
     fn inspect_item(&mut self, key: &str) -> Result<BackendItemInspection, AdapterReadError> {
@@ -109,20 +132,21 @@ impl JiraAdapter<'_> {
         self.check_read_version()?;
         let site = self.config.site();
         let issue: Issue = self.get_issue(input, &key, ISSUE_FIELDS)?;
-        if !self.matches_remote(&issue) {
+        let content = &issue.content;
+        if !self.matches_remote(content) {
             return Err(fail(&format!(
                 "Jira returned {} outside the configured site or project ({site} / {})",
-                issue.key,
+                content.key,
                 self.config.project()
             )));
         }
-        if issue.key != key {
+        if content.key != key {
             return Err(fail(&format!(
                 "Jira returned a different issue key ({}); use its current key",
-                issue.key
+                content.key
             )));
         }
-        if !is_positive_integer(&issue.id) {
+        if !is_positive_integer(&content.id) {
             return Err(unsupported(input, "expected a numeric Jira issue ID"));
         }
         Ok(issue)
@@ -144,7 +168,7 @@ impl JiraAdapter<'_> {
         Ok(issue)
     }
 
-    fn matches_remote(&self, issue: &Issue) -> bool {
+    fn matches_remote(&self, issue: &IssueContent) -> bool {
         issue.project.key == self.config.project()
             && project_from_key(&issue.key) == Some(self.config.project())
             && issue.url == self.browse_url(&issue.key)
@@ -348,8 +372,8 @@ impl JiraAdapter<'_> {
         target: Target<'_>,
         class: ItemClass,
     ) -> Result<(Issue, IssueClass), AdapterReadError> {
-        let issue = self.get_issue(target.issue_key(), target.issue_id, ISSUE_FIELDS)?;
-        let issue_class = self.check_binding_class(target, class, &issue)?;
+        let issue: Issue = self.get_issue(target.issue_key(), target.issue_id, ISSUE_FIELDS)?;
+        let issue_class = self.check_binding_class(target, class, &issue.content)?;
         Ok((issue, issue_class))
     }
 
@@ -357,12 +381,12 @@ impl JiraAdapter<'_> {
         &self,
         target: Target<'_>,
         class: ItemClass,
-        issue: &Issue,
+        issue: &IssueContent,
     ) -> Result<IssueClass, AdapterReadError> {
         let key = target.issue_key();
         self.check_binding(target, issue)?;
         let issue_class = issue.class()?;
-        if issue_class.ticket_kind().is_some() != (class == ItemClass::Ticket) {
+        if issue_class.item_class() != class {
             return Err(AdapterReadError::Failed(format!(
                 "{key}: Jira issue class changed. Check the issue in Jira or use 'tk detach {key}' to keep it locally"
             )));
@@ -370,7 +394,11 @@ impl JiraAdapter<'_> {
         Ok(issue_class)
     }
 
-    fn check_binding(&self, target: Target<'_>, issue: &Issue) -> Result<(), AdapterReadError> {
+    fn check_binding(
+        &self,
+        target: Target<'_>,
+        issue: &IssueContent,
+    ) -> Result<(), AdapterReadError> {
         if issue.id != target.issue_id {
             return Err(unsupported(
                 target.issue_key(),
@@ -530,7 +558,7 @@ struct Search<T> {
 }
 
 #[derive(Deserialize)]
-struct Issue {
+struct IssueContent {
     id: String,
     key: String,
     url: String,
@@ -538,8 +566,14 @@ struct Issue {
     #[serde(default, deserialize_with = "super::present")]
     description: Option<Value>,
     issuetype: IssueType,
-    status: Status,
     project: Project,
+}
+
+#[derive(Deserialize)]
+struct Issue {
+    #[serde(flatten)]
+    content: IssueContent,
+    status: Status,
 }
 
 impl Issue {
@@ -549,17 +583,35 @@ impl Issue {
             "done" => Ok(Lifecycle::Done),
             other => Err(AdapterReadError::Failed(format!(
                 "{}: unsupported Jira status category '{other}'",
-                self.key
+                self.content.key
             ))),
         }
     }
+}
 
+impl IssueContent {
     fn class(&self) -> Result<IssueClass, AdapterReadError> {
         self.issuetype.class().ok_or_else(|| {
             AdapterReadError::Failed(format!(
                 "{}: unsupported Jira issue type '{}'",
                 self.key, self.issuetype.name
             ))
+        })
+    }
+
+    fn check_summary(&self) -> Result<(), AdapterReadError> {
+        if self.summary.is_empty() {
+            return Err(unsupported(&self.key, "Jira returned an empty summary"));
+        }
+        Ok(())
+    }
+
+    fn into_title_body(self) -> Result<TitleBody, AdapterReadError> {
+        self.check_summary()?;
+        let body = bound_body(&self.key, self.description, "get reply")?;
+        Ok(TitleBody {
+            title: self.summary,
+            body,
         })
     }
 }
@@ -572,6 +624,13 @@ enum IssueClass {
 }
 
 impl IssueClass {
+    fn item_class(self) -> ItemClass {
+        match self {
+            Self::Epic => ItemClass::Epic,
+            Self::Standard(_) | Self::Subtask => ItemClass::Ticket,
+        }
+    }
+
     fn parent_refusal(subtask: bool, parent: Option<Self>) -> Option<&'static str> {
         match (subtask, parent) {
             (false, Some(Self::Epic) | None) | (true, Some(Self::Standard(_))) => None,

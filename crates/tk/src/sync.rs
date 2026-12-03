@@ -3,8 +3,8 @@
 //! [`run_sync`] is the engine entry point shared by `tk sync` and `tk promote`.
 //! It uses an [`Adapter`] and the SQL helpers in [`crate::store::sync`].
 //!
-//! 1. Pull. The engine gives the exact set of open Backend Items
-//!    ([`working_set`]) to [`Adapter::pull`] (ADR-0034).
+//! 1. Pull. The engine asks the Adapter for full refreshes of open Backend
+//!    Items and content for done Items selected by [`working_set`] (ADR-0034).
 //!    It collects every result before the single Store merge transaction.
 //!    The merge transaction is skipped when the Pull is empty so an idle sync
 //!    takes no write lock.
@@ -212,23 +212,32 @@ pub fn run_sync(
     {
         return Err(RunSyncError::ApplyingMutation(sequence));
     }
+    let (pulled_count, skipped) = {
+        let kind = adapter.backend_kind();
+        let items = working_set(conn, kind)?;
+        let full = if items.full_targets.is_empty() {
+            Vec::new()
+        } else {
+            adapter.pull(&items.full_targets)?.into_refreshes()
+        };
+        let content = items
+            .content_targets
+            .into_iter()
+            .map(|item| {
+                let content = adapter.read_bound_content(&item)?;
+                Ok::<_, AdapterReadError>((item.backend_key, content))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let skipped = merge_backend_refreshes(conn, kind, &full, &content, now)?;
+        (full.len() + content.len(), skipped)
+    };
+    report_skipped(&skipped);
     let mut report = SyncReport {
-        pulled_count: 0,
-        skipped: SkippedRelationships::default(),
+        pulled_count,
+        skipped,
         applied_count: 0,
         stopped_at_sequence: None,
     };
-
-    let kind = adapter.backend_kind();
-    let items = working_set(conn, kind)?;
-    let refreshes = if items.is_empty() {
-        Vec::new()
-    } else {
-        adapter.pull(&items)?.into_refreshes()
-    };
-    report.pulled_count = refreshes.len();
-    report.skipped = merge_backend_refreshes(conn, kind, &refreshes, now)?;
-    report_skipped(&report.skipped);
 
     // Decode all rows before writing to the Backend. Resolve each Mutation
     // before applying it so a later edit can use an earlier Promotion's

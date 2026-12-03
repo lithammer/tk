@@ -1,18 +1,18 @@
-Sync first pulls Backend changes for tracked open Items, then applies queued
-Mutations in order. Unresolved title/body edits protect those fields from
-Pull, and an unresolved Priority or Effort change protects that field, including
-an explicit clear. Other Shared Fields can still refresh. Pull clears Priority
-when the Backend has none, without changing Selection State. Sync requires a
-configured Remote.
+Sync first pulls Backend changes for tracked open Items and Items awaiting a
+content refresh, then applies queued Mutations in order.
+During a full refresh, an unresolved edit protects the title, body, Priority,
+or Effort it changes, including an explicit clear. Pull can still import a
+Backend close. A full refresh clears unprotected Priority when the Backend
+has none and preserves Selection State. Sync requires a configured Remote.
 .PP
-Jira Pull stops before merging changes or applying Mutations if a tracked
+Jira Pull stops before merging changes or applying Mutations if a requested
 issue is unreadable, its key or project has changed, or its content is
 incomplete or unsupported. If sync reports unsupported description content,
 edit the description in Jira and retry. If the issue has moved, see
 .B tk detach
 for how to keep it locally, including when it still blocks a Backend Item.
-To refresh Tickets, Pull needs at least four ranked Priority choices in the
-project and a visible issue for each ranked choice.
+To refresh Priority, Pull needs at least four ranked choices in the project
+and a visible issue for each ranked choice.
 .PP
 Before applying a queued body edit to Jira, sync reads the current
 description and stops if it finds unsupported content. If someone edits
@@ -92,8 +92,19 @@ to inspect the failure and retry sync after fixing the cause. An edit can
 fail after writing some of its fields. To give up a failed non-Promotion
 Mutation, use
 .BR "tk sync \-\-skip MUTATION-ID" .
-The skip commits before Backend access. An indeterminate Promotion needs
-one of
+The skip commits before Backend access.
+.PP
+Skipping a content edit schedules a refresh. For a done Item, Pull checks
+its Binding and reads its title and body. Unresolved edits still protect
+their fields. A failed read or merge stops sync before it saves any of the
+Pull or applies Mutations.
+Run
+.B tk sync
+to retry the refresh. Use
+.B tk detach
+to keep the Item as local work and clear the pending refresh.
+.PP
+To resolve an indeterminate Promotion, use
 .BR "tk promote reconcile" ,
 .BR "tk promote retry" ,
 or

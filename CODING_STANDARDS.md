@@ -3,8 +3,8 @@
 ## Rust
 
 Use idiomatic Rust. Prefer enums for domain states and `Result<T, E>` for
-fallible operations. When a SQL column has a CHECK constraint, represent
-its values with a Rust enum whose `text()` method owns the SQL spelling.
+fallible operations. When a SQL CHECK constraint enumerates text values,
+represent them with a Rust enum whose `text()` method owns the SQL spelling.
 
 When a type depends on evidence from a future Backend Adapter, defer its
 shape until that consumer exists.

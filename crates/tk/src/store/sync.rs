@@ -22,7 +22,8 @@ use crate::domain::backend_binding::BackendBinding;
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
     AdoptedItem, BackendCreate, BackendEdit, BackendItemClassification, BackendItemIdentity,
-    BackendItemRefresh, BackendOperation, BackendTicketFields, PullBindingObservation,
+    BackendItemRefresh, BackendOperation, BackendTicketFields, BoundItemContent,
+    PullBindingObservation,
 };
 use crate::domain::backend_outcome::{
     BackendCreateOutcome, BackendEditOutcome, Failure, FailureClass,
@@ -1210,13 +1211,7 @@ pub fn earliest_applicable_mutation(
 /// [`mark_mutation_skipped`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkipOutcome {
-    /// Every Mutation Type but the one exception below: skipping changes
-    /// only the Mutation's own state, to `skipped`. The Item is untouched.
     Bypassed,
-    /// The skipped Mutation was a failed `set_item_status` targeting `done`.
-    /// The Item was restored to `open` in the same transaction that moved
-    /// the Mutation to `skipped` (ADR-0046). Carries the Item's Display ID
-    /// so the command layer can name what it reopened.
     RelinquishedClose { display_id: String },
 }
 
@@ -1273,17 +1268,12 @@ impl From<mutations::TransitionError> for MarkSkippedError {
     }
 }
 
-/// Transition a `failed` Mutation Log entry into `skipped`, inside its own
-/// transaction. Refuses a Mutation that is not `failed`, or whose Mutation
-/// Type is `promote_ticket` / `promote_epic` ([`MarkSkippedError::CannotSkipPromotion`]).
-/// The edge preserves `failure_json`, so `tk sync log` can still show why the
-/// Mutation was bypassed.
+/// Skip one failed Mutation and commit before contacting the Backend.
+/// Keep its failure for `tk sync log`. Promotions use `tk promote cancel`.
 ///
-/// Skipping a failed `set_item_status` Mutation whose target is `done`
-/// additionally restores the Item to `open` in this same transaction
-/// (ADR-0046): retaining local `done` after the operator relinquishes the
-/// close would leave the Backend open forever, since `done` Items sit outside
-/// Backend Pull.
+/// In the same transaction, schedule a refresh for a skipped content edit
+/// or restore open Lifecycle for a skipped close. Pull imports Lifecycle
+/// only for open Items (ADR-0046).
 pub fn mark_mutation_skipped(
     conn: &mut Connection,
     _workflow: &RemoteWorkflowGuard,
@@ -1359,11 +1349,16 @@ pub fn mark_mutation_skipped(
                 display_id: relinquish_close(&tx, &item_id, sequence, now)?,
             }
         }
+        MutationType::UpdateTicket | MutationType::UpdateEpic => {
+            tx.execute(
+                "update items set content_refresh_pending = 1 where id = ?1 and origin = 'backend'",
+                [&item_id],
+            )?;
+            SkipOutcome::Bypassed
+        }
         MutationType::SetItemStatus
         | MutationType::SetTicketPriority
         | MutationType::SetTicketEffort
-        | MutationType::UpdateTicket
-        | MutationType::UpdateEpic
         | MutationType::SetTicketContainer
         | MutationType::ClearTicketContainer
         | MutationType::AddDependency
@@ -1391,15 +1386,9 @@ pub fn mark_mutation_skipped(
     Ok(outcome)
 }
 
-/// Restore an Item to `open` as Sync Skip relinquishes its failed close, and
-/// report the Display ID the command layer names (ADR-0046).
-///
-/// Runs while that closing Mutation is still `failed`: the row is what
-/// authorizes migration 016's trigger exception, so moving it to `skipped`
-/// first would drop the authorization before the reopen ran. `work_state` is
-/// written rather than assumed — ADR-0046 says the Item stays idle, and
-/// ADR-0043's discipline is that the writer keeps the pair coherent instead
-/// of inheriting it from `close_item` having cleared the other axis.
+/// Restore open Lifecycle and idle Work State before skipping the close.
+/// The Store's done guard needs the closing Mutation to still be failed
+/// (ADR-0046).
 fn relinquish_close(
     tx: &Connection,
     item_id: &str,
@@ -1427,11 +1416,8 @@ fn relinquish_close(
             }
             other => other.into(),
         })?;
-    // A failed closing Mutation implies its Item is `done` (see
-    // `MarkSkippedError::ReopenMatchedNothing`), so zero rows is not a race.
-    // It has to abort: committing the caller's transition on top of it would
-    // leave local `done` against a Backend the close never reached, which the
-    // open-only Pull working set never reconciles.
+    // A failed close should still have a done Item. Abort the skip if
+    // the reopen changed no rows so the Store keeps the outstanding intent.
     if reopened == 0 {
         return Err(MarkSkippedError::ReopenMatchedNothing(sequence));
     }
@@ -1553,31 +1539,50 @@ pub(crate) fn mutation_state_counts(
         .collect()
 }
 
-/// List open Backend Items in creation order. The retained Backend kind
-/// must match the Adapter, and no Promotion can be applying.
+/// Open Items for full refresh and done Items awaiting a content refresh.
+pub struct WorkingSet {
+    pub full_targets: Vec<BackendItemIdentity>,
+    pub content_targets: Vec<BackendItemIdentity>,
+}
+
+/// Return each set in creation order. The retained Backend kind must match
+/// the Adapter, and no Promotion can be applying.
 pub fn working_set(
     conn: &Connection,
     expected_kind: BackendKind,
-) -> Result<Vec<BackendItemIdentity>, RefreshStoreError> {
+) -> Result<WorkingSet, RefreshStoreError> {
     if let Some(sequence) = applying_mutation_sequence(conn)? {
         return Err(RefreshStoreError::ApplyingMutation(sequence));
     }
     ensure_backend_cohort(conn, expected_kind)?;
     let mut stmt = conn.prepare(
-        "select backend_key, display_value from items \
+        "select backend_key, display_value, status from items \
           where backend_kind = ?1 and backend_key is not null \
-            and status = 'open' \
+            and (status = 'open' or content_refresh_pending = 1) \
           order by created_seq asc",
     )?;
     let mut rows = stmt.query([expected_kind.text()])?;
-    let mut items = Vec::new();
+    let mut full_targets = Vec::new();
+    let mut content_targets = Vec::new();
     while let Some(row) = rows.next()? {
-        items.push(BackendItemIdentity {
+        let item = BackendItemIdentity {
             backend_key: row.get(0)?,
             display_id: row.get(1)?,
-        });
+        };
+        match row.get::<_, Lifecycle>(2)? {
+            Lifecycle::Open => full_targets.push(item),
+            Lifecycle::Done => content_targets.push(item),
+        }
     }
-    Ok(items)
+    Ok(WorkingSet {
+        full_targets,
+        content_targets,
+    })
+}
+
+enum Refresh<'a> {
+    Full(&'a BackendItemRefresh),
+    Content(&'a BoundItemContent),
 }
 
 /// Merge collected refresh results atomically. Refreshes address already-known
@@ -1589,10 +1594,11 @@ pub fn working_set(
 pub fn merge_backend_refreshes(
     conn: &mut Connection,
     expected_kind: BackendKind,
-    refreshes: &[(String, BackendItemRefresh)],
+    full: &[(String, BackendItemRefresh)],
+    content: &[(String, BoundItemContent)],
     now: &str,
 ) -> Result<SkippedRelationships, RefreshStoreError> {
-    if refreshes.is_empty() {
+    if full.is_empty() && content.is_empty() {
         return Ok(SkippedRelationships::default());
     }
     let tx = crate::store::write_transaction(conn)?;
@@ -1604,10 +1610,16 @@ pub fn merge_backend_refreshes(
     let shields = local_shields(&tx)?;
     let mut additions = Vec::new();
     let mut containments = Vec::new();
-    for (key, refresh) in refreshes {
+    let full_reads = full
+        .iter()
+        .map(|(key, refresh)| (key.as_str(), Refresh::Full(refresh)));
+    let content_reads = content
+        .iter()
+        .map(|(key, refresh)| (key.as_str(), Refresh::Content(refresh)));
+    for (key, refresh) in full_reads.chain(content_reads) {
         let existing = tx
             .query_row(
-                "select id, item_class, display_value, status from items \
+                "select id, item_class, display_value, status, content_refresh_pending from items \
                   where backend_kind = ?1 and backend_key = ?2",
                 params![expected_kind, key],
                 |row| {
@@ -1616,24 +1628,46 @@ pub fn merge_backend_refreshes(
                         target,
                         row.get::<_, String>(2)?,
                         row.get::<_, Lifecycle>(3)?,
+                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((target, display_id, lifecycle)) = existing else {
+        let Some((target, display_id, lifecycle, content_refresh_pending)) = existing else {
             continue;
         };
-        if let Some(binding) = &refresh.binding {
-            check_pull_binding(&tx, expected_kind, &display_id, target.1, binding)?;
-        }
-        if lifecycle != Lifecycle::Open {
+        let (item_id, item_class) = &target;
+        let (title, body, full_refresh) = match refresh {
+            Refresh::Full(refresh) => {
+                if let Some(binding) = &refresh.binding {
+                    check_pull_binding(&tx, expected_kind, &display_id, *item_class, binding)?;
+                }
+                // A local close can land while a full read is in flight.
+                let full = (lifecycle == Lifecycle::Open).then_some(refresh);
+                (refresh.title.as_str(), refresh.body.as_str(), full)
+            }
+            Refresh::Content(content) => {
+                if let Some(actual) = content.item_class {
+                    check_pull_class(&display_id, *item_class, actual)?;
+                }
+                (content.title.as_str(), content.body.as_str(), None)
+            }
+        };
+        if full_refresh.is_none() && !content_refresh_pending {
             continue;
         }
         let content_shield = shields.content.get(&target).copied().unwrap_or_default();
-        let (item_id, item_class) = target;
+        let title_write = (!content_shield.title).then_some(title);
+        let body_write = (!content_shield.body).then_some(body);
+        let Some(refresh) = full_refresh else {
+            tx.execute(
+                "update items set title = coalesce(?2, title), body = coalesce(?3, body), \
+                    updated_at = max(updated_at, ?4), content_refresh_pending = 0 where id = ?1",
+                params![item_id, title_write, body_write, now],
+            )?;
+            continue;
+        };
         let BackendItemRefresh {
-            title,
-            body,
             status,
             ticket_kind,
             ticket_fields,
@@ -1645,16 +1679,16 @@ pub fn merge_backend_refreshes(
             &tx,
             expected_kind,
             &shields,
-            &item_id,
+            item_id,
             blocked_by,
             &mut additions,
         )?;
-        if item_class == ItemClass::Ticket {
+        if *item_class == ItemClass::Ticket {
             follow_backend_container(
                 &tx,
                 expected_kind,
                 &shields,
-                &item_id,
+                item_id,
                 container.as_deref(),
                 &mut containments,
             )?;
@@ -1667,8 +1701,6 @@ pub fn merge_backend_refreshes(
         let effort_write = ticket_fields
             .and_then(|fields| fields.effort.shared())
             .filter(|_| !shields.effort.contains(item_id.as_str()));
-        let title_write = (!content_shield.title).then_some(title.as_str());
-        let body_write = (!content_shield.body).then_some(body.as_str());
         let work_state_write: Option<WorkState> = match status {
             Lifecycle::Open => None,
             Lifecycle::Done => Some(WorkState::Idle),
@@ -1684,7 +1716,7 @@ pub fn merge_backend_refreshes(
               priority = case when item_class = 'ticket' and ?11 then ?8 else priority end, \
               effort = case when item_class = 'ticket' and ?9 then ?10 else effort end, \
               status = ?4, \
-              work_state = coalesce(?7, work_state) \
+              work_state = coalesce(?7, work_state), content_refresh_pending = 0 \
               where id = ?1",
             params![item_id, title_write, body_write, status, now,
                 ticket_kind, work_state_write, priority_write.flatten(),
@@ -1710,13 +1742,7 @@ fn check_pull_binding(
     item_class: ItemClass,
     observed: &PullBindingObservation,
 ) -> Result<(), RefreshStoreError> {
-    if observed.item_class != item_class {
-        return Err(RefreshStoreError::ItemClassChanged {
-            item: display_id.into(),
-            expected: item_class.label(),
-            actual: observed.item_class.label(),
-        });
-    }
+    check_pull_class(display_id, item_class, observed.item_class)?;
     let mut display = conn.prepare_cached(
         "select display_value from items where backend_kind = ?1 and backend_key = ?2",
     )?;
@@ -1733,6 +1759,21 @@ fn check_pull_binding(
                 actual: identity.display_id.clone(),
             });
         }
+    }
+    Ok(())
+}
+
+fn check_pull_class(
+    display_id: &str,
+    expected: ItemClass,
+    actual: ItemClass,
+) -> Result<(), RefreshStoreError> {
+    if actual != expected {
+        return Err(RefreshStoreError::ItemClassChanged {
+            item: display_id.into(),
+            expected: expected.label(),
+            actual: actual.label(),
+        });
     }
     Ok(())
 }
@@ -2592,6 +2633,15 @@ mod tests {
         conn
     }
 
+    fn merge_full_pull(
+        conn: &mut Connection,
+        kind: BackendKind,
+        refreshes: &[(String, BackendItemRefresh)],
+        now: &str,
+    ) -> Result<SkippedRelationships, RefreshStoreError> {
+        merge_backend_refreshes(conn, kind, refreshes, &[], now)
+    }
+
     #[test]
     fn no_applicable_mutation_when_the_log_is_drained() {
         let conn = open_seeded();
@@ -2844,7 +2894,7 @@ mod tests {
         .unwrap();
         insert_dependency(&conn, "t2", "t1").unwrap();
 
-        let skipped = merge_backend_refreshes(
+        let skipped = merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[(
@@ -2901,7 +2951,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[(
@@ -2944,7 +2994,7 @@ mod tests {
         .unwrap();
         insert_dependency(&conn, "t2", "l3").unwrap();
 
-        let skipped = merge_backend_refreshes(
+        let skipped = merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[(
@@ -3012,7 +3062,7 @@ mod tests {
         .unwrap();
         containment::set(&conn, "t1", "l2").unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[(
@@ -3052,7 +3102,7 @@ mod tests {
             .unwrap();
 
             for listed in [Some("https://github.com/o/r/issues/3"), None] {
-                merge_backend_refreshes(
+                merge_full_pull(
                     &mut conn,
                     BackendKind::Github,
                     &[(
@@ -3212,7 +3262,7 @@ mod tests {
             )
             .unwrap();
 
-            merge_backend_refreshes(
+            merge_full_pull(
                 &mut conn,
                 BackendKind::Github,
                 &[(
@@ -3243,6 +3293,71 @@ mod tests {
                 (Lifecycle::Done, WorkState::Idle)
             );
         }
+    }
+
+    #[test]
+    fn content_refresh_after_skip_preserves_a_later_pending_body_edit() {
+        let mut conn = open_seeded();
+        seed_remote(&conn);
+        backend_ticket(&conn, "t1", "gh-1", "1", 1);
+        conn.execute(
+            "update items set title = 'Draft', status = 'done' where id = 't1'",
+            [],
+        )
+        .unwrap();
+        insert_fixture_mutation(
+            &conn,
+            FixtureMutation {
+                payload_json: r#"{"title":"Draft"}"#,
+                state: MutationState::Failed,
+                failure_json: Some(r#"{"detail":"rejected"}"#),
+                ..FixtureMutation::new(MutationType::UpdateTicket, "t1")
+            },
+        )
+        .unwrap();
+        mark_mutation_skipped(&mut conn, &RemoteWorkflowGuard::for_test(), 1, NOW).unwrap();
+        conn.execute(
+            "update items set body = 'Later body edit' where id = 't1'",
+            [],
+        )
+        .unwrap();
+        insert_fixture_mutation(
+            &conn,
+            FixtureMutation {
+                sequence: 2,
+                payload_json: r#"{"body":"Later body edit"}"#,
+                ..FixtureMutation::new(MutationType::UpdateTicket, "t1")
+            },
+        )
+        .unwrap();
+
+        merge_backend_refreshes(
+            &mut conn,
+            BackendKind::Github,
+            &[],
+            &[(
+                "1".into(),
+                BoundItemContent {
+                    title: "Backend title".into(),
+                    body: "Backend body".into(),
+                    item_class: None,
+                },
+            )],
+            NOW,
+        )
+        .unwrap();
+
+        let (title, body): (String, String) = conn
+            .query_row("select title, body from items where id = 't1'", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(title, "Backend title", "Pull can replace the skipped title");
+        assert_eq!(
+            body, "Later body edit",
+            "the pending body edit still shields the body"
+        );
+        assert_eq!(state_of(&conn, 2).unwrap(), MutationState::Pending);
     }
 
     #[test]
@@ -3284,7 +3399,7 @@ mod tests {
                 ..refresh("Backend title", Lifecycle::Open)
             };
 
-            merge_backend_refreshes(
+            merge_full_pull(
                 &mut conn,
                 BackendKind::Github,
                 &[("1".into(), backend.clone()), ("2".into(), backend)],
@@ -3356,7 +3471,7 @@ mod tests {
                 ..refresh("Backend title", Lifecycle::Open)
             };
 
-            merge_backend_refreshes(
+            merge_full_pull(
                 &mut conn,
                 BackendKind::Github,
                 &[("1".into(), backend.clone()), ("2".into(), backend)],
@@ -3420,7 +3535,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("1".into(), refresh("Backend title", Lifecycle::Done))],
@@ -3448,6 +3563,7 @@ mod tests {
         assert_eq!(
             working_set(&conn, BackendKind::Github)
                 .unwrap()
+                .full_targets
                 .into_iter()
                 .map(|item| item.backend_key)
                 .collect::<Vec<_>>(),
@@ -3472,7 +3588,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("1".into(), refresh("Stale title", Lifecycle::Done))],
@@ -3518,7 +3634,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[
@@ -3657,7 +3773,7 @@ mod tests {
             )
             .unwrap();
 
-            merge_backend_refreshes(
+            merge_full_pull(
                 &mut conn,
                 BackendKind::Github,
                 &[("1".into(), refresh("Backend title", Lifecycle::Open))],
@@ -3697,7 +3813,7 @@ mod tests {
             )
             .unwrap();
 
-            merge_backend_refreshes(
+            merge_full_pull(
                 &mut conn,
                 BackendKind::Github,
                 &[("1".into(), refresh("Backend title", Lifecycle::Open))],
@@ -3735,7 +3851,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[(
@@ -3801,7 +3917,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[(
@@ -3837,44 +3953,61 @@ mod tests {
     }
 
     #[test]
-    fn refresh_skips_item_that_left_the_working_set_during_pull() {
+    fn refresh_after_a_local_close_merges_only_content_awaiting_refresh() {
         let mut conn = open_seeded();
         seed_remote(&conn);
         backend_ticket(&conn, "t1", "gh-1", "1", 1);
         backend_ticket(&conn, "t2", "gh-2", "2", 2);
-        assert_eq!(
-            working_set(&conn, BackendKind::Github)
-                .unwrap()
-                .into_iter()
-                .map(|item| item.backend_key)
-                .collect::<Vec<_>>(),
-            vec!["1".to_owned(), "2".to_owned()]
-        );
-
-        // A local close can commit while sync waits for the Backend. The
-        // stale refresh must not reopen the Item or abort the batch.
-        conn.execute(
-            "update items set status = 'done', work_state = 'idle' where id = 't1'",
-            [],
-        )
-        .unwrap();
+        backend_ticket(&conn, "t3", "gh-3", "3", 3);
         insert_fixture_mutation(
             &conn,
             FixtureMutation {
-                sequence: 1,
-                payload_json: r#"{"status":"done"}"#,
-                state: MutationState::Pending,
-                ..FixtureMutation::new(MutationType::SetItemStatus, "t1")
+                payload_json: r#"{"title":"Old"}"#,
+                state: MutationState::Failed,
+                failure_json: Some(r#"{"detail":"rejected"}"#),
+                ..FixtureMutation::new(MutationType::UpdateTicket, "t3")
             },
         )
         .unwrap();
+        mark_mutation_skipped(&mut conn, &RemoteWorkflowGuard::for_test(), 1, NOW).unwrap();
+        assert_eq!(
+            working_set(&conn, BackendKind::Github)
+                .unwrap()
+                .full_targets
+                .into_iter()
+                .map(|item| item.backend_key)
+                .collect::<Vec<_>>(),
+            vec!["1".to_owned(), "2".to_owned(), "3".to_owned()]
+        );
 
-        merge_backend_refreshes(
+        // Close both Items after Pull selects them. Only t3 awaits a content refresh.
+        conn.execute(
+            "update items set status = 'done', work_state = 'idle' where id in ('t1', 't3')",
+            [],
+        )
+        .unwrap();
+        for (sequence, id) in [(2, "t1"), (3, "t3")] {
+            insert_fixture_mutation(
+                &conn,
+                FixtureMutation {
+                    sequence,
+                    payload_json: r#"{"status":"done"}"#,
+                    ..FixtureMutation::new(MutationType::SetItemStatus, id)
+                },
+            )
+            .unwrap();
+        }
+
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[
                 ("1".into(), refresh("Stale open", Lifecycle::Open)),
                 ("2".into(), refresh("Closed upstream", Lifecycle::Done)),
+                (
+                    "3".into(),
+                    refresh("Backend title after Skip", Lifecycle::Open),
+                ),
             ],
             "2026-05-20T00:00:00Z",
         )
@@ -3893,7 +4026,8 @@ mod tests {
             rows,
             vec![
                 ("Old".into(), "done".into()),
-                ("Closed upstream".into(), "done".into())
+                ("Closed upstream".into(), "done".into()),
+                ("Backend title after Skip".into(), "done".into()),
             ]
         );
     }
@@ -3904,7 +4038,7 @@ mod tests {
         seed_remote(&conn);
         backend_ticket(&conn, "t1", "gh-1", "1", 1);
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("1".into(), refresh("Backend Wins", Lifecycle::Done))],
@@ -3935,7 +4069,7 @@ mod tests {
         backend_ticket(&conn, "t2", "gh-2", "2", 2);
         clear_remote(&mut conn).unwrap();
 
-        let error = merge_backend_refreshes(
+        let error = merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[
@@ -3995,7 +4129,7 @@ mod tests {
         )
         .unwrap();
 
-        let error = merge_backend_refreshes(
+        let error = merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[
@@ -4029,7 +4163,7 @@ mod tests {
         let mut conn = open_seeded();
         seed_remote(&conn);
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("404".into(), refresh("Unknown", Lifecycle::Open))],
@@ -4065,7 +4199,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("9".into(), refresh("Fresh Epic", Lifecycle::Open))],
@@ -4155,7 +4289,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("1".into(), refresh("Backend Title", Lifecycle::Open))],
@@ -4201,7 +4335,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("1".into(), refresh("Closed Upstream", Lifecycle::Done))],
@@ -4241,7 +4375,7 @@ mod tests {
         )
         .unwrap();
 
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[("1".into(), refresh("Backend Title", Lifecycle::Open))],
@@ -6669,7 +6803,7 @@ mod tests {
             NOW,
         )
         .unwrap();
-        merge_backend_refreshes(
+        merge_full_pull(
             &mut conn,
             BackendKind::Github,
             &[(

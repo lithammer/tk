@@ -135,6 +135,72 @@ fn class_drift_and_moved_done_endpoints_stop_the_merge() {
 }
 
 #[test]
+fn done_content_refresh_checks_jira_binding_without_reading_other_fields() {
+    let store = TmpStore::new("repo");
+    let conn = jira_store(&store);
+    seed_issue(&conn, "1", false, "done");
+    conn.execute(
+        "update items set content_refresh_pending = 1 where id = '1'",
+        [],
+    )
+    .unwrap();
+    let subtask = json!({
+        "id":"1","key":"PROJ-1","url":format!("https://{SITE}/browse/PROJ-1"),
+        "summary":"Remote subtask","description":null,"project":{"key":"PROJ"},
+        "issuetype":{"name":"Sub-task","hierarchyLevel":-1,"subtask":true}
+    });
+    let mut moved = subtask.clone();
+    moved["key"] = json!("OTHER-1");
+    moved["url"] = json!(format!("https://{SITE}/browse/OTHER-1"));
+    moved["project"]["key"] = json!("OTHER");
+    let mut epic = subtask.clone();
+    epic["issuetype"] = json!({"name":"Epic","hierarchyLevel":1,"subtask":false});
+    let dir = cwd();
+    for (record, diagnostic) in [
+        (moved, Some("PROJ-1: Jira returned OTHER-1")),
+        (
+            epic,
+            Some("PROJ-1: Jira now reports Epic for a bound Ticket"),
+        ),
+        (subtask, None),
+    ] {
+        let mut h = Harness::new(&dir, &store);
+        expect_start(&h, &store);
+        h.runner.expect_fields(
+            &workitem_argv(&[
+                "get",
+                "1",
+                "--fields",
+                "summary,description,issuetype,project",
+            ]),
+            "--fields",
+            output(
+                envelope(
+                    "get",
+                    json!({"issueIdOrKey":"1"}),
+                    json!({}),
+                    json!([record]),
+                ),
+                0,
+            ),
+        );
+        if let Some(diagnostic) = diagnostic {
+            sync_fails(&mut h, diagnostic);
+            assert_stored_content(&conn, "1");
+        } else {
+            assert_eq!(run(&mut h, &["sync"]), Exit::Ok, "{}", h.err());
+            assert_eq!(
+                field(&conn, "1", "title").as_deref(),
+                Some("Remote subtask")
+            );
+            assert_eq!(field(&conn, "1", "body").as_deref(), Some(""));
+            assert_eq!(field(&conn, "1", "status").as_deref(), Some("done"));
+        }
+        h.runner.assert_all_consumed();
+    }
+}
+
+#[test]
 fn a_newly_done_ticket_uses_project_metadata_and_the_final_priority_order() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);

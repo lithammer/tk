@@ -40,7 +40,7 @@ impl JiraAdapter<'_> {
         if self.confirm_parent_matches(ticket, &current_parent, requested_parent)? {
             return Ok(());
         }
-        let issue_type = issue.issuetype.clone();
+        let issue_type = issue.content.issuetype.clone();
         issue.check_edit_body()?;
 
         let fields =
@@ -61,7 +61,7 @@ impl JiraAdapter<'_> {
             },
             |write| {
                 let (current, parent) = self.read_ticket_parent(ticket)?;
-                if current.issuetype != issue_type {
+                if current.content.issuetype != issue_type {
                     return Err(unsupported(
                         ticket.issue_key(),
                         "the Jira issue type changed",
@@ -105,7 +105,7 @@ impl JiraAdapter<'_> {
         let key = ticket.issue_key();
         let fields = [ISSUE_FIELDS, &["parent"]].concat();
         let IssueParentReply { issue, parent } = self.get_issue(key, ticket.issue_id, &fields)?;
-        let class = self.check_binding_class(ticket, ItemClass::Ticket, &issue)?;
+        let class = self.check_binding_class(ticket, ItemClass::Ticket, &issue.content)?;
         if matches!(&parent, Parent::Issue(parent) if !parent.has_valid_identity()) {
             return Err(unsupported(key, "parent has an invalid Jira identity"));
         }

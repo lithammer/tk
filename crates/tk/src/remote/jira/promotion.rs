@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 
 use super::fields::FieldsInput;
 use super::{
-    IssueClass, IssueRef, IssueType, JiraAdapter, Project, bound_body, decode_native_reply,
-    error_detail, is_positive_integer, markdown, twg_failure, unsupported,
+    IssueClass, IssueRef, IssueType, JiraAdapter, Project, decode_native_reply, error_detail,
+    is_positive_integer, markdown, twg_failure, unsupported,
 };
 use crate::domain::backend_operation::{BackendCreate, BackendItemIdentity, BackendItemInspection};
 use crate::domain::backend_outcome::BackendCreateOutcome;
@@ -132,7 +132,7 @@ impl JiraAdapter<'_> {
     ) -> Result<BackendItemInspection, AdapterReadError> {
         let prefix = self.browse_url("");
         let key = input.strip_prefix(&prefix).unwrap_or(input);
-        let issue = self.read_issue(key)?;
+        let issue = self.read_issue(key)?.content;
         let class = issue.class()?;
         if class == IssueClass::Subtask {
             return Err(AdapterReadError::Failed(format!(
@@ -140,14 +140,12 @@ impl JiraAdapter<'_> {
                 issue.key
             )));
         }
-        if issue.summary.is_empty() {
-            return Err(unsupported(&issue.key, "Jira returned an empty summary"));
-        }
-        let body = bound_body(&issue.key, issue.description, "get reply")?;
+        let identity = self.identity(&issue.id, issue.key.clone());
+        let content = issue.into_title_body()?;
         Ok(BackendItemInspection {
-            identity: self.identity(&issue.id, issue.key),
-            title: issue.summary,
-            body,
+            identity,
+            title: content.title,
+            body: content.body,
             classification: class.backend_classification(),
         })
     }

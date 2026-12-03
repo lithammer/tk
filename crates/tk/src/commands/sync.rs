@@ -1,12 +1,7 @@
 //! Working set refresh and Mutation Log commands.
 //!
-//! `tk sync` opens the configured Backend Adapter via
-//! [`crate::remote::factory::open_configured`]. The engine
-//! ([`crate::sync::run_sync`]) refreshes open Backend Items before applying
-//! queued Mutations (ADR-0034).
-//!
 //! `tk sync --skip <id>` commits the skip under the Remote workflow guard
-//! before opening the Adapter.
+//! before opening the Adapter and calling [`crate::sync::run_sync`].
 //!
 //! `tk sync log` reads the Mutation Log through [`crate::store::sync`]; it
 //! needs no Adapter.
@@ -419,6 +414,7 @@ mod tests {
     use crate::commands::testing::{Harness, cwd, expect_git, expect_github_pull, seed_store};
     use crate::domain::backend_kind::BackendKind;
     use crate::domain::backend_operation::BackendItemIdentity;
+    use crate::domain::item_class::ItemClass;
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::mutation_payload::Promotion;
     use crate::domain::mutation_state::MutationState;
@@ -720,6 +716,170 @@ mod tests {
     }
 
     #[test]
+    fn sync_skip_refreshes_done_content_once_after_failures() {
+        const TARGET: &str = "https://github.com/o/r/issues/1";
+        const OTHER: &str = "https://github.com/o/r/issues/3";
+        for class in [ItemClass::Ticket, ItemClass::Epic] {
+            let store = TmpStore::new("repo");
+            let conn = seed_store(&store);
+            insert_fixture_remote(&conn, FixtureRemote::default()).unwrap();
+            insert_fixture_item(
+                &conn,
+                FixtureItem {
+                    id: "target",
+                    display: "gh-1",
+                    item_class: class.text(),
+                    ticket_kind: (class == ItemClass::Ticket).then_some("task"),
+                    priority: (class == ItemClass::Ticket).then_some("P2"),
+                    title: "Draft",
+                    body: "Old body",
+                    origin: "backend",
+                    backend_kind: Some("github"),
+                    backend_key: Some(TARGET),
+                    created_seq: 1,
+                    ..FixtureItem::default()
+                },
+            )
+            .unwrap();
+            insert_fixture_mutation(
+                &conn,
+                FixtureMutation {
+                    item_class: class,
+                    payload_json: r#"{"title":"Draft"}"#,
+                    ..FixtureMutation::new(class.update_mutation_type(), "target")
+                },
+            )
+            .unwrap();
+            let cwd_path = cwd();
+            let mut first = Harness::new(&cwd_path, &store);
+            expect_git(&first, &store);
+            expect_github_pull(
+                &first,
+                "o",
+                "r",
+                1,
+                "Backend title",
+                "First body",
+                Lifecycle::Done,
+            );
+            let rejected = RunOutput {
+                exit_code: 1,
+                stdout: vec![],
+                stderr: b"edit rejected".to_vec(),
+            };
+            first
+                .runner
+                .expect(&["gh", "issue", "edit", TARGET], rejected.clone());
+            assert_eq!(run(first.deps(), &["sync"]), Exit::Failure);
+            first.runner.assert_all_consumed();
+            assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Failed);
+
+            let content = |id| {
+                conn.query_row(
+                    "select title, body, status from items where id = ?1",
+                    [id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Lifecycle>(2)?,
+                        ))
+                    },
+                )
+                .unwrap()
+            };
+            let draft = ("Draft".into(), "First body".into(), Lifecycle::Done);
+            assert_eq!(content("target"), draft);
+            backend_ticket(&conn, "open", "gh-2", "https://github.com/o/r/issues/2", 2);
+            insert_fixture_item(
+                &conn,
+                FixtureItem {
+                    id: "other",
+                    display: "gh-3",
+                    title: "Other",
+                    origin: "backend",
+                    backend_kind: Some("github"),
+                    backend_key: Some(OTHER),
+                    status: "done",
+                    created_seq: 3,
+                    ..FixtureItem::default()
+                },
+            )
+            .unwrap();
+            insert_fixture_mutation(
+                &conn,
+                FixtureMutation {
+                    sequence: 2,
+                    payload_json: r#"{"title":"Other"}"#,
+                    ..FixtureMutation::new(MutationType::UpdateTicket, "other")
+                },
+            )
+            .unwrap();
+            let fresh = RunOutput {
+                exit_code: 0,
+                stdout: br#"{"number":1,"url":"https://github.com/o/r/issues/1","title":"Backend title","body":"New body"}"#.to_vec(),
+                stderr: vec![],
+            };
+            let unreadable = RunOutput {
+                stderr: b"read denied".to_vec(),
+                ..rejected
+            };
+            let open_before = content("open");
+            for (args, view, diagnostic) in [
+                (&["sync", "--skip", "1"][..], &unreadable, "read denied"),
+                (&["sync"][..], &fresh, "test merge failure"),
+            ] {
+                let mut h = Harness::new(&cwd_path, &store);
+                expect_git(&h, &store);
+                expect_github_pull(&h, "o", "r", 2, "Open upstream", "", Lifecycle::Open);
+                h.runner
+                    .expect(&["gh", "issue", "view", TARGET], view.clone());
+                if view.succeeded() {
+                    conn.execute_batch(
+                        "create trigger fail_refresh before update of title on items
+                         when old.id = 'target' begin select raise(abort, 'test merge failure'); end",
+                    ).unwrap();
+                }
+                assert_eq!(run(h.deps(), args), Exit::Failure);
+                assert!(h.err().contains(diagnostic), "{}", h.err());
+                h.runner.assert_all_consumed();
+                assert_eq!(content("target"), draft);
+                assert_eq!(content("open"), open_before);
+                assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Skipped);
+                assert_eq!(state_of(&conn, 2).unwrap(), MutationState::Pending);
+            }
+            conn.execute_batch("drop trigger fail_refresh").unwrap();
+
+            let mut retry = Harness::new(&cwd_path, &store);
+            expect_git(&retry, &store);
+            expect_github_pull(&retry, "o", "r", 2, "Open upstream", "", Lifecycle::Open);
+            retry.runner.expect(&["gh", "issue", "view", TARGET], fresh);
+            retry.runner.expect(
+                &["gh", "issue", "edit", OTHER],
+                RunOutput {
+                    exit_code: 0,
+                    stdout: vec![],
+                    stderr: vec![],
+                },
+            );
+            assert_eq!(run(retry.deps(), &["sync"]), Exit::Ok, "{}", retry.err());
+            retry.runner.assert_all_consumed();
+            assert_eq!(
+                content("target"),
+                ("Backend title".into(), "New body".into(), Lifecycle::Done)
+            );
+            assert_eq!(content("open").0, "Open upstream");
+            assert_eq!(state_of(&conn, 2).unwrap(), MutationState::Applied);
+
+            let mut next = Harness::new(&cwd_path, &store);
+            expect_git(&next, &store);
+            expect_github_pull(&next, "o", "r", 2, "Open upstream", "", Lifecycle::Open);
+            assert_eq!(run(next.deps(), &["sync"]), Exit::Ok, "{}", next.err());
+            next.runner.assert_all_consumed();
+        }
+    }
+
+    #[test]
     fn sync_skip_reports_the_relinquished_close_before_adapter_work() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
@@ -811,8 +971,6 @@ mod tests {
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
         expect_git(&h, &store);
-        // The reopen lands before this Pull call, so the Item is back in the
-        // open-only working set; the Backend answers with the issue closed.
         expect_github_pull(
             &h,
             "o",
@@ -829,7 +987,7 @@ mod tests {
             "Skipped Mutation 1; restored gh-1 to open.\nSync complete: 1 pulled, 0 applied.\n"
         );
 
-        // Pull must refresh title and body as well as Lifecycle after the reopen.
+        // The Item is done both before and after sync. Fresh content shows Pull reached it.
         let (status, title, body): (String, String, String) = Connection::open(store.db_path())
             .unwrap()
             .query_row(

@@ -151,7 +151,7 @@ impl JiraAdapter<'_> {
         let PriorityIssue { issue, priority } = self.get_issue(key, target.issue_id, &fields)?;
         let PriorityValue(priority) =
             priority.ok_or_else(|| unsupported(key, "get reply omitted Priority"))?;
-        self.check_binding_class(target, ItemClass::Ticket, &issue)?;
+        self.check_binding_class(target, ItemClass::Ticket, &issue.content)?;
         issue.check_edit_body()?;
         if priority.as_ref().is_some_and(|value| !value.has_valid_id()) {
             return Err(unsupported(key, "get reply has an invalid Priority ID"));
@@ -277,7 +277,7 @@ fn confirm_relationship_write(
 
 impl Issue {
     fn check_edit_body(self) -> Result<(), AdapterReadError> {
-        bound_body(&self.key, self.description, "get reply").map(drop)
+        bound_body(&self.content.key, self.content.description, "get reply").map(drop)
     }
 }
 

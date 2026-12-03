@@ -55,8 +55,10 @@ pub enum DetachError {
     Local,
     #[error("the Item is a Pending Promotion")]
     PendingPromotion,
-    #[error("the Binding has ambiguous local Display ID provenance")]
-    AmbiguousDisplayProvenance,
+    #[error("choose a legacy Alias for the local Display ID")]
+    LegacyAliasChoice { aliases: Vec<String> },
+    #[error("--local-id requires an ambiguous legacy Binding")]
+    UnexpectedLocalId,
     #[error(transparent)]
     InvalidDisplayProvenance(#[from] InvalidBindingDisplayProvenance),
     #[error("mutation {sequence} belongs to a Promotion Operation with an unresolved Promotion")]
@@ -97,6 +99,7 @@ impl From<mutations::TransitionError> for DetachError {
 pub fn detach(
     store: &mut Store,
     display_arg: &str,
+    local_id: Option<&str>,
     now: &str,
 ) -> Result<DetachReport, DetachError> {
     let tx = crate::store::write_transaction(&mut store.conn)?;
@@ -129,12 +132,25 @@ pub fn detach(
     };
     let provenance =
         BindingDisplayProvenance::from_stored(&stored_provenance, displaced_display_id)?;
-    let displaced_display_id = match provenance {
-        BindingDisplayProvenance::None => None,
-        BindingDisplayProvenance::Known(display_id) => Some(display_id),
-        BindingDisplayProvenance::Ambiguous => {
-            return Err(DetachError::AmbiguousDisplayProvenance);
+    let restore_id = match (provenance, local_id) {
+        (BindingDisplayProvenance::None, None) => None,
+        (BindingDisplayProvenance::Known(display_id), None) => Some(display_id),
+        (BindingDisplayProvenance::Ambiguous, choice) => {
+            let mut stmt = tx.prepare(
+                "select value from item_ids where item_id = ?1 and source = 'alias' order by value",
+            )?;
+            let aliases = stmt
+                .query_map([&reference.id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let selected = choice.and_then(|choice| {
+                aliases
+                    .iter()
+                    .find(|alias| alias.eq_ignore_ascii_case(choice))
+                    .cloned()
+            });
+            Some(selected.ok_or(DetachError::LegacyAliasChoice { aliases })?)
         }
+        (_, Some(_)) => return Err(DetachError::UnexpectedLocalId),
     };
 
     if let Some((display_id, item_class)) = backend_item_blocked_by_local(&tx, &reference.id)? {
@@ -157,8 +173,8 @@ pub fn detach(
         }
     }
 
-    let restores_displaced_id = displaced_display_id.is_some();
-    let local_display_id = match displaced_display_id {
+    let restores_alias = restore_id.is_some();
+    let local_display_id = match restore_id {
         Some(display_id) => display_id,
         None => next_display_id(&tx)?.ok_or(DetachError::DisplayPrefixMissing)?,
     };
@@ -194,7 +210,7 @@ pub fn detach(
         "delete from item_ids where item_id = ?1 and source = 'display'",
         params![&reference.id],
     )?;
-    if restores_displaced_id {
+    if restores_alias {
         tx.execute(
             "update item_ids set source = 'display' \
               where item_id = ?1 and value = ?2 and source = 'alias'",
@@ -207,7 +223,7 @@ pub fn detach(
         "update items \
             set display_value = ?2, origin = 'local', backend_kind = null, backend_key = null, \
                 updated_at = ?3, binding_display_provenance = 'none', \
-                binding_local_display_value = null \
+                binding_local_display_value = null, content_refresh_pending = 0 \
           where id = ?1",
         params![&reference.id, &local_display_id, now],
     )?;

@@ -13,7 +13,7 @@
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::backend_operation::{
     AdoptedItem, BackendCreate, BackendEdit, BackendItemIdentity, BackendItemInspection,
-    BackendPull,
+    BackendPull, BoundItemContent,
 };
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
 use crate::domain::promotion_capability::{PromotionCapabilities, PromotionRequirements};
@@ -53,11 +53,15 @@ pub trait Adapter {
     /// Resolve the input to a canonical identity and a snapshot for Adopt.
     fn read_for_adopt(&mut self, input: &str) -> Result<AdoptedItem, AdapterReadError>;
 
-    /// Refresh backend-owned fields for the exact requested working set.
-    ///
-    /// A successful Pull has one ordered result for every requested Backend key
-    /// and no extras. A failure prevents any refresh from being merged.
+    /// Return one full refresh per requested Backend key, in request order.
+    /// The sync engine merges only when all reads succeed.
     fn pull(&mut self, items: &[BackendItemIdentity]) -> Result<BackendPull, AdapterReadError>;
+
+    /// Return title and body after verifying the reply matches the Binding.
+    fn read_bound_content(
+        &mut self,
+        item: &BackendItemIdentity,
+    ) -> Result<BoundItemContent, AdapterReadError>;
 
     /// Resolve a candidate's key to its canonical identity and read the
     /// title, body, and classification for Promotion Reconciliation.

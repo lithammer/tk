@@ -15,6 +15,9 @@ pub struct Args {
     /// Display ID or Alias of the Backend Item to detach.
     #[arg(value_name = "ID")]
     pub id: String,
+    /// Use one of this Item's Aliases if its former local Display ID is ambiguous.
+    #[arg(long, value_name = "ALIAS")]
+    pub local_id: Option<String>,
 }
 
 /// Run `tk detach <id>` without opening a Backend Adapter.
@@ -24,8 +27,13 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let _workflow = store
         .lock_remote_workflow()
         .map_err(CommandError::failure)?;
-    let report = detach::detach(&mut store, &args.id, &deps.clock.now_iso())
-        .map_err(|err| detach_error(err, &args.id))?;
+    let report = detach::detach(
+        &mut store,
+        &args.id,
+        args.local_id.as_deref(),
+        &deps.clock.now_iso(),
+    )
+    .map_err(|err| detach_error(err, &args.id))?;
     let _ = writeln!(
         deps.stdout,
         "Detached: Backend {} {} → Local {} {}",
@@ -91,8 +99,12 @@ fn detach_error(err: detach::DetachError, id: &str) -> CommandError {
         detach::DetachError::PendingPromotion => CommandError::failure(format!(
             "'{id}' is a Pending Promotion; use 'tk promote cancel {id}' instead"
         )),
-        detach::DetachError::AmbiguousDisplayProvenance => CommandError::failure(format!(
-            "'{id}' has ambiguous local Display ID provenance from multiple legacy Aliases; Detach cannot choose one"
+        detach::DetachError::LegacyAliasChoice { aliases } => CommandError::failure(format!(
+            "'{id}' has ambiguous local Display ID provenance. Choose one of its Aliases ({}) with 'tk detach {id} --local-id <alias>'",
+            aliases.join(", ")
+        )),
+        detach::DetachError::UnexpectedLocalId => CommandError::failure(format!(
+            "'{id}' does not have ambiguous local Display ID provenance. Run 'tk detach {id}' without --local-id"
         )),
         detach::DetachError::UnresolvedPromotionOperation {
             sequence,
@@ -161,7 +173,13 @@ mod tests {
 
     fn run_rendered(h: &mut Harness<'_>, id: &str) -> Exit {
         let mut deps = h.deps();
-        match run(&mut deps, Args { id: id.into() }) {
+        match run(
+            &mut deps,
+            Args {
+                id: id.into(),
+                local_id: None,
+            },
+        ) {
             Ok(exit) => exit,
             Err(err) => {
                 let exit = err.exit();
@@ -558,9 +576,11 @@ mod tests {
     }
 
     #[test]
-    fn detach_refuses_ambiguous_legacy_alias_provenance() {
+    fn detach_requires_an_owned_alias_to_clear_an_ambiguous_binding() {
+        const OTHER: &str = "https://github.com/o/r/issues/43";
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
+        insert_fixture_remote(&conn, FixtureRemote::default()).unwrap();
         insert_fixture_item(
             &conn,
             backend_ticket(
@@ -575,7 +595,8 @@ mod tests {
         crate::store::testing::insert_alias(&conn, "tk-1", "target").unwrap();
         crate::store::testing::insert_alias(&conn, "old-1", "target").unwrap();
         conn.execute(
-            "update items set binding_display_provenance = 'ambiguous' where id = 'target'",
+            "update items set binding_display_provenance = 'ambiguous', status = 'done',
+                 content_refresh_pending = 1 where id = 'target'",
             [],
         )
         .unwrap();
@@ -588,21 +609,102 @@ mod tests {
             },
         )
         .unwrap();
+        insert_fixture_item(
+            &conn,
+            FixtureItem {
+                status: "done",
+                ..backend_ticket("other", "gh-43", "Other work", OTHER, 2)
+            },
+        )
+        .unwrap();
+        crate::store::testing::insert_alias(&conn, "other-1", "other").unwrap();
+        insert_fixture_mutation(
+            &conn,
+            FixtureMutation {
+                sequence: 2,
+                payload_json: r#"{"title":"Other work"}"#,
+                ..FixtureMutation::new(MutationType::UpdateTicket, "other")
+            },
+        )
+        .unwrap();
         let cwd_path = cwd();
+        for args in [
+            &["detach", "gh-42"][..],
+            &["detach", "gh-42", "--local-id", "other-1"],
+            &["detach", "gh-42", "--local-id", "gh-42"],
+        ] {
+            let mut h = Harness::new(&cwd_path, &store);
+            expect_git(&h, &store);
+            let argv: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(
+                crate::cli::run_argv(h.deps(), &argv).unwrap(),
+                Exit::Failure
+            );
+            let diagnostic = h.err();
+            assert!(
+                diagnostic.contains("ambiguous local Display ID provenance"),
+                "{diagnostic}"
+            );
+            assert!(
+                diagnostic.contains("tk detach gh-42 --local-id <alias>"),
+                "{diagnostic}"
+            );
+            assert!(
+                diagnostic.contains("old-1") && diagnostic.contains("tk-1"),
+                "{diagnostic}"
+            );
+            assert!(!diagnostic.contains("other-1"), "{diagnostic}");
+            h.runner.assert_all_consumed();
+        }
+
         let mut h = Harness::new(&cwd_path, &store);
         expect_git(&h, &store);
-
-        assert_eq!(run_rendered(&mut h, "gh-42"), Exit::Failure);
+        let argv = ["detach", "gh-42", "--local-id", "OLD-1"].map(str::to_owned);
         assert_eq!(
-            h.err(),
-            "tk detach: 'gh-42' has ambiguous local Display ID provenance from multiple legacy Aliases; Detach cannot choose one\n"
+            crate::cli::run_argv(h.deps(), &argv).unwrap(),
+            Exit::Ok,
+            "{}",
+            h.err()
         );
-        let origin: String = conn
-            .query_row("select origin from items where id = 'target'", [], |row| {
-                row.get(0)
-            })
+        assert!(
+            h.out()
+                .contains("Backend Ticket gh-42 → Local Ticket old-1")
+        );
+        let restored: (String, bool) = conn
+            .query_row(
+                "select display_value, content_refresh_pending from items where id = 'target'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
-        assert_eq!(origin, "backend");
+        assert_eq!(restored, ("old-1".into(), false));
+        expect_git(&h, &store);
+        assert_eq!(run_show_rendered(&mut h, "tk-1"), Exit::Ok);
+        assert!(
+            h.out().contains("✓ old-1 · Legacy promoted work"),
+            "{}",
+            h.out()
+        );
+        h.runner.assert_all_consumed();
+
+        let mut sync = Harness::new(&cwd_path, &store);
+        expect_git(&sync, &store);
+        sync.runner.expect_exact(
+            &["gh", "issue", "edit", OTHER, "--title", "Other work"],
+            crate::proc::RunOutput {
+                exit_code: 0,
+                stdout: vec![],
+                stderr: vec![],
+            },
+        );
+        assert_eq!(
+            crate::cli::run_argv(sync.deps(), &["sync".into()]).unwrap(),
+            Exit::Ok,
+            "{}",
+            sync.err()
+        );
+        assert_eq!(sync.out(), "Sync complete: 0 pulled, 1 applied.\n");
+        sync.runner.assert_all_consumed();
     }
 
     #[test]

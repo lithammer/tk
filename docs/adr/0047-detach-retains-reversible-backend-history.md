@@ -7,3 +7,8 @@ restore the displaced local Display ID so users can re-adopt the same object
 without minting a duplicate Item. Re-Adopt imports the Backend snapshot and
 queues representable relationships afresh because cancelled Mutations
 represent withdrawn intent.
+
+Some legacy Bindings retain several Aliases but never recorded which one
+was the displaced Display ID. Require the user to choose an existing Alias
+of that Item. Detach can then drop the Binding and any pending content
+refresh without guessing which Alias to restore.
