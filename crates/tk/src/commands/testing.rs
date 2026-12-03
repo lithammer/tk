@@ -1,7 +1,8 @@
 //! Shared unit-test scaffolding for the command modules.
 //!
-//! Command tests share in-memory writers, an isolated Repository Store, and
-//! queued Git discovery and Store pointer reads.
+//! Command tests share in-memory I/O and a scripted process runner.
+//! Tests that open a Repository Store can use Store fixtures and queue Git
+//! discovery and pointer reads.
 //!
 //! Available to crate tests only — `mod testing` is gated on `#[cfg(test)]` in
 //! `commands/mod.rs`, mirroring `store/mod.rs`.
@@ -46,7 +47,7 @@ pub(crate) struct Harness<'a> {
     pub runner: FakeRunner,
     pub clock: FakeClock,
     rng: StdRng,
-    data_root: PathBuf,
+    data_root: Option<PathBuf>,
     cwd: &'a Path,
 }
 
@@ -59,6 +60,14 @@ impl<'a> Harness<'a> {
     /// Use the fixture's isolated data root and an explicit RNG seed.
     /// Tests pin the seed when they assert exact generated IDs.
     pub fn with_seed(cwd: &'a Path, store: &TmpStore, seed: u64) -> Self {
+        Self::with_data_root(cwd, Some(store.data_root.clone()), seed)
+    }
+
+    pub fn without_store(cwd: &'a Path) -> Self {
+        Self::with_data_root(cwd, None, 0)
+    }
+
+    fn with_data_root(cwd: &'a Path, data_root: Option<PathBuf>, seed: u64) -> Self {
         Self {
             stdout: Vec::new(),
             stderr: Vec::new(),
@@ -66,7 +75,7 @@ impl<'a> Harness<'a> {
             runner: FakeRunner::new(),
             clock: FakeClock::new(CLOCK_MS),
             rng: StdRng::seed_from_u64(seed),
-            data_root: store.data_root.clone(),
+            data_root,
             cwd,
         }
     }
@@ -83,9 +92,10 @@ impl<'a> Harness<'a> {
     /// exercise the coloured path.
     pub fn deps_with(&mut self, styler: Styler) -> Deps<'_> {
         Deps {
-            data_root: Some(&self.data_root),
+            data_root: self.data_root.as_deref(),
             migration_boundary: |_| Ok(()),
             stdout: &mut self.stdout,
+            stdout_is_terminal: false,
             stderr: &mut self.stderr,
             stdin: &mut self.stdin,
             runner: &self.runner,

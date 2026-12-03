@@ -1,10 +1,9 @@
-//! Terminal-rendering sanitisers for Repository Store text fields.
+//! Escape terminal control bytes in text.
 //!
 //! Stored titles and bodies remain byte-for-byte in the SQLite store.
-//! These helpers sit at output boundaries so user/Remote-controlled text
-//! cannot emit bytes that terminals interpret as SGR, OSC/APC, cursor
-//! movement, bell, or line-editing controls — while still making those
-//! bytes visible to developers (lowercase `\xNN` text).
+//! At output boundaries, these helpers escape bytes that terminals interpret
+//! as SGR, OSC/APC, cursor movement, bell, or line-editing controls. The bytes
+//! stay visible as lowercase `\xNN` text.
 //!
 //! Sanitising is UTF-8 aware: the input is decoded as UTF-8 and classified
 //! per `char`, so legitimate multibyte characters (arrows, dashes, accented
@@ -21,8 +20,9 @@
 //! - [`write_sanitized_line`]: titles, summaries, and blocker reasons
 //!   are single-line fields. CR / LF / Tab fold to spaces so a stray
 //!   newline cannot rewrite surrounding row layout.
-//! - [`write_sanitized_body`]: multi-line Ticket bodies. LF and Tab are
-//!   layout-preserving; CRLF normalises to LF; bare CR escapes.
+//! - [`write_sanitized_body`]: multi-line text such as Ticket bodies and
+//!   release notes. LF and Tab keep their layout. CRLF normalises to LF.
+//!   Bare CR escapes.
 //!
 //! Both write to a `&mut dyn io::Write` rather than allocating a
 //! sanitised `String`, avoiding a copy for the all-clean common case.
@@ -50,10 +50,8 @@ pub fn write_sanitized_line<W: io::Write + ?Sized>(writer: &mut W, text: &[u8]) 
     write_sanitized(writer, text, TextShape::Line)
 }
 
-/// Write a multi-line Repository Store body with terminal control bytes
-/// rendered inert. LF and Tab remain layout bytes for descriptions; CRLF
-/// normalises to LF; bare CR and other control bytes render as lowercase
-/// `\xNN` text.
+/// Escape terminal controls in a multiline body. Keep LF and tabs, fold
+/// CRLF to LF, and write other control bytes as lowercase `\xNN`.
 pub fn write_sanitized_body<W: io::Write + ?Sized>(writer: &mut W, text: &[u8]) -> io::Result<()> {
     write_sanitized(writer, text, TextShape::Body)
 }

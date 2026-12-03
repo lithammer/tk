@@ -100,17 +100,12 @@ pub fn apply_terminal_capability(
     }
 }
 
-/// Build a [`Styler`] from the current process env (`NO_COLOR`,
-/// `CLICOLOR_FORCE`) and per-stream `IsTerminal` probes, then apply
-/// platform-specific terminal-capability downgrades so legacy Windows
-/// consoles without VT support see plain output. Resolve once in the process
-/// entry point and pass the result to commands in `Deps`.
+/// Build a [`Styler`] from the color environment and terminal status.
 #[must_use]
-pub fn resolve_styler_from_env() -> Styler {
+pub fn resolve_styler_from_env(stdout_tty: bool) -> Styler {
     use std::io::IsTerminal;
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
     let clicolor_force = std::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty());
-    let stdout_tty = std::io::stdout().is_terminal();
     let stderr_tty = std::io::stderr().is_terminal();
     // `enable_ansi_colors` is `None` on non-Windows. On Windows it
     // attempts to flip the VT processing bit on the current console

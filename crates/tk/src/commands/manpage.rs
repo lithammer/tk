@@ -5,9 +5,10 @@
 //! executable's directory. Installation stages the file before renaming
 //! it over the target, preserving an existing manual on failure.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Args as ClapArgs;
+use rand::Rng;
 
 use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::staging;
@@ -59,6 +60,21 @@ fn install(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
         ));
     };
 
+    let target_path = install_at(exe_dir, MANPAGE_BYTES, deps.rng)?;
+    let _ = writeln!(
+        deps.stdout,
+        "Installed manpage at {}",
+        target_path.display()
+    );
+    Ok(Exit::Ok)
+}
+
+/// Stage the manual on the target filesystem so a failed write preserves the old copy.
+pub(crate) fn install_at(
+    exe_dir: &Path,
+    bytes: &[u8],
+    rng: &mut dyn Rng,
+) -> Result<PathBuf, CommandError> {
     // Use the parent path so the printed install path contains no `..`.
     let install_prefix = exe_dir.parent().unwrap_or(exe_dir);
     let target_dir = install_prefix.join("share").join("man").join("man1");
@@ -68,10 +84,10 @@ fn install(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
         return Err(install_failure(&target_path, &err.to_string()));
     }
 
-    let stage_name = staging::staged_file_name(STAGE_NAME_PREFIX, deps.rng);
+    let stage_name = staging::staged_file_name(STAGE_NAME_PREFIX, rng);
     let stage_path = target_dir.join(&stage_name);
 
-    if let Err(err) = std::fs::write(&stage_path, MANPAGE_BYTES) {
+    if let Err(err) = std::fs::write(&stage_path, bytes) {
         let _ = std::fs::remove_file(&stage_path);
         return Err(install_failure(&target_path, &err.to_string()));
     }
@@ -81,12 +97,7 @@ fn install(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
         return Err(install_failure(&target_path, &err.to_string()));
     }
 
-    let _ = writeln!(
-        deps.stdout,
-        "Installed manpage at {}",
-        target_path.display()
-    );
-    Ok(Exit::Ok)
+    Ok(target_path)
 }
 
 fn install_failure(path: &Path, reason: &str) -> CommandError {

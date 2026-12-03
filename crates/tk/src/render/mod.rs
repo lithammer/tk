@@ -1,5 +1,4 @@
-//! Terminal-rendering subsystem: palette, policy-aware emitter, and
-//! sanitisers for Repository Store text.
+//! Terminal rendering for styled output and text with control bytes escaped.
 //!
 //! Layout:
 //!

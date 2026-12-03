@@ -2,9 +2,8 @@
 //!
 //! Forward-only in v1: downgrades and Linux ABI variant switching go through
 //! the install script (`TK_VERSION=…` / `TK_LINUX_ABI=…`). Refuses to run on
-//! development builds (embedded triple == [`DEV_TRIPLE`]). ADR-0013 records
-//! the staged-binary install contract; tk-32 records the design notes
-//! (smoke-check shape, asset-naming rules, two-step API+download flow).
+//! development builds (embedded triple == [`DEV_TRIPLE`]). See ADR-0062 for
+//! the installation lock and ADR-0013 for the release trust boundary.
 //!
 //! Networking shells out to `curl` through [`Deps::runner`] (ADR-0019: every
 //! subprocess flows through the same seam). No embedded HTTP client, no
@@ -14,15 +13,17 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Args as ClapArgs;
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::cli::{CommandError, Deps, Exit};
-use crate::commands::staging;
+use crate::commands::{manpage, staging};
 use crate::platform;
-use crate::proc::ProcError;
+use crate::proc::{ProcError, ProcRunner};
+use crate::render::{Styler, sanitize};
 
 /// Sentinel for non-release builds. The dev refusal in `run_with`
 /// compares against this constant; `build.rs` injects the real release
@@ -31,12 +32,8 @@ use crate::proc::ProcError;
 pub const DEV_TRIPLE: &str = "dev";
 
 /// GitHub Releases API endpoint for the latest published release of `tk`.
-/// Returns the `releases/latest` JSON; only `tag_name` is parsed.
 const API_URL: &str = "https://api.github.com/repos/lithammer/tk/releases/latest";
 
-/// Browser-facing base URL for a release tag. Both the asset download URL
-/// (`<base>/latest/download/<asset>`) and the manual-install diagnostic for
-/// a 404 (`<base>/tag/<tag>`) are built from this constant.
 const RELEASES_BASE_URL: &str = "https://github.com/lithammer/tk/releases";
 
 const INSTALL_COMMAND: &str = if cfg!(windows) {
@@ -44,14 +41,11 @@ const INSTALL_COMMAND: &str = if cfg!(windows) {
 } else {
     "curl -fsSL https://github.com/lithammer/tk/releases/latest/download/install.sh | sh"
 };
+const MANPAGE_RETRY: &str = "manpage update failed; run `tk manpage --install` to retry";
 
-/// Stage-file prefix inside the exe directory. Hidden-dot keeps the staged
-/// binary out of `ls` output; the hex suffix is 64 random bits via
-/// [`Deps::rng`] so concurrent self-updates against the same exe directory
-/// cannot collide.
-/// Staged binary filename shape: `.tk.tmp.<8-byte-hex>`, written beside the
-/// running exe, which is its collision domain.
-const STAGE_NAME_PREFIX: &str = ".tk.tmp.";
+const LOCK_NAME: &str = ".tk-update.lock";
+const STAGE_NAME_PREFIX: &str = ".tk-update.stage.";
+const STAGED_BINARY_NAME: &str = if platform::IS_WINDOWS { "tk.exe" } else { "tk" };
 
 /// Curl's `User-Agent` header is keyed to the running tk version so log
 /// readers can correlate self-update fetches with a specific build.
@@ -96,18 +90,6 @@ enum Authentication {
 
 /// Leave failure framing to the dispatch seam.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let reborrow = Deps {
-        data_root: deps.data_root,
-        migration_boundary: deps.migration_boundary,
-        stdout: &mut *deps.stdout,
-        stderr: &mut *deps.stderr,
-        stdin: &mut *deps.stdin,
-        runner: deps.runner,
-        clock: deps.clock,
-        rng: &mut *deps.rng,
-        cwd: deps.cwd,
-        styler: deps.styler,
-    };
     let authentication = ["GH_TOKEN", "GITHUB_TOKEN"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())
@@ -115,7 +97,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         .map_or(Authentication::Anonymous, Authentication::Authenticated);
 
     run_with(
-        reborrow,
+        deps,
         args,
         embedded_version(),
         embedded_triple(),
@@ -125,7 +107,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
 /// Development builds have no release target, so even `--check` refuses them.
 fn run_with(
-    mut deps: Deps<'_>,
+    deps: &mut Deps<'_>,
     args: Args,
     embedded_version: &str,
     embedded_triple: &str,
@@ -145,7 +127,9 @@ fn run_with(
         }
     }
 
-    let tag = fetch_latest_tag(deps.runner, deps.cwd, embedded_version, authentication).map_err(|err| {
+    // Capture the path before another updater can unlink this binary.
+    let exe_path = (!args.check).then(running_binary_path);
+    let release = fetch_latest_release(deps.runner, deps.cwd, embedded_version, authentication).map_err(|err| {
         if matches!(err, QueryError::HttpStatus(403)) {
             CommandError::failure(format!(
                 "{err}\nSet GH_TOKEN or GITHUB_TOKEN to authenticate, or install manually:\n  {INSTALL_COMMAND}"
@@ -155,25 +139,19 @@ fn run_with(
         }
     })?;
 
-    let cmp = compare_versions(embedded_version, &tag).map_err(CommandError::failure)?;
+    let cmp = compare_versions(embedded_version, &release.tag).map_err(CommandError::failure)?;
 
-    if args.check {
-        return Ok(render_check_result(
-            &mut deps.stdout,
-            cmp,
-            embedded_version,
-            &tag,
-        ));
+    if let Some(exe_path) = exe_path
+        && matches!(cmp, Comparison::NewerAvailable)
+    {
+        return update_installation(deps, &exe_path?, embedded_triple, &release);
     }
-    match cmp {
-        Comparison::UpToDate | Comparison::Ahead => Ok(render_check_result(
-            &mut deps.stdout,
-            cmp,
-            embedded_version,
-            &tag,
-        )),
-        Comparison::NewerAvailable => perform_full_update(deps, embedded_triple, &tag),
-    }
+    Ok(report_version(
+        deps.stdout,
+        cmp,
+        embedded_version,
+        &release.tag,
+    ))
 }
 
 // Bodies only — the `tk self-update:` frame is supplied by the dispatch seam so no variant carries the prefix.
@@ -191,12 +169,33 @@ enum QueryError {
     MissingTag,
 }
 
-fn fetch_latest_tag<R: crate::proc::ProcRunner + ?Sized>(
-    runner: &R,
+struct Release {
+    tag: String,
+    notes: Option<String>,
+}
+
+impl Release {
+    fn url(&self) -> String {
+        format!("{RELEASES_BASE_URL}/tag/{}", self.tag)
+    }
+
+    fn write_notes(&self, stdout: &mut dyn Write, stdout_is_terminal: bool) -> std::io::Result<()> {
+        let notes = self.notes.as_deref().filter(|_| stdout_is_terminal);
+        let Some(notes) = notes else {
+            return writeln!(stdout, "Release notes: {}", self.url());
+        };
+        writeln!(stdout, "\nRelease notes\n")?;
+        sanitize::write_sanitized_body(stdout, notes.trim_end_matches(['\r', '\n']).as_bytes())?;
+        writeln!(stdout)
+    }
+}
+
+fn fetch_latest_release(
+    runner: &dyn ProcRunner,
     cwd: &Path,
     embedded_version: &str,
     authentication: Authentication,
-) -> Result<String, QueryError> {
+) -> Result<Release, QueryError> {
     let user_agent = format!("{USER_AGENT_PREFIX}{embedded_version}");
     let mut argv = curl_get_argv(&user_agent, API_URL, None);
     let header = match authentication {
@@ -214,22 +213,26 @@ fn fetch_latest_tag<R: crate::proc::ProcRunner + ?Sized>(
         None => runner.run(&argv_refs, cwd),
     }
     .map_err(|_| QueryError::Network)?;
-    let (body, status) = split_body_and_status(&output.stdout)?;
+    let (response_body, status) = split_body_and_status(&output.stdout)?;
     classify_curl_outcome(output.exit_code, status)?;
-    parse_release_tag(body)
+    parse_release(response_body)
 }
 
-fn parse_release_tag(body: &[u8]) -> Result<String, QueryError> {
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| QueryError::Malformed)?;
-    let tag = value
-        .get("tag_name")
-        .and_then(serde_json::Value::as_str)
-        .ok_or(QueryError::MissingTag)?;
-    if tag.is_empty() {
+fn parse_release(response_body: &[u8]) -> Result<Release, QueryError> {
+    let Value::Object(mut fields) =
+        serde_json::from_slice(response_body).map_err(|_| QueryError::Malformed)?
+    else {
         return Err(QueryError::MissingTag);
-    }
-    Ok(tag.to_string())
+    };
+    let tag = match fields.remove("tag_name") {
+        Some(Value::String(tag)) if !tag.is_empty() => tag,
+        _ => return Err(QueryError::MissingTag),
+    };
+    let notes = match fields.remove("body") {
+        Some(Value::String(notes)) if !notes.trim().is_empty() => Some(notes),
+        _ => None,
+    };
+    Ok(Release { tag, notes })
 }
 
 /// Curl writes the response body, then `%{http_code}` on a trailing line.
@@ -289,6 +292,8 @@ fn curl_get_argv(user_agent: &str, url: &str, output_path: Option<&str>) -> Vec<
         "\n%{http_code}".to_string(),
     ];
     if let Some(path) = output_path {
+        // Curl must not recreate a stage after the updater has removed it.
+        argv.push("--no-create-dirs".to_string());
         argv.push("-o".to_string());
         argv.push(path.to_string());
     }
@@ -339,12 +344,10 @@ fn parse_semver(s: &str) -> Result<(u64, u64, u64), ()> {
     Ok((major, minor, patch))
 }
 
-/// These are `--check` result lines on **stdout**, not stderr diagnostics, so
-/// they keep their own `tk self-update:` prefix. Dispatch frames errors.
-fn render_check_result<W: Write + ?Sized>(
-    stdout: &mut W,
+fn report_version(
+    stdout: &mut dyn Write,
     cmp: Comparison,
-    embedded_version: &str,
+    current_version: &str,
     latest_tag: &str,
 ) -> Exit {
     match cmp {
@@ -358,31 +361,55 @@ fn render_check_result<W: Write + ?Sized>(
         Comparison::NewerAvailable => {
             let _ = writeln!(
                 stdout,
-                "tk self-update: newer release available: {latest_tag} (current: {embedded_version})"
+                "tk self-update: newer release available: {latest_tag} (current: {current_version})"
             );
             Exit::Failure
         }
         Comparison::Ahead => {
             let _ = writeln!(
                 stdout,
-                "tk self-update: local build {embedded_version} is ahead of latest published release {latest_tag}; nothing to do"
+                "tk self-update: local build {current_version} is ahead of latest published release {latest_tag}; nothing to do"
             );
             Exit::Ok
         }
     }
 }
 
-/// Resolve the running binary's exe directory and basename, then delegate
-/// to [`perform_update`]. Tests bypass the `current_exe` resolution by
-/// calling [`perform_update`] directly with a tmpdir.
-fn perform_full_update(
-    deps: Deps<'_>,
-    embedded_triple: &str,
-    latest_tag: &str,
-) -> Result<Exit, CommandError> {
+fn running_binary_path() -> Result<PathBuf, CommandError> {
     let exe_path = std::env::current_exe().map_err(|err| {
         CommandError::failure(format!("cannot resolve current binary path: {err}"))
     })?;
+    #[cfg(target_os = "linux")]
+    if exe_path
+        .as_os_str()
+        .as_encoded_bytes()
+        .ends_with(b" (deleted)")
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        // procfs can append this suffix to an unlinked path. A file with the
+        // literal suffix is a valid target only if it is the running binary.
+        let same_file = fs::metadata(&exe_path)
+            .ok()
+            .zip(fs::metadata("/proc/self/exe").ok())
+            .is_some_and(|(path, running)| {
+                path.dev() == running.dev() && path.ino() == running.ino()
+            });
+        if !same_file {
+            return Err(CommandError::failure(
+                "the running binary was replaced; rerun tk self-update",
+            ));
+        }
+    }
+    Ok(exe_path)
+}
+
+fn update_installation(
+    deps: &mut Deps<'_>,
+    exe_path: &Path,
+    embedded_triple: &str,
+    release: &Release,
+) -> Result<Exit, CommandError> {
     let Some(exe_dir) = exe_path.parent() else {
         return Err(CommandError::failure(
             "cannot resolve current binary path: no parent directory",
@@ -393,42 +420,112 @@ fn perform_full_update(
             "cannot resolve current binary path: non-utf8 basename",
         ));
     };
-    perform_update(deps, exe_dir, target_name, embedded_triple, latest_tag)
+    let lock = try_install_lock(exe_dir).map_err(|err| match err {
+        fs::TryLockError::WouldBlock => {
+            CommandError::failure("another self-update is running; retry when it finishes")
+        }
+        fs::TryLockError::Error(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            CommandError::failure(format!(
+                "cannot write to {}: permission denied",
+                exe_path.display()
+            ))
+        }
+        fs::TryLockError::Error(err) => CommandError::failure(format!(
+            "cannot lock installation at {}: {err}",
+            exe_dir.display()
+        )),
+    })?;
+
+    let version = installed_version(deps, exe_path, embedded_triple)?;
+    let cmp = compare_versions(&version, &release.tag).map_err(CommandError::failure)?;
+    if !matches!(cmp, Comparison::NewerAvailable) {
+        drop(lock);
+        return Ok(report_version(deps.stdout, cmp, &version, &release.tag));
+    }
+    DownloadStage::remove_abandoned(exe_dir);
+    let installed = install_release(deps, exe_dir, target_name, embedded_triple, release)?;
+    // Writing notes to a slow terminal can block.
+    drop(lock);
+    installed.report(deps, release)
 }
 
-/// Stage → download → smoke → atomic rename. Pure of `current_exe` so
-/// tests can pass a tmpdir as `target_dir_path` and exercise the full
-/// pipeline without relying on the running test-binary's location.
-///
-/// On POSIX, the final rename is atomic and the running inode stays
-/// alive through the swap. On Windows, a rename-self pattern is used
-/// because the live `.exe` cannot be overwritten; see [`commit_install`].
-fn perform_update(
-    deps: Deps<'_>,
+fn installed_version(
+    deps: &Deps<'_>,
+    exe_path: &Path,
+    embedded_triple: &str,
+) -> Result<String, CommandError> {
+    let exe = exe_path.to_str().ok_or_else(|| {
+        CommandError::failure("cannot read installed binary version: non-utf8 path")
+    })?;
+    let output = deps
+        .runner
+        .run(&[exe, "--version"], deps.cwd)
+        .map_err(|err| {
+            CommandError::failure(format!("cannot read installed binary version: {err}"))
+        })?;
+    if !output.succeeded() {
+        return Err(forwarding(
+            format!(
+                "cannot read installed binary version: exit {}",
+                output.exit_code
+            ),
+            &output.stderr,
+        ));
+    }
+    if !smoke_output_contains_token(&output.stdout, embedded_triple) {
+        return Err(CommandError::failure(format!(
+            "installed binary did not report expected triple: {embedded_triple}; rerun tk self-update"
+        )));
+    }
+    std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|line| line.strip_prefix("tk "))
+        .and_then(|line| line.split_ascii_whitespace().next())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            CommandError::failure("cannot read installed binary version: unrecognized output")
+        })
+}
+
+fn try_install_lock(exe_dir: &Path) -> Result<fs::File, fs::TryLockError> {
+    // Keep the lock file in place so every updater locks the same file.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(exe_dir.join(LOCK_NAME))
+        .map_err(fs::TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+struct InstalledRelease {
+    manpage: Result<(), CommandError>,
+}
+
+impl InstalledRelease {
+    fn report(self, deps: &mut Deps<'_>, release: &Release) -> Result<Exit, CommandError> {
+        let _ = writeln!(deps.stdout, "tk self-update: updated to {}", release.tag);
+        let _ = release.write_notes(deps.stdout, deps.stdout_is_terminal);
+        self.manpage?;
+        Ok(Exit::Ok)
+    }
+}
+
+/// The caller holds the lock through both replacements. A manpage failure
+/// leaves the new binary in place.
+fn install_release(
+    deps: &mut Deps<'_>,
     target_dir: &Path,
     target_name: &str,
     embedded_triple: &str,
-    latest_tag: &str,
-) -> Result<Exit, CommandError> {
-    let Deps {
-        stdout,
-        runner,
-        rng,
-        cwd,
-        ..
-    } = deps;
-
-    let stage_name = staging::staged_file_name(STAGE_NAME_PREFIX, rng);
+    release: &Release,
+) -> Result<InstalledRelease, CommandError> {
+    let stage_dir = target_dir.join(staging::staged_file_name(STAGE_NAME_PREFIX, deps.rng));
     let target_path = target_dir.join(target_name);
-    let stage_path = target_dir.join(&stage_name);
 
-    let asset_name = build_asset_name(embedded_triple);
-    let asset_url = format!("{RELEASES_BASE_URL}/latest/download/{asset_name}");
-
-    // The exclusive-create probe is the write-access gate before any
-    // network traffic. AccessDenied here means the exe directory is
-    // read-only; surface the canonical permission-denied diagnostic.
-    if let Err(err) = create_exclusive(&stage_path) {
+    if let Err(err) = fs::create_dir(&stage_dir) {
         return Err(if err.kind() == std::io::ErrorKind::PermissionDenied {
             CommandError::failure(format!(
                 "cannot write to {}: permission denied",
@@ -437,36 +534,56 @@ fn perform_update(
         } else {
             CommandError::failure(format!(
                 "failed to stage download at {}: {err}",
-                stage_path.display()
+                stage_dir.display()
             ))
         });
     }
+    let stage = DownloadStage { dir: stage_dir };
+    let stage_path = stage.binary();
 
-    let user_agent = format!("{USER_AGENT_PREFIX}{}", embedded_version());
     let Some(stage_path_str) = stage_path.to_str() else {
-        let _ = fs::remove_file(&stage_path);
         return Err(CommandError::failure(format!(
             "failed to stage download at {}: non-utf8 path",
             stage_path.display()
         )));
     };
-    let argv = curl_get_argv(&user_agent, &asset_url, Some(stage_path_str));
+    download_asset(deps, stage_path_str, embedded_triple, release)?;
+    check_staged_binary(deps, stage_path_str, embedded_triple, &release.tag)?;
+
+    // The child can outlive this process, so only the parent writes the manpage.
+    let manpage = read_manpage(deps, stage_path_str);
+
+    commit_install(target_dir, &stage_path, target_name, platform::IS_WINDOWS)
+        .map_err(|err| err.diagnostic(&target_path))?;
+
+    let manpage = manpage.and_then(|bytes| install_manpage(deps, target_dir, &bytes));
+    Ok(InstalledRelease { manpage })
+}
+
+fn download_asset(
+    deps: &Deps<'_>,
+    staged_binary: &str,
+    triple: &str,
+    release: &Release,
+) -> Result<(), CommandError> {
+    let asset_name = build_asset_name(triple);
+    let latest_tag = &release.tag;
+    let asset_url = format!("{RELEASES_BASE_URL}/download/{latest_tag}/{asset_name}");
+    let user_agent = format!("{USER_AGENT_PREFIX}{}", embedded_version());
+    let argv = curl_get_argv(&user_agent, &asset_url, Some(staged_binary));
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
 
-    let Ok(dl_output) = runner.run(&argv_refs, cwd) else {
-        let _ = fs::remove_file(&stage_path);
+    let Ok(dl_output) = deps.runner.run(&argv_refs, deps.cwd) else {
         return Err(CommandError::failure(
             "failed to download release asset: network error",
         ));
     };
     let Some(status) = parse_status_only(&dl_output.stdout) else {
-        let _ = fs::remove_file(&stage_path);
         return Err(CommandError::failure(
             "failed to download release asset: server returned an unparseable response (redirect loop or invalid headers)",
         ));
     };
     if let Err(err) = classify_curl_outcome(dl_output.exit_code, status) {
-        let _ = fs::remove_file(&stage_path);
         return Err(match err {
             QueryError::Tls => {
                 CommandError::failure("failed to download release asset: TLS handshake failed")
@@ -475,7 +592,8 @@ fn perform_update(
                 CommandError::failure("failed to download release asset: network error")
             }
             QueryError::HttpStatus(404) => CommandError::failure(format!(
-                "{asset_name} is not in release {latest_tag}. Install manually from {RELEASES_BASE_URL}/tag/{latest_tag}"
+                "{asset_name} is not in release {latest_tag}. Install manually from {}",
+                release.url()
             )),
             QueryError::HttpStatus(code) => {
                 CommandError::failure(format!("asset download returned HTTP {code}"))
@@ -483,97 +601,75 @@ fn perform_update(
             QueryError::Malformed | QueryError::MissingTag => unreachable!(),
         });
     }
+    Ok(())
+}
 
-    // Make the staged file executable on POSIX so the smoke subprocess can
-    // exec it directly without an explicit chmod step. Windows ignores
-    // POSIX permissions.
+fn check_staged_binary(
+    deps: &Deps<'_>,
+    staged_binary: &str,
+    triple: &str,
+    tag: &str,
+) -> Result<(), CommandError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Err(err) = fs::set_permissions(&stage_path, fs::Permissions::from_mode(0o755)) {
-            let _ = fs::remove_file(&stage_path);
+        if let Err(err) = fs::set_permissions(staged_binary, fs::Permissions::from_mode(0o755)) {
             return Err(CommandError::failure(format!(
                 "failed to write staged binary: {err}"
             )));
         }
     }
 
-    // Smoke verify: `<stage> --version` must exit 0 AND stdout must
-    // contain both the tag and the triple as whole tokens. Whole-token
-    // containment defends against prefix collisions
-    // (`v0.6.0` matching `v0.6.0-rc1`) and forward-compat across
-    // `--version` formatting changes between releases.
-    let smoke_argv: Vec<&str> = vec![stage_path_str, "--version"];
-    let smoke = match runner.run(&smoke_argv, cwd) {
-        Ok(o) => o,
-        Err(err) => {
-            let _ = fs::remove_file(&stage_path);
-            return Err(CommandError::failure(smoke_process_error(err)));
-        }
-    };
+    let smoke = deps
+        .runner
+        .run(&[staged_binary, "--version"], deps.cwd)
+        .map_err(|err| CommandError::failure(smoke_process_error(err)))?;
     if smoke.exit_code != 0 {
-        let _ = fs::remove_file(&stage_path);
         // Forward the staged binary's own stderr as a tail after tk's frame:
         // it is the subprocess's voice, never styled.
         let body = format!("staged binary smoke check failed: exit {}", smoke.exit_code);
         return Err(forwarding(body, &smoke.stderr));
     }
-    if !smoke_output_contains_token(&smoke.stdout, latest_tag) {
-        let _ = fs::remove_file(&stage_path);
+    if !smoke_output_contains_token(&smoke.stdout, tag) {
         return Err(CommandError::failure(format!(
-            "staged binary did not report expected version: {latest_tag}"
+            "staged binary did not report expected version: {tag}"
         )));
     }
-    if !smoke_output_contains_token(&smoke.stdout, embedded_triple) {
-        let _ = fs::remove_file(&stage_path);
+    if !smoke_output_contains_token(&smoke.stdout, triple) {
         return Err(CommandError::failure(format!(
-            "staged binary did not report expected triple: {embedded_triple}"
+            "staged binary did not report expected triple: {triple}"
         )));
     }
+    Ok(())
+}
 
-    match commit_install(target_dir, &stage_name, target_name, platform::IS_WINDOWS) {
-        Ok(()) => {}
-        Err(CommitError::PrimaryFailed(err)) => {
-            let _ = fs::remove_file(&stage_path);
-            return Err(CommandError::failure(format!(
-                "failed to install new binary: {err}"
-            )));
-        }
-        Err(CommitError::PrimaryRecovered(err)) => {
-            let _ = fs::remove_file(&stage_path);
-            return Err(CommandError::failure(format!(
-                "failed to install new binary: {err}; rolled back to previous binary"
-            )));
-        }
-        Err(CommitError::RollbackFailed { primary, rollback }) => {
-            return Err(CommandError::failure(format!(
-                "cannot recover from rename failure: primary={primary}, rollback={rollback}; original preserved at {target_name}.old (restore with: mv {target_name}.old {target_name})"
-            )));
-        }
+fn read_manpage(deps: &Deps<'_>, staged_binary: &str) -> Result<Vec<u8>, CommandError> {
+    let output = deps
+        .runner
+        .run(&[staged_binary, "manpage"], deps.cwd)
+        .map_err(|err| CommandError::failure(manpage_process_error(err)))?;
+    if !output.succeeded() {
+        let body = format!("{MANPAGE_RETRY}: exit {}", output.exit_code);
+        return Err(forwarding(body, &output.stderr));
     }
-
-    let _ = writeln!(stdout, "tk self-update: updated to {latest_tag}");
-
-    // Delegate the manpage install to the newly-installed binary so its
-    // own embedded bytes are written (matched-version docs). Failure is
-    // warn-and-continue per tk-32: the binary swap stands.
-    let target_path_str = target_path.to_str().unwrap_or(target_name);
-    let manpage_argv: Vec<&str> = vec![target_path_str, "manpage", "--install"];
-    let manpage = match runner.run(&manpage_argv, cwd) {
-        Ok(o) => o,
-        Err(err) => {
-            return Err(CommandError::failure(manpage_process_error(err)));
-        }
-    };
-    if manpage.exit_code != 0 {
-        // Forward the staged binary's manpage-install stderr as a tail
-        let body = format!(
-            "manpage update failed; run `tk manpage --install` to retry: exit {}",
-            manpage.exit_code
-        );
-        return Err(forwarding(body, &manpage.stderr));
+    if output.stdout.is_empty() {
+        return Err(CommandError::failure(format!(
+            "{MANPAGE_RETRY}: empty manpage"
+        )));
     }
-    Ok(Exit::Ok)
+    Ok(output.stdout)
+}
+
+fn install_manpage(deps: &mut Deps<'_>, exe_dir: &Path, bytes: &[u8]) -> Result<(), CommandError> {
+    if platform::IS_WINDOWS {
+        return Ok(());
+    }
+    manpage::install_at(exe_dir, bytes, deps.rng).map_err(|err| {
+        let mut tail = Vec::new();
+        err.render(&mut tail, "manpage", Styler::plain().for_stderr());
+        CommandError::failure_with_tail(format!("{MANPAGE_RETRY}: exit 1"), tail)
+    })?;
+    Ok(())
 }
 
 fn smoke_process_error(err: ProcError) -> String {
@@ -587,12 +683,10 @@ fn smoke_process_error(err: ProcError) -> String {
 
 fn manpage_process_error(err: ProcError) -> String {
     match err {
-        ProcError::ExecutableNotFound | ProcError::SpawnFailed => format!(
-            "manpage update failed; run `tk manpage --install` to retry: spawn failed: {err}"
-        ),
-        ProcError::OutcomeUnobserved => {
-            format!("manpage update failed; run `tk manpage --install` to retry: {err}")
+        ProcError::ExecutableNotFound | ProcError::SpawnFailed => {
+            format!("{MANPAGE_RETRY}: spawn failed: {err}")
         }
+        ProcError::OutcomeUnobserved => format!("{MANPAGE_RETRY}: {err}"),
     }
 }
 
@@ -612,13 +706,48 @@ fn forwarding(body: String, raw: &[u8]) -> CommandError {
     }
 }
 
-/// Exclusive create that surfaces `PermissionDenied` distinctly from
-/// other I/O failures.
-fn create_exclusive(path: &Path) -> std::io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
+struct DownloadStage {
+    dir: PathBuf,
+}
+
+impl DownloadStage {
+    fn binary(&self) -> PathBuf {
+        self.dir.join(STAGED_BINARY_NAME)
+    }
+
+    fn remove_abandoned(exe_dir: &Path) {
+        // Only this namespace shares the lock. Older updaters may still be
+        // writing legacy stage files in the executable directory.
+        let Ok(entries) = fs::read_dir(exe_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let suffix = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(STAGE_NAME_PREFIX));
+            if suffix.is_some_and(|suffix| {
+                suffix.len() == 16
+                    && suffix
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            }) && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                Self::remove(&entry.path());
+            }
+        }
+    }
+
+    fn remove(dir: &Path) {
+        let _ = fs::remove_file(dir.join(STAGED_BINARY_NAME));
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+impl Drop for DownloadStage {
+    fn drop(&mut self) {
+        Self::remove(&self.dir);
+    }
 }
 
 /// Extract `%{http_code}` written by curl with `-w '\n%{http_code}'`
@@ -652,7 +781,30 @@ enum CommitError {
     RollbackFailed {
         primary: std::io::Error,
         rollback: std::io::Error,
+        old_path: PathBuf,
     },
+}
+
+impl CommitError {
+    fn diagnostic(self, target: &Path) -> CommandError {
+        match self {
+            Self::PrimaryFailed(err) => {
+                CommandError::failure(format!("failed to install new binary: {err}"))
+            }
+            Self::PrimaryRecovered(err) => CommandError::failure(format!(
+                "failed to install new binary: {err}; rolled back to previous binary"
+            )),
+            Self::RollbackFailed {
+                primary,
+                rollback,
+                old_path,
+            } => CommandError::failure(format!(
+                "cannot recover from rename failure: primary={primary}, rollback={rollback}. Original preserved at {}. Move it to {} to restore tk.",
+                old_path.display(),
+                target.display(),
+            )),
+        }
+    }
 }
 
 /// Commit a staged binary into place.
@@ -673,15 +825,14 @@ enum CommitError {
 /// handle semantics still need a Windows runner.
 fn commit_install(
     target_dir: &Path,
-    stage_name: &str,
+    stage_path: &Path,
     target_name: &str,
     use_windows_pattern: bool,
 ) -> Result<(), CommitError> {
-    let stage_path = target_dir.join(stage_name);
     let target_path = target_dir.join(target_name);
 
     if !use_windows_pattern {
-        return fs::rename(&stage_path, &target_path).map_err(CommitError::PrimaryFailed);
+        return fs::rename(stage_path, &target_path).map_err(CommitError::PrimaryFailed);
     }
 
     let old_path = target_dir.join(format!("{target_name}.old"));
@@ -698,9 +849,13 @@ fn commit_install(
     // step 1 so the user is left with a working binary at the original
     // path rather than a missing one. If rollback also fails, surface the
     // catastrophic state — the original survives at `<target>.old`.
-    if let Err(primary) = fs::rename(&stage_path, &target_path) {
+    if let Err(primary) = fs::rename(stage_path, &target_path) {
         if let Err(rollback) = fs::rename(&old_path, &target_path) {
-            return Err(CommitError::RollbackFailed { primary, rollback });
+            return Err(CommitError::RollbackFailed {
+                primary,
+                rollback,
+                old_path,
+            });
         }
         return Err(CommitError::PrimaryRecovered(primary));
     }
@@ -708,7 +863,7 @@ fn commit_install(
     Ok(())
 }
 
-/// Best-effort cleanup of a stale `<exe-dir>/tk.exe.old` left behind by a
+/// Best-effort cleanup of a stale `<exe>.old` left behind by a
 /// previous Windows self-update. Called early from `main` under
 /// [`platform::IS_WINDOWS`]. Failure is silent: the file may not exist,
 /// may be held open, or the user may lack permission — none of those
@@ -725,19 +880,32 @@ pub fn cleanup_stale_exe() {
 }
 
 fn cleanup_stale_exe_at(exe_path: &Path) {
-    let Some(exe_dir) = exe_path.parent() else {
+    let (Some(exe_dir), Some(name)) = (
+        exe_path.parent(),
+        exe_path.file_name().and_then(|name| name.to_str()),
+    ) else {
         return;
     };
-    let old_path = exe_dir.join("tk.exe.old");
-    if exe_path.exists() {
+    if !exe_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return;
+    }
+    let old_path = exe_dir.join(format!("{name}.old"));
+    if !old_path.exists() {
+        return;
+    }
+    // The updater may launch this binary while holding the lock.
+    let Ok(_lock) = try_install_lock(exe_dir) else {
+        return;
+    };
+    if exe_path.is_file() {
         let _ = fs::remove_file(old_path);
     }
 }
 
-/// Construct the asset basename for the running triple. `.exe` is
-/// appended for Windows triples so the manual download URL matches what
-/// GitHub serves and the Windows CreateProcessW path finds the staged
-/// file by extension.
+/// GitHub serves Windows assets with an `.exe` suffix.
 fn build_asset_name(triple: &str) -> String {
     let ext = if is_windows_triple(triple) {
         ".exe"
@@ -783,44 +951,40 @@ fn smoke_output_contains_token(text: &[u8], token: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod regressions;
+
     use super::Authentication::Anonymous;
     use super::*;
-    use crate::clock::FakeClock;
-    use crate::proc::{FakeRunner, ProcRunner, RunOutput};
-    use crate::render::Styler;
+    use crate::commands::testing::{Harness, cwd};
+    use crate::proc::RunOutput;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
 
     const TEST_TRIPLE: &str = "x86_64-linux-musl";
 
-    fn make_deps<'a>(
-        stdout: &'a mut Vec<u8>,
-        stderr: &'a mut Vec<u8>,
-        stdin: &'a mut std::io::Cursor<Vec<u8>>,
-        runner: &'a dyn ProcRunner,
-        clock: &'a FakeClock,
-        rng: &'a mut StdRng,
-        cwd: &'a Path,
-    ) -> Deps<'a> {
-        Deps {
-            data_root: None,
-            migration_boundary: |_| Ok(()),
-            stdout,
-            stderr,
-            stdin,
-            runner,
-            clock,
-            rng,
-            cwd,
-            styler: Styler::plain(),
+    fn test_release() -> Release {
+        Release {
+            tag: "v0.6.0".to_owned(),
+            notes: None,
         }
+    }
+
+    fn run_check(h: &mut Harness<'_>, embedded_version: &str) -> Exit {
+        rendered(
+            run_with(
+                &mut h.deps(),
+                Args { check: true },
+                embedded_version,
+                TEST_TRIPLE,
+                Anonymous,
+            ),
+            &mut h.stderr,
+        )
     }
 
     /// Frame a returned [`CommandError`] into `stderr` exactly as the dispatch
     /// seam does (`tk self-update: <body>` plus any forwarded tail),
-    /// returning the exit code. The entry points (`run_with`, `perform_update`)
-    /// consume `deps` by value, so its `&mut stderr` borrow has ended by the
-    /// time this renders into the test's own `stderr` buffer.
+    /// returning the exit code.
     fn rendered(result: Result<Exit, CommandError>, stderr: &mut Vec<u8>) -> Exit {
         match result {
             Ok(exit) => exit,
@@ -844,176 +1008,92 @@ mod tests {
     }
 
     fn ok_status_only(status: u16) -> RunOutput {
-        let mut bytes = Vec::new();
-        bytes.push(b'\n');
-        bytes.extend_from_slice(status.to_string().as_bytes());
-        RunOutput {
-            exit_code: 0,
-            stdout: bytes,
-            stderr: Vec::new(),
-        }
+        ok_body("", status)
     }
 
     #[test]
     fn dev_build_refuses_update_and_check() {
         for check in [false, true] {
-            let cwd = std::env::current_dir().unwrap();
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let mut stdin = std::io::Cursor::new(Vec::new());
-            let runner = FakeRunner::new();
-            let clock = FakeClock::new(0);
-            let mut rng = StdRng::seed_from_u64(0);
-            let deps = make_deps(
-                &mut stdout,
-                &mut stderr,
-                &mut stdin,
-                &runner,
-                &clock,
-                &mut rng,
-                &cwd,
-            );
+            let cwd = cwd();
+            let mut h = Harness::without_store(&cwd);
             let code = rendered(
-                run_with(deps, Args { check }, "v0.0.1", DEV_TRIPLE, Anonymous),
-                &mut stderr,
+                run_with(
+                    &mut h.deps(),
+                    Args { check },
+                    "v0.0.1",
+                    DEV_TRIPLE,
+                    Anonymous,
+                ),
+                &mut h.stderr,
             );
             assert_eq!(code, Exit::Failure);
-            assert_eq!(stdout, [] as [u8; 0]);
-            let s = String::from_utf8(stderr).unwrap();
+            assert_eq!(h.stdout, [] as [u8; 0]);
+            let s = String::from_utf8(h.stderr).unwrap();
             assert!(s.contains("development builds cannot self-update"));
         }
     }
 
     #[test]
     fn check_up_to_date_exits_0() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect(
             &["curl"],
             ok_body(
                 r#"{"tag_name":"v0.5.0","name":"Release v0.5.0","prerelease":false}"#,
                 200,
             ),
         );
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Ok);
-        let s = String::from_utf8(stdout).unwrap();
+        let s = String::from_utf8(h.stdout).unwrap();
         assert!(s.contains("already on latest release v0.5.0"));
-        assert_eq!(stderr, [] as [u8; 0]);
+        assert_eq!(h.stderr, [] as [u8; 0]);
     }
 
     #[test]
     fn check_newer_available_exits_1() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(&["curl"], ok_body(r#"{"tag_name":"v0.6.0"}"#, 200));
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner
+            .expect(&["curl"], ok_body(r#"{"tag_name":"v0.6.0"}"#, 200));
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stdout).unwrap();
+        let s = String::from_utf8(h.stdout).unwrap();
         assert!(s.contains("newer release available: v0.6.0"));
         assert!(s.contains("current: v0.5.0"));
     }
 
     #[test]
     fn check_ahead_exits_0() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(&["curl"], ok_body(r#"{"tag_name":"v0.4.0"}"#, 200));
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner
+            .expect(&["curl"], ok_body(r#"{"tag_name":"v0.4.0"}"#, 200));
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Ok);
-        let s = String::from_utf8(stdout).unwrap();
+        let s = String::from_utf8(h.stdout).unwrap();
         assert!(s.contains("local build v0.5.0"));
         assert!(s.contains("latest published release v0.4.0"));
     }
 
     #[test]
     fn check_http_5xx_surfaces_status_code() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(&["curl"], ok_body("", 503));
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect(&["curl"], ok_body("", 503));
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("GitHub Releases API returned HTTP 503"));
     }
 
     #[test]
     fn check_network_error_surfaces_transport_diagnostic() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
         // curl exit 6 = "couldn't resolve host"
-        runner.expect(
+        h.runner.expect(
             &["curl"],
             RunOutput {
                 exit_code: 6,
@@ -1021,35 +1101,18 @@ mod tests {
                 stderr: Vec::new(),
             },
         );
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("failed to query GitHub Releases API: network error"));
     }
 
     #[test]
     fn check_tls_error_surfaces_handshake_diagnostic() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
         // curl exit 60 = "Peer certificate cannot be authenticated"
-        runner.expect(
+        h.runner.expect(
             &["curl"],
             RunOutput {
                 exit_code: 60,
@@ -1057,166 +1120,93 @@ mod tests {
                 stderr: Vec::new(),
             },
         );
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("TLS handshake failed"));
     }
 
     #[test]
     fn check_malformed_json_surfaces_parse_failure() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(&["curl"], ok_body("{not valid json", 200));
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect(&["curl"], ok_body("{not valid json", 200));
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("unparseable response"));
     }
 
     #[test]
     fn check_empty_tag_is_rejected() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(&["curl"], ok_body(r#"{"tag_name":""}"#, 200));
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner
+            .expect(&["curl"], ok_body(r#"{"tag_name":""}"#, 200));
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("did not include a tag_name"));
     }
 
     #[test]
     fn check_unparseable_latest_surfaces_tag() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(&["curl"], ok_body(r#"{"tag_name":"not-semver"}"#, 200));
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(deps, Args { check: true }, "v0.5.0", TEST_TRIPLE, Anonymous),
-            &mut stderr,
-        );
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner
+            .expect(&["curl"], ok_body(r#"{"tag_name":"not-semver"}"#, 200));
+        let code = run_check(&mut h, "v0.5.0");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("latest release tag is not valid semver: not-semver"));
     }
 
     #[test]
     fn check_unparseable_embedded_surfaces_version() {
-        let cwd = std::env::current_dir().unwrap();
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let runner = FakeRunner::new();
-        runner.expect(&["curl"], ok_body(r#"{"tag_name":"v0.5.0"}"#, 200));
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            run_with(
-                deps,
-                Args { check: true },
-                "not-semver",
-                TEST_TRIPLE,
-                Anonymous,
-            ),
-            &mut stderr,
-        );
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner
+            .expect(&["curl"], ok_body(r#"{"tag_name":"v0.5.0"}"#, 200));
+        let code = run_check(&mut h, "not-semver");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("embedded version is not valid semver: not-semver"));
     }
 
-    fn predict_stage_name(seed: u64) -> String {
-        let mut rng = StdRng::seed_from_u64(seed);
-        staging::staged_file_name(STAGE_NAME_PREFIX, &mut rng)
+    fn staged_test_binary(target_dir: &Path) -> PathBuf {
+        let mut rng = StdRng::seed_from_u64(0);
+        target_dir
+            .join(staging::staged_file_name(STAGE_NAME_PREFIX, &mut rng))
+            .join(STAGED_BINARY_NAME)
+    }
+
+    fn run_update(h: &mut Harness<'_>, target_dir: &Path, triple: &str) -> Exit {
+        let release = test_release();
+        let mut deps = h.deps();
+        let result = install_release(&mut deps, target_dir, "tk", triple, &release)
+            .and_then(|installed| installed.report(&mut deps, &release));
+        rendered(result, &mut h.stderr)
     }
 
     #[test]
-    fn perform_update_posix_happy_path_renames_stage_into_target() {
+    fn perform_update_installs_staged_binary_and_removes_stage() {
         let tmp = tempfile::tempdir().unwrap();
-        let target_dir = tmp.path();
+        let target_dir = tmp.path().join("bin");
+        fs::create_dir(&target_dir).unwrap();
+        let target_dir = target_dir.as_path();
         fs::write(target_dir.join("tk"), b"old-bytes").unwrap();
-        let stage_name = predict_stage_name(0);
-        let stage_path = target_dir.join(&stage_name);
+        let stage_path = staged_test_binary(target_dir);
         let target_path = target_dir.join("tk");
 
-        let runner = FakeRunner::new();
-        runner.expect_writing(
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect_writing(
             &["curl"],
             ok_status_only(200),
             stage_path.clone(),
             b"new-bytes".to_vec(),
         );
-        runner.expect(
+        h.runner.expect(
             &[stage_path.to_str().unwrap(), "--version"],
             RunOutput {
                 exit_code: 0,
@@ -1224,8 +1214,8 @@ mod tests {
                 stderr: Vec::new(),
             },
         );
-        runner.expect(
-            &[target_path.to_str().unwrap(), "manpage", "--install"],
+        h.runner.expect(
+            &[stage_path.to_str().unwrap(), "manpage"],
             RunOutput {
                 exit_code: 0,
                 stdout: b"ok\n".to_vec(),
@@ -1233,75 +1223,47 @@ mod tests {
             },
         );
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let cwd = std::env::current_dir().unwrap();
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-            &mut stderr,
-        );
+        let code = run_update(&mut h, target_dir, TEST_TRIPLE);
         assert_eq!(
             code,
             Exit::Ok,
             "stderr: {}",
-            String::from_utf8_lossy(&stderr)
+            String::from_utf8_lossy(&h.stderr)
         );
         assert_eq!(fs::read(&target_path).unwrap(), b"new-bytes");
-        assert!(!stage_path.exists());
-        assert!(!target_dir.join("tk.old").exists());
+        assert!(!stage_path.parent().unwrap().exists());
+        if platform::IS_WINDOWS {
+            assert_eq!(fs::read(target_dir.join("tk.old")).unwrap(), b"old-bytes");
+        } else {
+            assert!(!target_dir.join("tk.old").exists());
+            assert_eq!(
+                fs::read(tmp.path().join("share/man/man1/tk.1")).unwrap(),
+                b"ok\n"
+            );
+        }
     }
 
     #[test]
     fn perform_update_asset_404_renders_unified_missing_diagnostic() {
         let tmp = tempfile::tempdir().unwrap();
         let target_dir = tmp.path();
-        let stage_name = predict_stage_name(0);
-        let stage_path = target_dir.join(&stage_name);
+        let stage_path = staged_test_binary(target_dir);
 
-        let runner = FakeRunner::new();
-        runner.expect_writing(
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect_writing(
             &["curl"],
             ok_status_only(404),
             stage_path.clone(),
             Vec::new(),
         );
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let cwd = std::env::current_dir().unwrap();
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            perform_update(deps, target_dir, "tk", "aarch64-windows-gnu", "v0.6.0"),
-            &mut stderr,
-        );
+        let code = run_update(&mut h, target_dir, "aarch64-windows-gnu");
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("tk-aarch64-windows-gnu.exe is not in release v0.6.0"));
         assert!(s.contains("releases/tag/v0.6.0"));
-        assert!(!stage_path.exists());
+        assert!(!stage_path.parent().unwrap().exists());
         assert!(!target_dir.join("tk").exists());
     }
 
@@ -1309,38 +1271,20 @@ mod tests {
     fn perform_update_asset_5xx_surfaces_status_code() {
         let tmp = tempfile::tempdir().unwrap();
         let target_dir = tmp.path();
-        let stage_name = predict_stage_name(0);
-        let stage_path = target_dir.join(&stage_name);
+        let stage_path = staged_test_binary(target_dir);
 
-        let runner = FakeRunner::new();
-        runner.expect_writing(
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect_writing(
             &["curl"],
             ok_status_only(503),
             stage_path.clone(),
             Vec::new(),
         );
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let cwd = std::env::current_dir().unwrap();
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-            &mut stderr,
-        );
+        let code = run_update(&mut h, target_dir, TEST_TRIPLE);
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("asset download returned HTTP 503"));
     }
 
@@ -1349,17 +1293,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let target_dir = tmp.path();
         fs::write(target_dir.join("tk"), b"old-bytes").unwrap();
-        let stage_name = predict_stage_name(0);
-        let stage_path = target_dir.join(&stage_name);
+        let stage_path = staged_test_binary(target_dir);
 
-        let runner = FakeRunner::new();
-        runner.expect_writing(
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect_writing(
             &["curl"],
             ok_status_only(200),
             stage_path.clone(),
             b"junk".to_vec(),
         );
-        runner.expect(
+        h.runner.expect(
             &[stage_path.to_str().unwrap(), "--version"],
             RunOutput {
                 exit_code: 7,
@@ -1368,30 +1312,12 @@ mod tests {
             },
         );
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let cwd = std::env::current_dir().unwrap();
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-            &mut stderr,
-        );
+        let code = run_update(&mut h, target_dir, TEST_TRIPLE);
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("staged binary smoke check failed: exit 7"));
         assert!(s.contains("tk: corrupt embedded payload"));
-        assert!(!stage_path.exists());
+        assert!(!stage_path.parent().unwrap().exists());
         assert_eq!(fs::read(target_dir.join("tk")).unwrap(), b"old-bytes");
     }
 
@@ -1413,44 +1339,27 @@ mod tests {
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let target_dir = tmp.path();
-            let stage_name = predict_stage_name(0);
-            let stage_path = target_dir.join(&stage_name);
+            let stage_path = staged_test_binary(target_dir);
 
-            let runner = FakeRunner::new();
-            runner.expect_writing(
+            let cwd = cwd();
+            let mut h = Harness::without_store(&cwd);
+            h.runner.expect_writing(
                 &["curl"],
                 ok_status_only(200),
                 stage_path.clone(),
                 b"new-bytes".to_vec(),
             );
-            runner.expect_error(&[stage_path.to_str().unwrap(), "--version"], error);
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let mut stdin = std::io::Cursor::new(Vec::new());
-            let clock = FakeClock::new(0);
-            let mut rng = StdRng::seed_from_u64(0);
-            let cwd = std::env::current_dir().unwrap();
-            let deps = make_deps(
-                &mut stdout,
-                &mut stderr,
-                &mut stdin,
-                &runner,
-                &clock,
-                &mut rng,
-                &cwd,
-            );
+            h.runner
+                .expect_error(&[stage_path.to_str().unwrap(), "--version"], error);
 
-            let code = rendered(
-                perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-                &mut stderr,
-            );
+            let code = run_update(&mut h, target_dir, TEST_TRIPLE);
 
             assert_eq!(code, Exit::Failure);
-            assert_eq!(String::from_utf8(stderr).unwrap(), expected);
-            assert_eq!(stdout, [] as [u8; 0]);
-            assert!(!stage_path.exists());
+            assert_eq!(String::from_utf8(h.stderr).unwrap(), expected);
+            assert_eq!(h.stdout, [] as [u8; 0]);
+            assert!(!stage_path.parent().unwrap().exists());
             assert!(!target_dir.join("tk").exists());
-            runner.assert_all_consumed();
+            h.runner.assert_all_consumed();
         }
     }
 
@@ -1460,17 +1369,17 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let target_dir = tmp.path();
             fs::write(target_dir.join("tk"), b"old-bytes").unwrap();
-            let stage_name = predict_stage_name(0);
-            let stage_path = target_dir.join(&stage_name);
+            let stage_path = staged_test_binary(target_dir);
 
-            let runner = FakeRunner::new();
-            runner.expect_writing(
+            let cwd = cwd();
+            let mut h = Harness::without_store(&cwd);
+            h.runner.expect_writing(
                 &["curl"],
                 ok_status_only(200),
                 stage_path.clone(),
                 b"bytes".to_vec(),
             );
-            runner.expect(
+            h.runner.expect(
                 &[stage_path.to_str().unwrap(), "--version"],
                 RunOutput {
                     exit_code: 0,
@@ -1479,27 +1388,9 @@ mod tests {
                 },
             );
 
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let mut stdin = std::io::Cursor::new(Vec::new());
-            let clock = FakeClock::new(0);
-            let mut rng = StdRng::seed_from_u64(0);
-            let cwd = std::env::current_dir().unwrap();
-            let deps = make_deps(
-                &mut stdout,
-                &mut stderr,
-                &mut stdin,
-                &runner,
-                &clock,
-                &mut rng,
-                &cwd,
-            );
-            let code = rendered(
-                perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-                &mut stderr,
-            );
+            let code = run_update(&mut h, target_dir, TEST_TRIPLE);
             assert_eq!(code, Exit::Failure);
-            let s = String::from_utf8(stderr).unwrap();
+            let s = String::from_utf8(h.stderr).unwrap();
             assert!(s.contains("did not report expected version: v0.6.0"));
             assert_eq!(fs::read(target_dir.join("tk")).unwrap(), b"old-bytes");
         }
@@ -1510,17 +1401,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let target_dir = tmp.path();
         fs::write(target_dir.join("tk"), b"old-bytes").unwrap();
-        let stage_name = predict_stage_name(0);
-        let stage_path = target_dir.join(&stage_name);
+        let stage_path = staged_test_binary(target_dir);
 
-        let runner = FakeRunner::new();
-        runner.expect_writing(
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect_writing(
             &["curl"],
             ok_status_only(200),
             stage_path.clone(),
             b"bytes".to_vec(),
         );
-        runner.expect(
+        h.runner.expect(
             &[stage_path.to_str().unwrap(), "--version"],
             RunOutput {
                 exit_code: 0,
@@ -1529,47 +1420,29 @@ mod tests {
             },
         );
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let cwd = std::env::current_dir().unwrap();
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-            &mut stderr,
-        );
+        let code = run_update(&mut h, target_dir, TEST_TRIPLE);
         assert_eq!(code, Exit::Failure);
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("did not report expected triple: x86_64-linux-musl"));
         assert_eq!(fs::read(target_dir.join("tk")).unwrap(), b"old-bytes");
     }
 
     #[test]
-    fn perform_update_manpage_failure_warns_but_preserves_binary_swap() {
+    fn perform_update_manpage_failure_keeps_new_binary() {
         let tmp = tempfile::tempdir().unwrap();
         let target_dir = tmp.path();
-        let stage_name = predict_stage_name(0);
-        let stage_path = target_dir.join(&stage_name);
+        let stage_path = staged_test_binary(target_dir);
         let target_path = target_dir.join("tk");
 
-        let runner = FakeRunner::new();
-        runner.expect_writing(
+        let cwd = cwd();
+        let mut h = Harness::without_store(&cwd);
+        h.runner.expect_writing(
             &["curl"],
             ok_status_only(200),
             stage_path.clone(),
             b"new-bytes".to_vec(),
         );
-        runner.expect(
+        h.runner.expect(
             &[stage_path.to_str().unwrap(), "--version"],
             RunOutput {
                 exit_code: 0,
@@ -1577,8 +1450,8 @@ mod tests {
                 stderr: Vec::new(),
             },
         );
-        runner.expect(
-            &[target_path.to_str().unwrap(), "manpage", "--install"],
+        h.runner.expect(
+            &[stage_path.to_str().unwrap(), "manpage"],
             RunOutput {
                 exit_code: 1,
                 stdout: Vec::new(),
@@ -1586,30 +1459,12 @@ mod tests {
             },
         );
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let clock = FakeClock::new(0);
-        let mut rng = StdRng::seed_from_u64(0);
-        let cwd = std::env::current_dir().unwrap();
-        let deps = make_deps(
-            &mut stdout,
-            &mut stderr,
-            &mut stdin,
-            &runner,
-            &clock,
-            &mut rng,
-            &cwd,
-        );
-        let code = rendered(
-            perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-            &mut stderr,
-        );
+        let code = run_update(&mut h, target_dir, TEST_TRIPLE);
         assert_eq!(code, Exit::Failure);
-        let out = String::from_utf8(stdout).unwrap();
+        let out = String::from_utf8(h.stdout).unwrap();
         assert!(out.contains("updated to v0.6.0"));
         assert_eq!(fs::read(&target_path).unwrap(), b"new-bytes");
-        let s = String::from_utf8(stderr).unwrap();
+        let s = String::from_utf8(h.stderr).unwrap();
         assert!(s.contains("manpage update failed"));
         assert!(s.contains("exit 1"));
         assert!(s.contains("tk manpage: install failed at /some/path"));
@@ -1633,18 +1488,18 @@ mod tests {
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let target_dir = tmp.path();
-            let stage_name = predict_stage_name(0);
-            let stage_path = target_dir.join(&stage_name);
+            let stage_path = staged_test_binary(target_dir);
             let target_path = target_dir.join("tk");
 
-            let runner = FakeRunner::new();
-            runner.expect_writing(
+            let cwd = cwd();
+            let mut h = Harness::without_store(&cwd);
+            h.runner.expect_writing(
                 &["curl"],
                 ok_status_only(200),
                 stage_path.clone(),
                 b"new-bytes".to_vec(),
             );
-            runner.expect(
+            h.runner.expect(
                 &[stage_path.to_str().unwrap(), "--version"],
                 RunOutput {
                     exit_code: 0,
@@ -1652,39 +1507,19 @@ mod tests {
                     stderr: Vec::new(),
                 },
             );
-            runner.expect_error(
-                &[target_path.to_str().unwrap(), "manpage", "--install"],
-                error,
-            );
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let mut stdin = std::io::Cursor::new(Vec::new());
-            let clock = FakeClock::new(0);
-            let mut rng = StdRng::seed_from_u64(0);
-            let cwd = std::env::current_dir().unwrap();
-            let deps = make_deps(
-                &mut stdout,
-                &mut stderr,
-                &mut stdin,
-                &runner,
-                &clock,
-                &mut rng,
-                &cwd,
-            );
+            h.runner
+                .expect_error(&[stage_path.to_str().unwrap(), "manpage"], error);
 
-            let code = rendered(
-                perform_update(deps, target_dir, "tk", TEST_TRIPLE, "v0.6.0"),
-                &mut stderr,
-            );
+            let code = run_update(&mut h, target_dir, TEST_TRIPLE);
 
             assert_eq!(code, Exit::Failure);
-            assert_eq!(String::from_utf8(stderr).unwrap(), expected);
+            assert_eq!(String::from_utf8(h.stderr).unwrap(), expected);
             assert_eq!(
-                String::from_utf8(stdout).unwrap(),
-                "tk self-update: updated to v0.6.0\n"
+                String::from_utf8(h.stdout).unwrap(),
+                "tk self-update: updated to v0.6.0\nRelease notes: https://github.com/lithammer/tk/releases/tag/v0.6.0\n"
             );
             assert_eq!(fs::read(&target_path).unwrap(), b"new-bytes");
-            runner.assert_all_consumed();
+            h.runner.assert_all_consumed();
         }
     }
 
@@ -1709,7 +1544,7 @@ mod tests {
         fs::write(target_dir.join(".tk.tmp.bbbb"), "new-bytes").unwrap();
         fs::write(target_dir.join("tk.exe"), "old-bytes").unwrap();
 
-        let outcome = commit_install(target_dir, ".tk.tmp.bbbb", "tk.exe", true);
+        let outcome = commit_install(target_dir, &target_dir.join(".tk.tmp.bbbb"), "tk.exe", true);
         outcome.expect("commit succeeds");
         assert_eq!(fs::read(target_dir.join("tk.exe")).unwrap(), b"new-bytes");
         assert_eq!(
@@ -1725,7 +1560,7 @@ mod tests {
         let target_dir = tmp.path();
         fs::write(target_dir.join(".tk.tmp.cccc"), "first-bytes").unwrap();
 
-        let outcome = commit_install(target_dir, ".tk.tmp.cccc", "tk.exe", true);
+        let outcome = commit_install(target_dir, &target_dir.join(".tk.tmp.cccc"), "tk.exe", true);
         outcome.expect("commit succeeds");
         assert_eq!(fs::read(target_dir.join("tk.exe")).unwrap(), b"first-bytes");
         assert!(!target_dir.join("tk.exe.old").exists());

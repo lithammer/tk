@@ -4,7 +4,7 @@
 //! and maps an unexpected `Err` to exit code 3. Command logic lives under
 //! [`tk::commands`].
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
 use rand::SeedableRng;
@@ -14,11 +14,7 @@ use tk::cli;
 use tk::render::{ColorChoice, resolve_styler_from_env};
 
 fn main() -> ExitCode {
-    // Best-effort sweep of a `tk.exe.old` sidecar left by a prior Windows
-    // self-update commit. Safe to call early — the helper guards against
-    // deleting the user's only recoverable copy when the canonical binary
-    // is missing. POSIX self-updates use atomic rename and need no
-    // cross-launch cleanup.
+    // A previous Windows updater may have left its running executable aside.
     if tk::platform::IS_WINDOWS {
         tk::commands::self_update::cleanup_stale_exe();
     }
@@ -38,7 +34,9 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::Exit::Internal.code());
         }
     };
-    let styler = resolve_styler_from_env();
+    let stdout = io::stdout();
+    let stdout_is_terminal = stdout.is_terminal();
+    let styler = resolve_styler_from_env(stdout_is_terminal);
 
     // Wrap the real streams in `anstream::AutoStream` so SGR escape
     // codes the styler emits reach the terminal unmodified under
@@ -47,7 +45,7 @@ fn main() -> ExitCode {
     // colour-unaware (see `cli::render_clap_error`); the wrap covers
     // only output written through `deps.stdout` / `deps.stderr` by tk
     // itself.
-    let mut stdout = anstream::AutoStream::new(io::stdout().lock(), to_anstream(styler.stdout));
+    let mut stdout = anstream::AutoStream::new(stdout.lock(), to_anstream(styler.stdout));
     let mut stderr = anstream::AutoStream::new(io::stderr().lock(), to_anstream(styler.stderr));
     let stdin_handle = io::stdin();
     let mut stdin = stdin_handle.lock();
@@ -75,6 +73,7 @@ fn main() -> ExitCode {
         data_root: data_root.as_deref(),
         migration_boundary: |_| Ok(()),
         stdout: &mut stdout,
+        stdout_is_terminal,
         stderr: &mut stderr,
         stdin: &mut stdin,
         runner: &runner,

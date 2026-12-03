@@ -450,6 +450,7 @@ mod tests {
             data_root: Some(&store.data_root),
             migration_boundary: |_| Ok(()),
             stdout: &mut stdout,
+            stdout_is_terminal: false,
             stderr: &mut stderr,
             stdin: &mut stdin,
             runner: &runner,
