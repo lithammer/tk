@@ -107,8 +107,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let id = args
         .id
         .expect("clap requires ID when no promote subcommand is present");
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let now = deps.clock.now_iso();
     let workflow = store
         .lock_remote_workflow()
@@ -133,8 +132,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 }
 
 fn run_reconcile(deps: &mut Deps<'_>, args: ReconcileArgs) -> Result<Exit, CommandError> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let now = deps.clock.now_iso();
     let workflow = store
         .lock_remote_workflow()
@@ -159,8 +157,7 @@ fn run_reconcile(deps: &mut Deps<'_>, args: ReconcileArgs) -> Result<Exit, Comma
 }
 
 fn run_retry(deps: &mut Deps<'_>, args: RetryArgs) -> Result<Exit, CommandError> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let now = deps.clock.now_iso();
     let workflow = store
         .lock_remote_workflow()
@@ -182,8 +179,7 @@ fn run_retry(deps: &mut Deps<'_>, args: RetryArgs) -> Result<Exit, CommandError>
 /// sync (ADR-0039), so it works with a broken, unimplemented, or already-cleared
 /// Remote — which is the point of an exit of last resort.
 fn run_cancel(deps: &mut Deps<'_>, args: CancelArgs) -> Result<Exit, CommandError> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let now = deps.clock.now_iso();
     let workflow = store
         .lock_remote_workflow()
@@ -1256,7 +1252,7 @@ mod tests {
     /// [`promote`] against a scripted Adapter.
     fn open_store(h: &Harness<'_>, fixture: &TmpStore, cwd: &Path) -> Store {
         expect_git(h, fixture);
-        resolver::open_for_command(&h.runner, cwd, &h.clock, Some(&fixture.data_root))
+        crate::store::repository::open_existing(&h.runner, cwd, &h.clock, Some(&fixture.data_root))
             .expect("open the Repository Store")
     }
 

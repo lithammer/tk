@@ -267,6 +267,17 @@ pub fn open_existing<R: ProcRunner + ?Sized>(
     clock: &dyn Clock,
     data_root: Option<&Path>,
 ) -> Result<Store, OpenError> {
+    open_existing_recording_backup(runner, cwd, clock, data_root, &mut None)
+}
+
+/// Record the backup path even if a later step in opening the Store fails.
+pub fn open_existing_recording_backup<R: ProcRunner + ?Sized>(
+    runner: &R,
+    cwd: &Path,
+    clock: &dyn Clock,
+    data_root: Option<&Path>,
+    backup_path: &mut Option<PathBuf>,
+) -> Result<Store, OpenError> {
     let paths = discovery::discover_paths(runner, cwd)?;
     let root = super::association::stores_root(data_root)?;
     let common = super::association::canonical_common(&paths)?;
@@ -277,7 +288,7 @@ pub fn open_existing<R: ProcRunner + ?Sized>(
     let id = pointer.ok_or(OpenError::StoreMissing)?;
     let dir = root.join(id.text());
     let guard = super::association::lock_store(&dir, false)?;
-    open_associated(&dir, guard, clock, || {
+    open_associated(&dir, guard, clock, backup_path, || {
         if super::association::pointer(runner, cwd)?.as_ref() != Some(&id) {
             return Err(super::association::Error::Recovery.into());
         }
@@ -294,6 +305,7 @@ pub(super) fn open_associated(
     dir: &Path,
     mut guard: File,
     clock: &dyn Clock,
+    backup_path: &mut Option<PathBuf>,
     validate: impl Fn() -> Result<PathBuf, OpenError>,
 ) -> Result<Store, OpenError> {
     let supported = i64::from(migrations::MAX_KNOWN_VERSION);
@@ -312,7 +324,7 @@ pub(super) fn open_associated(
             });
         }
         if exclusive && current < supported {
-            migrations::apply_all(&mut conn, &clock.now_iso())?;
+            migrations::apply_all_recording_backup(&mut conn, &clock.now_iso(), backup_path)?;
         }
         drop(conn);
         drop(guard);

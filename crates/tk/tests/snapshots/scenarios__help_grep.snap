@@ -15,7 +15,7 @@ Options:
   -C, --context <N>         Show N lines of context on each side of a match (default 3)
   -A, --after-context <N>   Show N lines of context after each match (overrides -C)
   -B, --before-context <N>  Show N lines of context before each match (overrides -C)
-  -q, --quiet               Suppress all output and exit on the first match
+  -q, --quiet               Suppress match output and exit on the first match
   -c, --count               Print the count of matching items instead of the match blocks
   -l, --list                Print each match as `<display-id>: <title>`
   -h, --help                Print help

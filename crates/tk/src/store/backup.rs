@@ -11,193 +11,233 @@
 //! (ADR-0024), which is why this module writes copies and offers no restore.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
+use jiff::civil::DateTime;
 use rusqlite::Connection;
+use tempfile::TempPath;
 use thiserror::Error;
 
 use crate::platform;
 use crate::store::migrations;
 
-/// How many Store Backups survive a prune (ADR-0048).
-///
-/// A lossy migration is noticed long after the upgrade that caused it, so the
-/// window has to outlive several upgrades; the store is small enough that ten
-/// costs little. What the number must be is bounded, not exact.
+/// A loss can surface several upgrades later.
 const BACKUPS_KEPT: usize = 10;
+const STAMP_FORMAT: &str = "%Y-%m-%dT%H-%M-%S.%3fZ";
 
-/// Why a Store Backup could not be written (ADR-0048).
-///
-/// Carries the directory, which every underlying `std::io::Error` drops: it is
-/// a location this module invents and the manual alone names, so a user who
-/// has just had every command start refusing has nothing else to go on.
+/// A backup failure stops the upgrade before any migration runs (ADR-0048).
 #[derive(Debug, Error)]
-#[error("{}: {source}", dir.display())]
-pub struct BackupError {
-    dir: PathBuf,
-    #[source]
-    source: Fault,
+#[error(transparent)]
+pub struct BackupError(#[from] BackupFailure);
+
+#[derive(Debug, Error)]
+enum BackupFailure {
+    #[error("SQLite did not supply a UTF-8 path for the Repository Store")]
+    StorePath,
+    #[error("{}: {source}", dir.display())]
+    Write {
+        dir: PathBuf,
+        #[source]
+        source: Fault,
+    },
 }
 
-/// The fault behind a [`BackupError`], kept typed so a full disk stays
-/// distinguishable from an unwritable directory.
 #[derive(Debug, Error)]
 enum Fault {
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
 }
 
-/// Write one Store Backup of `conn` before its pending migrations run.
-///
-/// A connection with no file to copy is a no-op.
-pub fn take(conn: &Connection, now_iso: &str) -> Result<(), BackupError> {
-    let Some(dir) = backup_dir(conn) else {
-        return Ok(());
+/// Return the path of the new Store Backup, or `None` for an in-memory or
+/// temporary database. Hold the exclusive association lock for a file-backed
+/// Store to keep other backup writers out during cleanup.
+pub fn take(conn: &Connection, now_iso: &str) -> Result<Option<PathBuf>, BackupError> {
+    let Some(dir) = backup_dir(conn)? else {
+        return Ok(None);
     };
-    write_into(conn, &dir, now_iso).map_err(|source| BackupError { dir, source })
+    write_into(conn, &dir, now_iso)
+        .map(Some)
+        .map_err(|source| BackupFailure::Write { dir, source }.into())
 }
 
-/// The whole backup sequence, reporting the bare fault. [`take`] attaches the
-/// directory to it once, rather than at every fallible step here.
-fn write_into(conn: &Connection, dir: &Path, now_iso: &str) -> Result<(), Fault> {
+fn write_into(conn: &Connection, dir: &Path, now_iso: &str) -> Result<PathBuf, Fault> {
     match fs::create_dir(dir) {
         Ok(()) => {
             let _ = platform::set_dir_mode_0700(dir);
         }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err.into()),
     }
 
+    remove_abandoned_partials(dir);
     let partial = partial_path(dir);
-    // `VACUUM INTO` refuses a non-empty target, and a `SIGKILL` mid-vacuum
-    // never reaches the cleanup below, so clear a leftover from an earlier
-    // process that held this pid before writing.
+    // VACUUM INTO refuses a nonempty destination.
     if let Err(err) = fs::remove_file(&partial)
-        && err.kind() != std::io::ErrorKind::NotFound
+        && err.kind() != io::ErrorKind::NotFound
     {
         return Err(err.into());
     }
-
-    let named = vacuum_into_place(conn, &partial, now_iso).inspect_err(|_| {
-        // Pruning will not collect this: it does not match a Store Backup's
-        // name. Left behind, it would sit there until some later run drew the
-        // same pid, so drop it here.
-        let _ = fs::remove_file(&partial);
-    })?;
+    let named = vacuum_into_place(conn, TempPath::try_from_path(partial)?, now_iso)?;
 
     prune(dir, &named);
-    Ok(())
+    Ok(named)
 }
 
-/// Working name a backup is vacuumed to before it is renamed into place.
-///
-/// A clock cannot serve here: the injectable test clock is pinned, so two runs
-/// would agree on the name. ADR-0048 records how far the pid's uniqueness
-/// reaches.
+/// Only sweep working files in the Store's own backup directory.
+fn remove_abandoned_partials(dir: &Path) {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = dir.read_dir() else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(".partial-"))
+            .and_then(|name| name.strip_suffix(".db"))
+        else {
+            continue;
+        };
+        if pid
+            .parse::<u32>()
+            .is_ok_and(|n| n > 0 && n.to_string() == pid)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn partial_path(dir: &Path) -> PathBuf {
     dir.join(format!(".partial-{}.db", std::process::id()))
 }
 
-/// Directory Store Backups are written to, or `None` when the connection has
-/// no file to copy.
-///
-/// Derived from the connection rather than passed in (ADR-0048).
-/// `Connection::path` yields an empty string for an in-memory database, so
-/// one writes no backup at all.
-fn backup_dir(conn: &Connection) -> Option<PathBuf> {
-    let path = conn.path().filter(|path| !path.is_empty())?;
-    Some(Path::new(path).parent()?.join("backups"))
+/// An empty path means an in-memory or temporary database. A file path that
+/// rusqlite cannot read as UTF-8 comes back as `None` and fails the backup.
+fn backup_dir(conn: &Connection) -> Result<Option<PathBuf>, BackupFailure> {
+    let path = conn.path().ok_or(BackupFailure::StorePath)?;
+    if path.is_empty() {
+        return Ok(None);
+    }
+    Path::new(path)
+        .parent()
+        .map(|dir| Some(dir.join("backups")))
+        .ok_or(BackupFailure::StorePath)
 }
 
-/// Vacuum into `partial`, name it from what it actually holds, move it into
-/// place, and return where it landed.
-fn vacuum_into_place(conn: &Connection, partial: &Path, now_iso: &str) -> Result<PathBuf, Fault> {
-    // `Connection::path` yields `None` for a non-UTF-8 store rather than the
-    // bytes, so `backup_dir` has already turned that case away.
+/// VACUUM INTO runs before the first migration transaction because SQLite
+/// cannot run it inside a transaction.
+fn vacuum_into_place(
+    conn: &Connection,
+    partial: TempPath,
+    now_iso: &str,
+) -> Result<PathBuf, Fault> {
     let target = partial
         .to_str()
         .expect("backup path is Connection::path joined with ASCII");
-    // `VACUUM INTO` takes an expression, so the path binds as a parameter and
-    // needs no quoting. It must run outside a transaction, which is why the
-    // backup precedes the per-migration transactions rather than joining one.
     conn.execute("vacuum into ?1", [target])?;
 
-    // Name the file from the version it actually contains, not from the one
-    // sampled before the vacuum: a concurrent migrator can commit in between
-    // (ADR-0024), and a label read out of the file cannot be wrong.
-    // `schema_migrations` is authoritative; `pragma user_version` mirrors it.
-    //
-    // The probe connection must close before the rename: Windows refuses to
-    // rename a file with a live handle. Keeping it a statement temporary is
-    // what closes it here — do not hoist it to a binding.
-    let version = migrations::current_version(&Connection::open(partial)?)?;
-    // Sibling of the working file, which already sits in the backup directory.
-    let named = partial.with_file_name(format!("{}-v{version:03}.db", file_stamp(now_iso)));
-    fs::rename(partial, &named)?;
-    Ok(named)
+    // Drop the probe connection at the end of this statement. On Windows,
+    // an open backup file blocks the rename.
+    let version = migrations::current_version(&Connection::open(&partial)?)?;
+    publish(partial, &file_stamp(now_iso), &format!("{version:03}"))
 }
 
-/// Delete all but the newest [`BACKUPS_KEPT`] Store Backups in `dir`, never
-/// touching `keep`.
-///
-/// Only files matching the generated name are considered, so the hand-made
-/// copies users keep beside their store are never deleted. The timestamp
-/// leads that name and is fixed-width, so sorting by name sorts by age.
-///
-/// `keep` is the backup protecting the migration about to run, and age here is
-/// the caller's clock: a clock that jumped backwards past the newest
-/// `BACKUPS_KEPT` stamps would otherwise sort the fresh backup into the delete
-/// slice and silently remove the very copy this run exists to make.
-///
-/// Infallible by design: that backup is already on disk, and one file that
-/// will not delete must not strand every older one behind it.
+fn publish(mut partial: TempPath, stamp: &str, version: &str) -> Result<PathBuf, Fault> {
+    // Keep numbering past the newest copy with the same timestamp and schema,
+    // even after pruning frees the bare name. Padding preserves sequence order.
+    let last_sequence = partial
+        .parent()
+        .expect("working file is in the backup directory")
+        .read_dir()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            if !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            let name = entry.file_name();
+            let (prior_stamp, prior_version, sequence) = parse_backup_name(name.to_str()?)?;
+            (prior_stamp == stamp && prior_version == version).then_some(sequence)
+        })
+        .max();
+    let next_sequence = last_sequence.map_or(0, |sequence| u64::from(sequence) + 1);
+    for sequence in next_sequence..=u64::from(u32::MAX) {
+        let name = if sequence == 0 {
+            format!("{stamp}-v{version}.db")
+        } else {
+            format!("{stamp}_{sequence:010}-v{version}.db")
+        };
+        let named = partial.with_file_name(name);
+        match partial.persist_noclobber(&named) {
+            Ok(()) => return Ok(named),
+            Err(err)
+                if err.error.kind() == io::ErrorKind::AlreadyExists
+                    && named.symlink_metadata().is_ok_and(|m| m.is_file()) =>
+            {
+                partial = err.path;
+            }
+            Err(err) => return Err(err.error.into()),
+        }
+    }
+    Err(io::Error::other("ran out of names for this Store Backup").into())
+}
+
+/// Keep this upgrade's backup even when a clock rollback makes it sort first.
+/// Try the remaining deletions after an error.
 fn prune(dir: &Path, keep: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut found: Vec<PathBuf> = entries
+    let mut previous: Vec<PathBuf> = entries
         .filter_map(|entry| {
-            let path = entry.ok()?.path();
-            (path != keep && is_backup_name(path.file_name()?.to_str()?)).then_some(path)
+            let entry = entry.ok()?;
+            if !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            let path = entry.path();
+            (path != keep && parse_backup_name(path.file_name()?.to_str()?).is_some())
+                .then_some(path)
         })
         .collect();
-    // `keep` occupies one of the `BACKUPS_KEPT` slots, so only that many less
-    // one may survive among the rest.
-    let survivors = BACKUPS_KEPT - 1;
-    if found.len() <= survivors {
+    let excess = previous.len().saturating_sub(BACKUPS_KEPT - 1);
+    if excess == 0 {
         return;
     }
 
-    // Every path shares `dir`, so `Path`'s component-wise ordering decides on
-    // the filename alone — which the leading fixed-width stamp makes an age.
-    found.sort();
-    for path in &found[..found.len() - survivors] {
+    // These paths share a directory, so the leading timestamp orders them.
+    previous.sort();
+    for path in &previous[..excess] {
         let _ = fs::remove_file(path);
     }
 }
 
-/// Whether `name` is a Store Backup this module wrote.
-///
-/// Matches the `<stamp>-v<version>.db` shape [`vacuum_into_place`] produces,
-/// and nothing else — not the working file, not the store, and not a hand-made
-/// copy such as `tk.db.bak`.
-fn is_backup_name(name: &str) -> bool {
-    let Some(rest) = name.strip_suffix(".db") else {
-        return false;
+/// Match a canonical timestamp and schema version, with a sequence for
+/// backups that share both.
+fn parse_backup_name(name: &str) -> Option<(&str, &str, u32)> {
+    let (stamp, version) = name.strip_suffix(".db")?.rsplit_once("-v")?;
+    if version.len() < 3 || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (stamp, sequence) = match stamp.split_once('_') {
+        Some((stamp, suffix)) => {
+            let sequence = suffix.parse::<u32>().ok()?;
+            if sequence == 0 || format!("{sequence:010}") != suffix {
+                return None;
+            }
+            (stamp, sequence)
+        }
+        None => (stamp, 0),
     };
-    let Some((stamp, version)) = rest.rsplit_once("-v") else {
-        return false;
-    };
-    !stamp.is_empty() && version.len() >= 3 && version.bytes().all(|b| b.is_ascii_digit())
+    let datetime = DateTime::strptime(STAMP_FORMAT, stamp).ok()?;
+    (datetime.strftime(STAMP_FORMAT).to_string() == stamp).then_some((stamp, version, sequence))
 }
 
-/// Turn an ISO timestamp into a filename component.
-///
-/// Only `:` is illegal in a Windows filename, so the milliseconds survive and
-/// the stamp stays fixed-width — which is what lets a plain lexicographic sort
-/// of the directory run in chronological order.
+/// Keep millisecond precision in a Windows-safe filename.
 fn file_stamp(now_iso: &str) -> String {
     now_iso.replace(':', "-")
 }
@@ -214,11 +254,7 @@ mod tests {
 
     const NOW: &str = "2026-09-03T13:45:00.123Z";
 
-    /// Everything in the backup directory, sorted.
-    ///
-    /// Deliberately unfiltered. A working file left behind is a leak `prune`
-    /// will never collect — `is_backup_name` rejects it — and it is a full copy
-    /// of the store, so every caller listing this directory should see one.
+    /// Include working files so cleanup assertions catch any leftovers.
     fn backups(store: &TmpStore) -> Vec<String> {
         let Ok(entries) = fs::read_dir(store.tk_dir().join("backups")) else {
             return Vec::new();
@@ -258,25 +294,22 @@ mod tests {
             .collect()
     }
 
-    /// The cleanup after a failed backup, reached the only way a test can reach
-    /// it: fail the rename rather than the vacuum, so a working file exists by
-    /// the time the failure happens. `rename(2)` onto a directory returns
-    /// `EISDIR`, and the pinned clock makes the target name predictable.
     #[test]
     fn a_failure_after_the_vacuum_removes_the_working_file() {
         let store = TmpStore::new("tk");
         let conn = seed_store_at_version(&store, 4);
         let dir = store.tk_dir().join("backups");
         fs::create_dir_all(&dir).unwrap();
+        // A directory at the destination makes publication fail after the copy.
         fs::create_dir(dir.join("2026-09-03T13-45-00.123Z-v004.db")).unwrap();
 
-        take(&conn, NOW).expect_err("the rename must fail");
+        take(&conn, NOW).expect_err("publication must fail");
 
         assert_eq!(
             backups(&store),
             vec!["2026-09-03T13-45-00.123Z-v004.db"],
             "a backup that fails after the vacuum must not leave its working \
-             file behind: prune never collects one"
+             file behind"
         );
     }
 
@@ -346,7 +379,7 @@ mod tests {
     fn an_in_memory_store_has_no_backup_directory() {
         let conn = Connection::open_in_memory().unwrap();
         assert!(
-            backup_dir(&conn).is_none(),
+            backup_dir(&conn).unwrap().is_none(),
             "an in-memory store has no file to copy, so unit tests write nothing"
         );
     }
@@ -413,39 +446,72 @@ mod tests {
         );
     }
 
-    /// A `SIGKILL` mid-vacuum cannot run the cleanup path, and `VACUUM INTO`
-    /// refuses a non-empty target, so a leftover working file from a dead
-    /// process holding this pid must not wedge every later upgrade.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_leftover_working_file_does_not_wedge_the_backup() {
+    fn a_non_utf8_store_path_cannot_upgrade_without_a_backup() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let store = TmpStore::new("tk");
+        drop(seed_store_at_version(&store, 4));
+        let root = store
+            .data_root
+            .with_file_name(OsStr::from_bytes(b"data-\xff"));
+        fs::rename(&store.data_root, &root).unwrap();
+        let db_path = root.join(store.db_path().strip_prefix(&store.data_root).unwrap());
+        let mut conn = Connection::open(db_path).unwrap();
+
+        let err = migrations::apply_all(&mut conn, NOW)
+            .expect_err("an upgrade at a non-UTF-8 path must be refused");
+        assert!(matches!(err, migrations::ApplyError::Backup(_)), "{err:?}");
+        assert_eq!(
+            migrations::current_version(&conn).unwrap(),
+            4,
+            "a Store without a backup must stay at its original schema"
+        );
+    }
+
+    #[test]
+    fn a_new_upgrade_removes_abandoned_working_files() {
         let store = TmpStore::new("tk");
         let mut conn = seed_store_at_version(&store, 4);
 
         let dir = store.tk_dir().join("backups");
         fs::create_dir_all(&dir).unwrap();
         fs::write(partial_path(&dir), b"torn image from a killed process").unwrap();
+        let other_pid = if std::process::id() == 1 { 2 } else { 1 };
+        fs::write(
+            dir.join(format!(".partial-{other_pid}.db")),
+            b"older working copy",
+        )
+        .unwrap();
+        let manual = dir.join(".partial-0007.db");
+        fs::write(&manual, b"hand made").unwrap();
 
         migrations::apply_all(&mut conn, NOW).unwrap();
-        assert_eq!(backups(&store), vec!["2026-09-03T13-45-00.123Z-v004.db"]);
+        assert_eq!(
+            backups(&store),
+            [".partial-0007.db", "2026-09-03T13-45-00.123Z-v004.db"],
+            "only the abandoned working files should disappear"
+        );
+        assert_eq!(fs::read(manual).unwrap(), b"hand made");
     }
 
-    /// An open transaction is the one `VACUUM INTO` refusal a test can provoke
-    /// on demand. Asserts on the raw directory rather than [`backups`], since
-    /// a working file is what that helper hides.
-    ///
-    /// This pins the refusal reaching the caller, and nothing being added to
-    /// the directory. It does not reach the cleanup: SQLite rejects the
-    /// transaction before attaching the output, so no working file exists to
-    /// remove. Only a crash or an I/O fault mid-vacuum leaves one.
     #[test]
     fn a_failed_vacuum_leaves_nothing_behind() {
         let store = TmpStore::new("tk");
         let conn = seed_store_at_version(&store, 4);
+        // SQLite refuses VACUUM INTO inside a transaction.
         conn.execute_batch("begin").unwrap();
 
         let err = take(&conn, NOW).expect_err("the vacuum must fail");
         assert!(
-            matches!(err.source, Fault::Sqlite(_)),
+            matches!(
+                err.0,
+                BackupFailure::Write {
+                    source: Fault::Sqlite(_),
+                    ..
+                }
+            ),
             "expected the vacuum's own refusal, got {err:?}"
         );
         assert!(
@@ -495,17 +561,54 @@ mod tests {
         seed_backups(&store, 12);
 
         let dir = store.tk_dir().join("backups");
-        for stray in HAND_MADE {
+        let manual = [
+            "000-keep-v004.db",
+            "2026-02-31T12-00-00.000Z-v004.db",
+            "2026-02-01T12-00-00.000Z_01-v004.db",
+        ];
+        for stray in HAND_MADE.into_iter().chain(manual) {
             fs::write(dir.join(stray), b"hand made").unwrap();
         }
 
         migrations::apply_all(&mut conn, NOW).unwrap();
 
-        for stray in HAND_MADE {
+        for stray in HAND_MADE.into_iter().chain(manual) {
             assert!(
                 dir.join(stray).exists(),
-                "pruning inside .git must only ever delete what it wrote: {stray} is gone"
+                "pruning deleted the hand-made copy {stray}"
             );
+        }
+    }
+
+    #[test]
+    fn same_timestamp_backups_keep_distinct_paths_and_contents() {
+        let store = TmpStore::new("tk");
+        let conn = seed_store_at_version(&store, 4);
+        seed_item(&conn, "t1", 1);
+        let mut copies = Vec::new();
+
+        // Keep retrying past the retention limit, when the first name is free again.
+        for attempt in 0..BACKUPS_KEPT + 2 {
+            let title = format!("Attempt {attempt}");
+            conn.execute("update items set title = ?1", [&title])
+                .unwrap();
+            let path = take(&conn, NOW).unwrap().unwrap();
+            assert!(
+                copies.iter().all(|(prior, _)| prior != &path),
+                "retry reused a previously reported path: {path:?}"
+            );
+            copies.push((path, title));
+        }
+
+        assert_eq!(backups(&store).len(), BACKUPS_KEPT);
+        for (path, expected) in &copies[copies.len() - BACKUPS_KEPT..] {
+            let copy =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .expect("retention should keep the latest backups");
+            let title: String = copy
+                .query_row("select title from items", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(&title, expected, "a retry overwrote {path:?}");
         }
     }
 
@@ -534,16 +637,19 @@ mod tests {
 
     #[test]
     fn only_the_generated_name_counts_as_a_backup() {
-        assert!(is_backup_name("2026-09-03T13-45-00.123Z-v004.db"));
-        assert!(is_backup_name("2026-09-03T13-45-00.123Z-v1024.db"));
+        assert!(parse_backup_name("2026-09-03T13-45-00.123Z-v004.db").is_some());
+        assert!(parse_backup_name("2026-09-03T13-45-00.123Z-v1024.db").is_some());
 
-        assert!(!is_backup_name("tk.db"));
-        assert!(!is_backup_name(".partial-4242.db"));
-        assert!(!is_backup_name("2026-09-03T13-45-00.123Z-v04.db"));
-        assert!(!is_backup_name("2026-09-03T13-45-00.123Z-vabc.db"));
-        assert!(!is_backup_name("-v004.db"));
+        assert!(parse_backup_name("tk.db").is_none());
+        assert!(parse_backup_name(".partial-4242.db").is_none());
+        assert!(parse_backup_name("2026-09-03T13-45-00.123Z-v04.db").is_none());
+        assert!(parse_backup_name("2026-09-03T13-45-00.123Z-vabc.db").is_none());
+        assert!(parse_backup_name("-v004.db").is_none());
         for stray in HAND_MADE {
-            assert!(!is_backup_name(stray), "{stray} is not ours to delete");
+            assert!(
+                parse_backup_name(stray).is_none(),
+                "{stray} is not ours to delete"
+            );
         }
     }
 

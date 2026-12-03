@@ -43,8 +43,7 @@ pub enum Command {
 
 /// Execute a local Plan operation without opening a Backend Adapter.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let result = match args.command {
         Some(Command::Add { ids }) => {
             return edit(deps.stdout, &mut store, &ids, MembershipEdit::Add);

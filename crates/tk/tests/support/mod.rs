@@ -4,9 +4,16 @@ use std::process::{Command, Output};
 
 /// Dispatch with real Git in an isolated child; return CLI streams and exit status.
 pub fn run(cwd: &Path, root: &Path, args: &[String], env: &[(&str, &str)]) -> Output {
+    command(cwd, root)
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
+}
+
+pub fn command(cwd: &Path, root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk-test-helper"));
     command
-        .args(args)
         .current_dir(cwd)
         .env("TK_TEST_ROOT", root)
         .env("GIT_CONFIG_GLOBAL", global_config(root))
@@ -25,11 +32,7 @@ pub fn run(cwd: &Path, root: &Path, args: &[String], env: &[(&str, &str)]) -> Ou
         .env_remove("TK_SCOPE")
         .env_remove("NO_COLOR")
         .env_remove("CLICOLOR_FORCE");
-    for (key, value) in env {
-        command.env(key, value);
-    }
-
-    command.output().unwrap()
+    command
 }
 
 /// Git rejects Windows verbatim paths in GIT_CONFIG_GLOBAL.

@@ -19,8 +19,7 @@ pub struct Args {
 
 /// Run `tk detach <id>` without opening a Backend Adapter.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let _workflow = store
         .lock_remote_workflow()
         .map_err(CommandError::failure)?;

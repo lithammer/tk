@@ -100,8 +100,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         return Err(CommandError::failure("body contains a NUL byte"));
     }
 
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
 
     let resolved = match resolver::resolve(&store, &args.id) {
         Ok(r) => r,
@@ -315,7 +314,7 @@ mod tests {
                 h.err()
             );
             expect_git(&h, &fixture);
-            let store = resolver::open_for_command(
+            let store = crate::store::repository::open_existing(
                 &h.runner,
                 &fixture.toplevel,
                 &h.clock,
@@ -375,7 +374,7 @@ mod tests {
             );
             assert!(h.err().starts_with("tk update: title "), "{}", h.err());
             expect_git(&h, &fixture);
-            let store = resolver::open_for_command(
+            let store = crate::store::repository::open_existing(
                 &h.runner,
                 &fixture.toplevel,
                 &h.clock,
@@ -394,7 +393,7 @@ mod tests {
         let argv = ["update", "tk-1", "--title", " \tA\t\u{a0}B\u{a0} \t"].map(String::from);
         assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
         expect_git(&h, &fixture);
-        let store = resolver::open_for_command(
+        let store = crate::store::repository::open_existing(
             &h.runner,
             &fixture.toplevel,
             &h.clock,
@@ -447,7 +446,7 @@ mod tests {
                     expect_git(&h, &fixture);
                     assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
                     expect_git(&h, &fixture);
-                    let store = resolver::open_for_command(
+                    let store = crate::store::repository::open_existing(
                         &h.runner,
                         &fixture.toplevel,
                         &h.clock,
@@ -490,7 +489,7 @@ mod tests {
         let argv = ["update", "gh-1", "-t", "Corrected title"].map(String::from);
         assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
         expect_git(&h, &fixture);
-        let store = resolver::open_for_command(
+        let store = crate::store::repository::open_existing(
             &h.runner,
             &fixture.toplevel,
             &h.clock,
@@ -639,7 +638,7 @@ mod tests {
         assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
         assert_eq!(h.out(), "Updated Ticket: tk-1 - New title\n");
         expect_git(&h, &fixture);
-        let store = resolver::open_for_command(
+        let store = crate::store::repository::open_existing(
             &h.runner,
             &fixture.toplevel,
             &h.clock,

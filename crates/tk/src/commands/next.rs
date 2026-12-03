@@ -49,8 +49,7 @@ pub struct Args {
 /// diagnostic, and goes out once a Ticket is selected — including when the
 /// stdout write then fails.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
 
     let scope = scope::resolve(&store, args.epic.as_deref())?;
 

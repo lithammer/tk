@@ -37,8 +37,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         return Err(CommandError::failure("query must not be empty"));
     }
 
-    let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
 
     let rows =
         search::search_rows(&store, &args.query).map_err(|err| resolver::storage_error(&err))?;

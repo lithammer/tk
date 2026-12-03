@@ -47,7 +47,7 @@ pub struct Args {
     #[arg(short = 'B', long = "before-context", value_name = "N")]
     pub before_context: Option<usize>,
 
-    /// Suppress all output and exit on the first match.
+    /// Suppress match output and exit on the first match.
     #[arg(short = 'q', long = "quiet")]
     pub quiet: bool,
 
@@ -97,8 +97,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let re = build_matcher(&args.pattern, args.ignore_case, args.fixed)
         .map_err(|err| CommandError::usage(format!("invalid pattern: {err}")))?;
 
-    let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
 
     // Resolve the per-side context window: `-A`/`-B` override their side of
     // `-C`, which in turn overrides the default-3 (ADR-0026).
@@ -311,8 +310,7 @@ mod tests {
     use rand::rngs::StdRng;
 
     /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (`tk grep: <body>`). A success — including the `Exit::NoMatch`
-    /// half of grep's 0/1 overload — passes through, writing no stderr.
+    /// (`tk grep: <body>`).
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         run_rendered_with(h, Styler::plain(), args)
     }
@@ -334,9 +332,6 @@ mod tests {
     #[test]
     fn no_match_exits_one_with_empty_streams() {
         for (quiet, list) in [(false, false), (true, false), (false, true)] {
-            // grep's 0/1 predicate (ADR-0026): a no-match is NoMatch (exit 1), not a
-            // failure, and writes nothing to either stream — empty stderr is how a
-            // script distinguishes "no match" from "broken".
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
             insert_fixture_item(
@@ -1400,10 +1395,8 @@ mod tests {
 
     #[test]
     fn non_broken_pipe_write_error_fails_with_a_stderr_diagnostic() {
-        // A stdout write error that is NOT a broken pipe (e.g. a full disk on
-        // `tk grep X > file`) must NOT collapse to the empty-stderr exit 1 of
-        // NoMatch: it writes a diagnostic (so stderr is non-empty, distinct from
-        // a no-match) and returns Failure, honouring Exit::Failure's contract.
+        // A full disk needs a write diagnostic because grep can also exit 1
+        // when no Ticket matches.
         for list in [false, true] {
             let (code, stderr) = grep_with_failing_stdout(std::io::ErrorKind::StorageFull, list);
             assert_eq!(code, Exit::Failure, "list={list}");

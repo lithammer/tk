@@ -31,8 +31,8 @@ use crate::render::styler::SubStyler;
 /// - [`Exit::Failure`] (`1`) — a command failure.
 ///   Dispatch frames diagnostics carried by [`CommandError`]. A command
 ///   can also report a failed workflow through its normal output.
-/// - [`Exit::NoMatch`] (`1`) — no result. `tk grep` leaves stderr empty
-///   when no Item matches (ADR-0026).
+/// - [`Exit::NoMatch`] (`1`) — no result. During an upgrade, `tk grep` can
+///   print a Store Backup notice on stderr (ADR-0048).
 /// - [`Exit::Usage`] (`2`) — a usage error (bad flags / arguments), including
 ///   clap's own parse failures.
 /// - [`Exit::Internal`] (`3`) — an unexpected error bubbled out of a handler as
@@ -53,8 +53,6 @@ impl Exit {
     pub fn code(self) -> u8 {
         match self {
             Self::Ok => 0,
-            // `Failure` and `NoMatch` share exit code `1`; they differ only in
-            // whether a stderr diagnostic accompanies it (ADR-0026).
             Self::Failure | Self::NoMatch => 1,
             Self::Usage => 2,
             Self::Internal => 3,
@@ -378,10 +376,6 @@ pub fn run_argv(mut deps: Deps<'_>, argv: &[String]) -> std::io::Result<Exit> {
     }
 }
 
-/// Render a returned [`CommandError`] at the dispatch seam and surface its exit
-/// code. The single place the `tk <command>:` frame is applied for converted
-/// commands; a successful command's [`Exit`] passes straight
-/// through.
 fn finish(deps: &mut Deps<'_>, command: &str, result: Result<Exit, CommandError>) -> Exit {
     match result {
         Ok(exit) => exit,
@@ -392,16 +386,8 @@ fn finish(deps: &mut Deps<'_>, command: &str, result: Result<Exit, CommandError>
     }
 }
 
-/// Map a failed stdout write to a command outcome under the shared broken-pipe
-/// policy, so a rendering command can `return cli::write_error(&err);`.
-///
-/// A **broken pipe** — a downstream reader that closed early (`tk … | head`, a
-/// quit pager) — is success, not failure: the command did its job and the
-/// consumer simply stopped reading, so this returns `Ok(Exit::Ok)`. Every other
-/// write error (e.g. a full disk on `tk … > file`) becomes a
-/// [`CommandError::Failure`] so its [`Exit::Failure`] carries a stderr line (the
-/// frozen contract) and stays distinguishable from a query command's
-/// empty-stderr "no result" ([`Exit::NoMatch`]).
+/// Treat a closed stdout pipe as success because readers such as `head`
+/// can stop after receiving the output they need.
 pub fn write_error(err: &std::io::Error) -> Result<Exit, CommandError> {
     if err.kind() == std::io::ErrorKind::BrokenPipe {
         Ok(Exit::Ok)

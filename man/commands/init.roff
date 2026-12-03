@@ -55,13 +55,22 @@ same attach command; if Git already installed the pointer, plain init confirms i
 is idempotent. If the store already exists and is current, it reports the
 existing path instead of recreating it.
 .PP
-Opening a store created by an older
+When a Store needs a schema upgrade,
 .B tk
-applies the pending schema migrations first. Before doing so,
+writes a Store Backup to
+\fI<local data>/tk/stores/<Store ID>/backups/\fR before it runs any schema
+migrations. It keeps the new backup and up to nine existing backups with
+the latest timestamps. Backups with the same timestamp and schema version
+get distinct names. If the backup fails,
 .B tk
-writes a compacted copy of the store to
-\fI<local data>/tk/stores/<Store ID>/backups/\fR and keeps the ten most recent. If that copy
-cannot be written, the migration is refused and the store is left untouched.
+leaves the Store at its original schema.
+.PP
+After releasing the exclusive locks, the command prints
+.B "tk: Store Backup written to"
+on stderr followed by the path, even when a migration fails.
+It quotes and escapes paths with control characters or line separators.
+.B tk prime
+skips the backup notice.
 .PP
 Restoring a backup does not reverse an upgrade: the current binary re-applies
 the same migrations the next time it opens the store. To recover a value a migration lost, read it out of

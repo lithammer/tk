@@ -35,7 +35,7 @@ override the trailing and leading side independently, and
 shows only the matching lines.
 .PP
 .B \-q
-suppresses all output and exits on the first match;
+suppresses match output and exits on the first match;
 .B \-c
 prints the count of matching items instead of the blocks.
 .B \-l
@@ -55,13 +55,15 @@ dates, Mutation markers, and Pending Promotion labels or Binding rows.
 .BR \-c ,
 and
 .B \-l
-are mutually exclusive. All three keep the
-exit-status predicate described below.
+are mutually exclusive and use the same exit codes.
 .PP
 .B tk grep
-overloads its exit status as a \fBgrep \-q\fR\-style predicate: it exits 0 when
-at least one item matches and 1 when none do, leaving stderr empty so a script
-can tell \(lqno match\(rq from a real failure. A usage error exits 2.
+exits 0 when at least one Item matches, 1 when none do, and 2 for a usage
+error. With a current Store, a no-match result leaves stderr empty. An
+upgrade can print a backup path on stderr even with
+.B \-q
+(see
+.BR "tk init" ).
 .PP
 By default, on success it prints one
 .B tk show

@@ -53,8 +53,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
 fn run_set(deps: &mut Deps<'_>, args: SetArgs) -> Result<Exit, CommandError> {
     let config = parse_config(args)?;
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let now = deps.clock.now_iso();
     let _workflow = store
         .lock_remote_workflow()
@@ -107,8 +106,7 @@ fn parse_config(args: SetArgs) -> Result<RemoteConfig, CommandError> {
 }
 
 fn run_clear(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
-    let mut store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let mut store = resolver::open_for_command(deps)?;
     let _workflow = store
         .lock_remote_workflow()
         .map_err(CommandError::failure)?;
@@ -123,8 +121,7 @@ fn run_clear(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
 }
 
 fn run_show(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
-    let store = resolver::open_for_command(deps.runner, deps.cwd, deps.clock, deps.data_root)
-        .map_err(|err| resolver::open_error(&err))?;
+    let store = resolver::open_for_command(deps)?;
     match store_sync::configured_remote(store.conn()) {
         Ok(Some(config)) => {
             let _ = writeln!(deps.stdout, "Remote: {config}");
