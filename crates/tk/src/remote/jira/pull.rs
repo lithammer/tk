@@ -163,11 +163,9 @@ impl JiraAdapter<'_> {
             .ok_or_else(|| unavailable(key, "bulk reply omitted issue data"))?;
         let pulled: PullIssue =
             serde_json::from_value(value).map_err(|error| unsupported(key, error))?;
-        let issue = &pulled.issue;
+        let issue = &pulled.issue.content;
         self.check_binding(target, issue)?;
-        if issue.summary.is_empty() {
-            return Err(unsupported(key, "Jira returned an empty summary"));
-        }
+        issue.check_summary()?;
         Ok(pulled)
     }
 
@@ -182,8 +180,9 @@ impl JiraAdapter<'_> {
             issuelinks,
             parent,
         } = observed;
-        let class = issue.class()?;
+        let class = issue.content.class()?;
         let status = issue.lifecycle()?;
+        let issue = issue.content;
         let body = bound_body(target.issue_key(), issue.description, "bulk reply")?;
 
         let (parent, needs_empty_parent_check) = match (class, parent) {

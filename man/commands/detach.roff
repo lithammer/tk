@@ -1,10 +1,18 @@
 Detach keeps the Item and its Local Fields, including Plan membership,
 while removing its Backend Binding. It restores the former local Display ID
-when known, otherwise assigns a new local Display ID. The Backend Display ID
-stops resolving; the Former Backend Identity remains available for Re-Adopt.
+when known. If the Item never had a local Display ID, Detach assigns one.
+The Backend Display ID stops resolving and the Former Backend Identity
+remains available for Re-Adopt.
+.PP
+If legacy records leave the former local Display ID ambiguous, choose an
+Alias from the list in the error. Run
+.B tk detach ID \-\-local-id ALIAS
+to make that Alias the local Display ID. The other Aliases still resolve
+to the Item.
 .PP
 Detach reaches no Backend and leaves the Backend object unchanged. It
-withdraws pending or failed Mutations that need the removed identity.
+withdraws pending or failed Mutations that need the removed identity and
+clears any pending content refresh.
 It refuses a Pending Promotion: use
 .B tk promote cancel
 to withdraw that operation instead. It also refuses if a Backend-bound

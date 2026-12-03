@@ -29,11 +29,8 @@ impl std::fmt::Display for BackendItemIdentity {
     }
 }
 
-/// A candidate Backend object for Promotion Reconciliation.
-///
-/// Reconciliation checks the classification against the target Item and
-/// compares the exact title and body with the retained Promotion snapshot.
-/// A forced content edit uses the current local title and body.
+/// The Backend snapshot that Promotion Reconciliation compares with the
+/// retained Promotion snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendItemInspection {
     /// Canonical identity assigned by the Backend Adapter.
@@ -41,6 +38,14 @@ pub struct BackendItemInspection {
     pub title: String,
     pub body: String,
     pub classification: BackendItemClassification,
+}
+
+/// Content from a checked Binding. The Store checks Item Class when the
+/// Adapter can supply it.
+pub struct BoundItemContent {
+    pub title: String,
+    pub body: String,
+    pub item_class: Option<ItemClass>,
 }
 
 /// An ordinary Mutation applied to objects that already exist remotely.

@@ -232,11 +232,19 @@ A component that maps between **tk** domain concepts and a specific **Backend**.
 _Avoid_: Facade, Provider, Connector
 
 **Backend Pull**:
-An all-or-nothing **Backend Adapter** operation that refreshes the exact set of **Backend** Items whose **Lifecycle** is `open`, returning title, body, **Lifecycle**, optional **Ticket Kind**, **Priority**, **Effort**, **Blocking Item**, and **Container** values for the Repository Store to merge. Pull preserves Item identity, **Origin**, **Display ID**, and **Item Class**. Importing a `done` **Lifecycle** clears **Work State** to `idle`. Otherwise Pull preserves **Work State**.
+An all-or-nothing refresh through a **Backend Adapter**. For open **Backend**
+Items, Pull reads title, body, **Lifecycle**, optional **Ticket Kind**,
+**Priority**, **Effort**, **Blocking Item**, and **Container** values. For a
+done Item awaiting a content refresh after **Sync Skip**, Pull checks its
+identity and reads title and body for the merge. Pull preserves Item identity,
+**Origin**, **Display ID**, and **Item Class**. Importing a `done`
+**Lifecycle** clears **Work State** to `idle`. Otherwise Pull preserves
+**Work State**.
 A `pending` or `failed` **Mutation** protects the stored title, body,
-**Priority**, **Effort**, or **Container** it changes. Pull still imports
-**Lifecycle**. It imports **Ticket Kind** when the Backend supplies one. The merge keeps `updated_at` at the later of the stored value and refresh
-time. The Repository Store, not the **Backend Adapter**, owns these field rules.
+**Priority**, **Effort**, or **Container** it changes. A full refresh imports
+**Lifecycle** and any **Ticket Kind** the Backend supplies. The merge keeps
+`updated_at` at the later of the stored value and refresh time. The
+Repository Store owns these field rules.
 _Avoid_: Fetch, Import, Mirror
 
 **Mutation Apply**:
@@ -289,12 +297,13 @@ to **Promotion Cancellation** instead.
 Detach withdraws every pending or failed **Mutation** that would require the
 removed identity and preserves terminal Mutation history. It preserves the
 Item's fields, state, selection, and relationships. It restores the local
-Display ID displaced by the current Binding; only an Item that has never had a
-local Display ID receives a fresh one. The Backend Display ID leaves the
-resolver; the canonical **Former Backend Identity** remains the exact re-Adopt
-proof. Detach refuses when an affected Mutation belongs to a **Promotion
-Operation** whose **Promotion** is still unresolved; resolving or cancelling
-that Promotion is an explicit prerequisite.
+Display ID displaced by the current Binding. If legacy records leave that
+ID ambiguous, the user chooses one of the Item's existing Aliases. An Item
+that has never had a local Display ID receives a fresh one. The Backend
+Display ID stops resolving. The **Former Backend Identity** still identifies
+the Item for Re-Adopt. Detach refuses when an affected Mutation belongs to a
+**Promotion Operation** whose **Promotion** is still unresolved. Resolve or
+cancel that Promotion before detaching.
 _Avoid_: Un-adopt, Unlink, Delete
 
 **Promotion**:
@@ -458,7 +467,9 @@ _Avoid_: Curated Mutation, Resolved Mutation
 The **`tk sync`** mode that marks one failed **Mutation** as skipped and
 continues sync. Skipping a failed closing Mutation restores that Item's
 **Lifecycle** to `open`, leaves **Work State** `idle`, and clears its **Closing
-Reason** in the same Repository Store transaction.
+Reason** in the same Repository Store transaction. Skipping a failed content
+edit records a pending refresh for its **Backend Item** in the same
+transaction. A successful **Backend Pull** or **Detach** clears the refresh.
 _Avoid_: Skip Command
 
 **Sync Log**:
@@ -642,8 +653,6 @@ _Avoid_: ticket, tickets
   local/**Backend** boundary. Ordinary Adopt yields a **Backend Ticket**;
   Re-Adopt of an exact **Former Backend Identity** may instead restore its
   **Backend Epic**. tk syncs only items that entered through one of them.
-- **Backend Pull** refreshes Items with a **Backend Binding** and an
-  `open` **Lifecycle**.
 - Retained **Backend** Items and non-terminal **Promotions** use one Backend kind. A Backend read or Promotion commit rechecks the configured **Remote** before writing; if it changed, retry the command.
 - An edit succeeds during **Mutation Apply** when the Backend acknowledges the
   write or the Adapter reads that the requested change is already in place.

@@ -155,6 +155,7 @@ impl ProcRunner for RealRunner {
 enum ArgvExpectation {
     Prefix(Vec<String>),
     Exact(Vec<String>),
+    Fields { argv: Vec<String>, index: usize },
 }
 
 impl ArgvExpectation {
@@ -167,6 +168,24 @@ impl ArgvExpectation {
                 .iter()
                 .map(String::as_str)
                 .eq(actual.iter().copied()),
+            Self::Fields { argv, index } => {
+                argv.len() == actual.len()
+                    && argv
+                        .iter()
+                        .zip(actual)
+                        .enumerate()
+                        .all(|(i, (expected, actual))| {
+                            if i == *index {
+                                let expected: std::collections::BTreeSet<_> =
+                                    expected.split(',').collect();
+                                let actual: std::collections::BTreeSet<_> =
+                                    actual.split(',').collect();
+                                expected == actual
+                            } else {
+                                expected == actual
+                            }
+                        })
+            }
         }
     }
 
@@ -174,12 +193,13 @@ impl ArgvExpectation {
         match self {
             Self::Prefix(_) => "prefix",
             Self::Exact(_) => "exact argv",
+            Self::Fields { .. } => "exact argv with fields in any order",
         }
     }
 
     fn argv(&self) -> &[String] {
         match self {
-            Self::Prefix(argv) | Self::Exact(argv) => argv,
+            Self::Prefix(argv) | Self::Exact(argv) | Self::Fields { argv, .. } => argv,
         }
     }
 }
@@ -231,6 +251,25 @@ impl FakeRunner {
     pub fn expect_exact(&self, argv: &[&str], output: RunOutput) {
         self.queue(
             ArgvExpectation::Exact(strings(argv)),
+            None,
+            Ok(output),
+            None,
+        );
+    }
+
+    /// Match the flag's comma-separated fields as a set and the rest of argv exactly.
+    pub fn expect_fields(&self, argv: &[&str], flag: &str, output: RunOutput) {
+        let index = argv
+            .iter()
+            .position(|arg| *arg == flag)
+            .expect("expected field flag")
+            + 1;
+        assert!(index < argv.len(), "expected a field list after {flag}");
+        self.queue(
+            ArgvExpectation::Fields {
+                argv: strings(argv),
+                index,
+            },
             None,
             Ok(output),
             None,

@@ -974,8 +974,14 @@ mod tests {
         let mut h = Harness::new(cwd_path, store);
         expect_git(&h, store);
         let mut deps = h.deps();
-        detach::run(&mut deps, detach::Args { id: id.to_owned() })
-            .expect("detach the seeded Backend Item");
+        detach::run(
+            &mut deps,
+            detach::Args {
+                id: id.to_owned(),
+                local_id: None,
+            },
+        )
+        .expect("detach the seeded Backend Item");
         h.runner.assert_all_consumed();
     }
 

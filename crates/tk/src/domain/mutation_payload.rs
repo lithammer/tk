@@ -106,7 +106,7 @@ impl<'de> Deserialize<'de> for ContentEdit {
     }
 }
 
-/// Full content supplied when creating a Backend item through Promotion.
+/// A complete content snapshot. An empty body means the Item has no body text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TitleBody {
     pub title: String,

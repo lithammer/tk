@@ -26,7 +26,7 @@ impl JiraAdapter<'_> {
         let blocks = self.resolve_blocks_type()?;
         let blocking_issue =
             self.get_issue::<Issue>(blocking.issue_key(), blocking.issue_id, ISSUE_FIELDS)?;
-        self.check_binding(blocking, &blocking_issue)?;
+        self.check_binding(blocking, &blocking_issue.content)?;
         let (blocked_issue, link_id) = self.read_dependency(blocked, blocking, &blocks)?;
 
         let should_be_linked = matches!(edit, DependencyEdit::Add);
@@ -88,7 +88,7 @@ impl JiraAdapter<'_> {
         let key = blocked.issue_key();
         let fields = [ISSUE_FIELDS, &["issuelinks"]].concat();
         let LinkedIssue { issue, issuelinks } = self.get_issue(key, blocked.issue_id, &fields)?;
-        self.check_binding(blocked, &issue)?;
+        self.check_binding(blocked, &issue.content)?;
         let link_id = blocks
             .find_blocking_link_id(&issuelinks, blocked, blocking, self.config.project())?
             .map(str::to_owned);

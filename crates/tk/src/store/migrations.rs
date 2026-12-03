@@ -296,6 +296,12 @@ pub const MIGRATION_24: Migration = Migration {
     foreign_keys: ForeignKeys::On,
 };
 
+pub const MIGRATION_25: Migration = Migration {
+    version: 25,
+    sql: include_str!("migrations/025_pending_content_refresh.sql"),
+    foreign_keys: ForeignKeys::On,
+};
+
 /// Ordered migration list applied by [`apply_all`].
 pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_1,
@@ -322,13 +328,14 @@ pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_22,
     MIGRATION_23,
     MIGRATION_24,
+    MIGRATION_25,
 ];
 
 /// Highest schema version this binary can apply. Named so future migrations
 /// surface the threshold to `grep` instead of hiding it behind `.last()`.
 /// Adding a migration is a two-line patch: append to `ALL_MIGRATIONS`, bump
 /// this constant, with a debug_assert below catching the drift.
-pub const MAX_KNOWN_VERSION: u32 = MIGRATION_24.version;
+pub const MAX_KNOWN_VERSION: u32 = MIGRATION_25.version;
 
 /// Errors returned while applying migrations.
 ///

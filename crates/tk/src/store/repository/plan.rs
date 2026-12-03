@@ -305,7 +305,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read(&store).unwrap()[0].display_id, "gh-42");
-        detach::detach(&mut store, "gh-42", "2026-05-11T00:00:00.000Z").unwrap();
+        detach::detach(&mut store, "gh-42", None, "2026-05-11T00:00:00.000Z").unwrap();
         assert_eq!(read(&store).unwrap()[0].display_id, "tk-1");
         let mut rng = rand::rngs::StdRng::seed_from_u64(0);
         crate::store::sync::adopt_backend_item(

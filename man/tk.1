@@ -1601,21 +1601,21 @@ Skipping a failed close relinquishes it rather than bypassing it: the Item retur
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)
 .PP
-Sync first pulls Backend changes for tracked open Items, then applies queued
-Mutations in order. Unresolved title/body edits protect those fields from
-Pull, and an unresolved Priority or Effort change protects that field, including
-an explicit clear. Other Shared Fields can still refresh. Pull clears Priority
-when the Backend has none, without changing Selection State. Sync requires a
-configured Remote.
+Sync first pulls Backend changes for tracked open Items and Items awaiting a
+content refresh, then applies queued Mutations in order.
+During a full refresh, an unresolved edit protects the title, body, Priority,
+or Effort it changes, including an explicit clear. Pull can still import a
+Backend close. A full refresh clears unprotected Priority when the Backend
+has none and preserves Selection State. Sync requires a configured Remote.
 .PP
-Jira Pull stops before merging changes or applying Mutations if a tracked
+Jira Pull stops before merging changes or applying Mutations if a requested
 issue is unreadable, its key or project has changed, or its content is
 incomplete or unsupported. If sync reports unsupported description content,
 edit the description in Jira and retry. If the issue has moved, see
 .B tk detach
 for how to keep it locally, including when it still blocks a Backend Item.
-To refresh Tickets, Pull needs at least four ranked Priority choices in the
-project and a visible issue for each ranked choice.
+To refresh Priority, Pull needs at least four ranked choices in the project
+and a visible issue for each ranked choice.
 .PP
 Before applying a queued body edit to Jira, sync reads the current
 description and stops if it finds unsupported content. If someone edits
@@ -1695,8 +1695,19 @@ to inspect the failure and retry sync after fixing the cause. An edit can
 fail after writing some of its fields. To give up a failed non-Promotion
 Mutation, use
 .BR "tk sync \-\-skip MUTATION-ID" .
-The skip commits before Backend access. An indeterminate Promotion needs
-one of
+The skip commits before Backend access.
+.PP
+Skipping a content edit schedules a refresh. For a done Item, Pull checks
+its Binding and reads its title and body. Unresolved edits still protect
+their fields. A failed read or merge stops sync before it saves any of the
+Pull or applies Mutations.
+Run
+.B tk sync
+to retry the refresh. Use
+.B tk detach
+to keep the Item as local work and clear the pending refresh.
+.PP
+To resolve an indeterminate Promotion, use
 .BR "tk promote reconcile" ,
 .BR "tk promote retry" ,
 or
@@ -1997,7 +2008,7 @@ Jira description. Edit the description in Jira and retry.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .nf
-tk detach <ID>
+tk detach [OPTIONS] <ID>
 .fi
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
@@ -2012,6 +2023,9 @@ Keep a Backend Item as local work without changing the Backend object
 .PP
 \fBArguments and options\fR
 .TP
+\fB\-\-local\-id\fR \fI<ALIAS>\fR
+Use one of this Item\*(Aqs Aliases if its former local Display ID is ambiguous
+.TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
@@ -2020,11 +2034,19 @@ Display ID or Alias of the Backend Item to detach
 .PP
 Detach keeps the Item and its Local Fields, including Plan membership,
 while removing its Backend Binding. It restores the former local Display ID
-when known, otherwise assigns a new local Display ID. The Backend Display ID
-stops resolving; the Former Backend Identity remains available for Re-Adopt.
+when known. If the Item never had a local Display ID, Detach assigns one.
+The Backend Display ID stops resolving and the Former Backend Identity
+remains available for Re-Adopt.
+.PP
+If legacy records leave the former local Display ID ambiguous, choose an
+Alias from the list in the error. Run
+.B tk detach ID \-\-local-id ALIAS
+to make that Alias the local Display ID. The other Aliases still resolve
+to the Item.
 .PP
 Detach reaches no Backend and leaves the Backend object unchanged. It
-withdraws pending or failed Mutations that need the removed identity.
+withdraws pending or failed Mutations that need the removed identity and
+clears any pending content refresh.
 It refuses a Pending Promotion: use
 .B tk promote cancel
 to withdraw that operation instead. It also refuses if a Backend-bound
