@@ -4,10 +4,14 @@
 use clap::Args as ClapArgs;
 
 use crate::cli::{CommandError, Deps, Exit};
+use crate::commands::promote::{
+    ApplyingGuidance, applying_guidance, cancellation_dependency_guidance,
+};
 use crate::commands::resolver;
-use crate::domain::mutation_state::MutationState;
+use crate::store::promotion::{
+    CancellationDependencies, OrderedRecovery, PromotionRecovery, UnresolvedPromotion,
+};
 use crate::store::repository::detach;
-use crate::store::sync::MutationSummary;
 
 /// Flags for `tk detach`.
 #[derive(Debug, ClapArgs)]
@@ -58,31 +62,52 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     Ok(Exit::Ok)
 }
 
-/// The exits an unresolved Promotion's state actually offers.
-///
-/// Only an indeterminate creation may be retried, and ordinary sync still
-/// carries a pending or failed Promotion, so naming all three recovery verbs
-/// everywhere would recommend a command that refuses (ADR-0037).
-fn promotion_remedy(promotion: &MutationSummary) -> String {
-    let target = &promotion.target_display_id;
-    match promotion.state {
-        MutationState::Applying => format!(
-            "Its Backend creation outcome was never observed: use 'tk promote reconcile {target} <backend-key>' if the Backend object exists, \
-             'tk promote retry {target}' only when creating it again is safe, or 'tk promote cancel {target}' to withdraw the Promotion Operation, \
-             leaving any object it created untracked. Then detach again."
-        ),
-        MutationState::Pending | MutationState::Failed => format!(
-            "Run 'tk sync' to let Mutation {} resolve, 'tk promote reconcile {target} <backend-key>' if the Backend object already exists, \
-             or 'tk promote cancel {target}' to withdraw the Promotion Operation. Then detach again.",
-            promotion.sequence
-        ),
-        // Exhaustive so a Mutation state added later has to say which remedy it
-        // offers rather than inheriting one that its state may refuse.
-        MutationState::Applied
-        | MutationState::Skipped
-        | MutationState::Cancelled
-        | MutationState::Abandoned => {
-            unreachable!("promotion::unresolved_promotion returns only nonterminal Promotions")
+fn promotion_remedy(promotion: &UnresolvedPromotion) -> String {
+    let target = &promotion.display_id;
+    match &promotion.recovery {
+        PromotionRecovery::Indeterminate(applying) => match applying_guidance(applying, target) {
+            ApplyingGuidance::Message(guidance) => format!(
+                "Its Backend creation outcome was never observed.\n{guidance}\nAfter the Promotion resolves, detach again."
+            ),
+            ApplyingGuidance::Ordered(OrderedRecovery::ReconcileOrRetry) => format!(
+                "Its Backend creation outcome was never observed: use 'tk promote reconcile {target} <backend-key>' if the Backend object exists, \
+                 'tk promote retry {target}' only when creating it again is safe, or 'tk promote cancel {target}' to withdraw the Promotion Operation, \
+                 leaving any object it created untracked. Then detach again."
+            ),
+            ApplyingGuidance::Ordered(OrderedRecovery::BlockedByEarlier {
+                blocker_sequence: earlier,
+            }) => format!(
+                "Its Backend creation outcome was never observed, and Mutation {earlier} must resolve before this Promotion can be reconciled or retried. \
+                 Use 'tk promote cancel {target}' to withdraw the Promotion Operation, leaving any object it created untracked. Then detach again."
+            ),
+        },
+        PromotionRecovery::AwaitingSync {
+            sequence,
+            sync_blocker,
+            cancellation,
+        } => {
+            let cancellation_guidance = cancellation_dependency_guidance(cancellation).map(|guidance| {
+                if matches!(cancellation, CancellationDependencies::Blocked(_)) {
+                    format!("{guidance}\nThen run 'tk promote cancel {target}' before detaching again.")
+                } else {
+                    format!("{guidance}\nAfter the Promotion resolves, detach again.")
+                }
+            });
+            match (sync_blocker, cancellation_guidance) {
+                (None, None) => format!(
+                    "Run 'tk sync' to let Mutation {sequence} resolve, or 'tk promote cancel {target}' to withdraw the Promotion Operation. Then detach again."
+                ),
+                (Some(applying), None) => format!(
+                    "Mutation {applying} has an indeterminate Backend creation outcome and stops sync. Inspect it with 'tk sync log {applying}'. \
+                     To withdraw the Promotion Operation, use 'tk promote cancel {target}', then detach again."
+                ),
+                (None, Some(guidance)) => {
+                    format!("Run 'tk sync' to let Mutation {sequence} resolve.\n{guidance}")
+                }
+                (Some(applying), Some(guidance)) => format!(
+                    "Mutation {applying} has an indeterminate Backend creation outcome and stops sync. Inspect it with 'tk sync log {applying}'.\n{guidance}"
+                ),
+            }
         }
     }
 }
@@ -95,9 +120,19 @@ fn detach_error(err: detach::DetachError, id: &str) -> CommandError {
         detach::DetachError::Local => CommandError::failure(format!(
             "'{id}' is already a Local Item; only Backend Items can be detached"
         )),
-        detach::DetachError::PendingPromotion => CommandError::failure(format!(
-            "'{id}' is a Pending Promotion; use 'tk promote cancel {id}' instead"
-        )),
+        detach::DetachError::PendingPromotion(cancellation) => {
+            CommandError::failure(match cancellation_dependency_guidance(&cancellation) {
+                Some(guidance) if matches!(cancellation, CancellationDependencies::Blocked(_)) => {
+                    format!(
+                        "'{id}' is a Pending Promotion.\n{guidance}\nThen run 'tk promote cancel {id}'."
+                    )
+                }
+                Some(guidance) => format!("'{id}' is a Pending Promotion.\n{guidance}"),
+                None => {
+                    format!("'{id}' is a Pending Promotion; use 'tk promote cancel {id}' instead")
+                }
+            })
+        }
         detach::DetachError::LegacyAliasChoice { aliases } => CommandError::failure(format!(
             "'{id}' has ambiguous local Display ID provenance. Choose one of its Aliases ({}) with 'tk detach {id} --local-id <alias>'",
             aliases.join(", ")
@@ -112,7 +147,7 @@ fn detach_error(err: detach::DetachError, id: &str) -> CommandError {
         } => CommandError::failure(format!(
             "cannot detach '{id}': Mutation {sequence} ({mutation_type}) belongs to the Promotion Operation of {}, \
              whose Promotion is unresolved.\n{}",
-            promotion.target_display_id,
+            promotion.display_id,
             promotion_remedy(&promotion)
         )),
         detach::DetachError::BackendBlockedByDetached {
@@ -144,11 +179,12 @@ mod tests {
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
     use crate::domain::backend_operation::BackendItemIdentity;
     use crate::domain::item_class::ItemClass;
+    use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, FixtureRemote, TmpStore, apply_promotion_receipt,
         commit_promotion, insert_dependency, insert_external_blocker, insert_fixture_item,
-        insert_fixture_mutation, insert_fixture_remote,
+        insert_fixture_mutation, insert_fixture_remote, seed_mutation, state_of,
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -1063,16 +1099,57 @@ mod tests {
         assert_eq!(container.as_deref(), Some("target"));
     }
 
-    /// A Promotion in the same operation as an affected Mutation blocks Detach,
-    /// and the remedy depends on its state: only an indeterminate creation may
-    /// be retried (ADR-0037).
+    fn seed_promotion_to_epic(conn: &rusqlite::Connection, sequence: i64, state: MutationState) {
+        insert_fixture_item(
+            conn,
+            FixtureItem {
+                origin: "backend",
+                backend_kind: Some("github"),
+                backend_key: Some("https://github.com/o/r/issues/9"),
+                ..local_epic("target", "gh-9", "Backend Epic", 1)
+            },
+        )
+        .unwrap();
+        insert_fixture_item(
+            conn,
+            FixtureItem {
+                id: "child",
+                display: "repo-1",
+                title: "Awaiting creation",
+                container_id: Some("target"),
+                created_seq: 2,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        seed_mutation(
+            conn,
+            sequence,
+            state,
+            FixtureMutation {
+                payload_json: r#"{"title":"Awaiting creation","body":"","backend_kind":"github"}"#,
+                promotion_operation_id: Some("op-1"),
+                ..FixtureMutation::new(MutationType::PromoteTicket, "child")
+            },
+        );
+        insert_fixture_mutation(
+            conn,
+            FixtureMutation {
+                sequence: sequence + 1,
+                payload_json: r#"{"container_id":"target"}"#,
+                promotion_operation_id: Some("op-1"),
+                ..FixtureMutation::new(MutationType::SetTicketContainer, "child")
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     fn detach_refuses_to_split_an_operation_whose_promotion_is_unresolved() {
         for (state, remedy) in [
             (
                 MutationState::Pending,
-                "Run 'tk sync' to let Mutation 1 resolve, 'tk promote reconcile repo-1 <backend-key>' if the Backend object already exists, \
-                 or 'tk promote cancel repo-1' to withdraw the Promotion Operation. Then detach again.",
+                "Run 'tk sync' to let Mutation 1 resolve, or 'tk promote cancel repo-1' to withdraw the Promotion Operation. Then detach again.",
             ),
             (
                 MutationState::Applying,
@@ -1083,49 +1160,7 @@ mod tests {
         ] {
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
-            insert_fixture_item(
-                &conn,
-                FixtureItem {
-                    origin: "backend",
-                    backend_kind: Some("github"),
-                    backend_key: Some("https://github.com/o/r/issues/9"),
-                    ..local_epic("target", "gh-9", "Backend Epic", 1)
-                },
-            )
-            .unwrap();
-            insert_fixture_item(
-                &conn,
-                FixtureItem {
-                    id: "child",
-                    display: "repo-1",
-                    title: "Awaiting creation",
-                    container_id: Some("target"),
-                    created_seq: 2,
-                    ..FixtureItem::default()
-                },
-            )
-            .unwrap();
-            insert_fixture_mutation(
-                &conn,
-                FixtureMutation {
-                    sequence: 1,
-                    state,
-                    promotion_operation_id: Some("op-1"),
-                    ..FixtureMutation::new(MutationType::PromoteTicket, "child")
-                },
-            )
-            .unwrap();
-            insert_fixture_mutation(
-                &conn,
-                FixtureMutation {
-                    sequence: 2,
-                    payload_json: r#"{"container_id":"target"}"#,
-                    state: MutationState::Pending,
-                    promotion_operation_id: Some("op-1"),
-                    ..FixtureMutation::new(MutationType::SetTicketContainer, "child")
-                },
-            )
-            .unwrap();
+            seed_promotion_to_epic(&conn, 1, state);
             let cwd_path = cwd();
             let mut h = Harness::new(&cwd_path, &store);
             expect_git(&h, &store);
@@ -1147,6 +1182,159 @@ mod tests {
             assert_eq!(origin, "backend");
             assert_eq!(states(&mutation_rows(&conn)), [state.text(), "pending"]);
         }
+    }
+
+    #[test]
+    fn detach_guidance_respects_the_global_mutation_order() {
+        let order_blocks_recovery = "Its Backend creation outcome was never observed, and Mutation 1 must resolve before this Promotion can be reconciled or retried. \
+             Use 'tk promote cancel repo-1' to withdraw the Promotion Operation, leaving any object it created untracked. Then detach again.";
+        let applying_blocks_sync = "Mutation 4 has an indeterminate Backend creation outcome and stops sync. Inspect it with 'tk sync log 4'. \
+             To withdraw the Promotion Operation, use 'tk promote cancel repo-1', then detach again.";
+        for (state, sequence, blocker_state, remedy) in [
+            (
+                MutationState::Applying,
+                1,
+                MutationState::Pending,
+                order_blocks_recovery,
+            ),
+            (
+                MutationState::Applying,
+                1,
+                MutationState::Failed,
+                order_blocks_recovery,
+            ),
+            (
+                MutationState::Applying,
+                1,
+                MutationState::Applying,
+                order_blocks_recovery,
+            ),
+            (
+                MutationState::Pending,
+                4,
+                MutationState::Applying,
+                applying_blocks_sync,
+            ),
+        ] {
+            let store = TmpStore::new("repo");
+            let conn = seed_store(&store);
+            seed_promotion_to_epic(&conn, 2, state);
+            if blocker_state == MutationState::Applying {
+                insert_fixture_item(
+                    &conn,
+                    FixtureItem {
+                        id: "other",
+                        display: "repo-2",
+                        title: "Separate Promotion",
+                        created_seq: 3,
+                        ..FixtureItem::default()
+                    },
+                )
+                .unwrap();
+                seed_mutation(
+                    &conn,
+                    sequence,
+                    blocker_state,
+                    FixtureMutation {
+                        payload_json: r#"{"title":"Separate Promotion","body":"","backend_kind":"github"}"#,
+                        promotion_operation_id: Some("op-other"),
+                        ..FixtureMutation::new(MutationType::PromoteTicket, "other")
+                    },
+                );
+            } else {
+                seed_mutation(
+                    &conn,
+                    sequence,
+                    blocker_state,
+                    FixtureMutation {
+                        item_class: ItemClass::Epic,
+                        payload_json: r#"{"title":"Edited Epic"}"#,
+                        ..FixtureMutation::new(MutationType::UpdateEpic, "target")
+                    },
+                );
+            }
+
+            let cwd_path = cwd();
+            let mut h = Harness::new(&cwd_path, &store);
+            expect_git(&h, &store);
+            assert_eq!(run_rendered(&mut h, "gh-9"), Exit::Failure);
+            assert_eq!(
+                h.err(),
+                format!(
+                    "tk detach: cannot detach 'gh-9': Mutation 3 (set_ticket_container) belongs to the Promotion Operation of repo-1, \
+                     whose Promotion is unresolved.\n{remedy}\n"
+                ),
+                "Promotion {state} with Mutation {sequence} {blocker_state}"
+            );
+        }
+    }
+
+    #[test]
+    fn detach_guides_unblocking_and_cancelling_the_whole_promotion_operation() {
+        let store = TmpStore::new("repo");
+        let conn = seed_store(&store);
+        seed_promotion_to_epic(&conn, 1, MutationState::Pending);
+        insert_fixture_item(
+            &conn,
+            FixtureItem {
+                id: "sibling",
+                display: "repo-2",
+                title: "Other Promotion in the Operation",
+                created_seq: 3,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        insert_fixture_mutation(
+            &conn,
+            FixtureMutation {
+                sequence: 3,
+                payload_json: r#"{"title":"Other Promotion in the Operation","body":"","backend_kind":"github"}"#,
+                promotion_operation_id: Some("op-1"),
+                ..FixtureMutation::new(MutationType::PromoteTicket, "sibling")
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "update sequences set value = 3 where name = 'mutation_seq'",
+            [],
+        )
+        .unwrap();
+        insert_dependency(&conn, "sibling", "target").unwrap();
+
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        expect_git(&h, &store);
+        assert_eq!(run_rendered(&mut h, "gh-9"), Exit::Failure);
+        assert_eq!(
+            h.err(),
+            "tk detach: cannot detach 'gh-9': Mutation 2 (set_ticket_container) belongs to the Promotion Operation of repo-1, \
+             whose Promotion is unresolved.\n\
+             Run 'tk sync' to let Mutation 1 resolve.\n\
+             Remove these Dependencies before cancelling the Promotion Operation.\n  \
+             tk unblock gh-9 repo-2\n\
+             Then run 'tk promote cancel repo-1' before detaching again.\n"
+        );
+
+        for args in [
+            &["unblock", "gh-9", "repo-2"][..],
+            &["promote", "cancel", "repo-1"],
+            &["detach", "gh-9"],
+        ] {
+            h.stderr.clear();
+            expect_git(&h, &store);
+            let argv = args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>();
+            assert_eq!(
+                crate::cli::run_argv(h.deps(), &argv).unwrap(),
+                Exit::Ok,
+                "{}",
+                h.err()
+            );
+        }
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Cancelled);
+        assert_eq!(state_of(&conn, 3).unwrap(), MutationState::Cancelled);
+        assert!(h.out().contains("Detached: Backend Epic gh-9"));
+        h.runner.assert_all_consumed();
     }
 
     #[test]

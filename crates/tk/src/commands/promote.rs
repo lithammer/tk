@@ -12,9 +12,11 @@
 //! report resolves that Alias after sync to find the new Display ID.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::Write;
 
 use clap::{Args as ClapArgs, Subcommand};
+use rusqlite::Connection;
 
 use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::pull_warning::sync_and_warn;
@@ -32,9 +34,9 @@ use crate::remote::adapter::{Adapter, AdapterReadError};
 use crate::remote::factory;
 use crate::store::mutations::AppendError;
 use crate::store::promotion::{
-    self as store_promotion, CancelPromotionError, CancellationReport, CommitPlanError,
-    ReadGraphError, RecoveryPromotion, RecoveryPromotionError, RecoveryPromotionMapping,
-    UnrepresentableDependency,
+    self as store_promotion, ApplyingPromotion, CancelPromotionError, CancellationDependencies,
+    CancellationReport, CommitPlanError, OrderedRecovery, ReadGraphError, RecoveryPromotion,
+    RecoveryPromotionError, RecoveryPromotionMapping, UnrepresentableDependency,
 };
 use crate::store::repository::RemoteWorkflowGuard;
 use crate::store::repository::{ResolvedItemRef, Store};
@@ -313,14 +315,29 @@ impl RecoveryAction {
         }
     }
 
-    fn indeterminate_creation(self, sequence: i64) -> String {
-        match self {
-            Self::Reconcile => format!(
-                "the Promotion was reconciled, but Mutation {sequence} has an indeterminate Backend creation outcome\nUse 'tk promote reconcile <id> <backend-key>' if the object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
+    fn indeterminate_creation(self, applying: &ApplyingPromotion) -> String {
+        let sequence = applying.sequence;
+        let action = match self {
+            Self::Reconcile => "reconciled",
+            Self::Retry => "retried",
+        };
+        match applying_guidance(applying, "<id>") {
+            ApplyingGuidance::Message(guidance) => {
+                format!("the Promotion was {action}, but {applying}\n{guidance}")
+            }
+            ApplyingGuidance::Ordered(OrderedRecovery::BlockedByEarlier {
+                blocker_sequence: earlier,
+            }) => format!(
+                "the Promotion was {action}, but Mutation {sequence} has an indeterminate Backend creation outcome\nMutation {earlier} must resolve before this Promotion can be reconciled or retried. Inspect the Promotion with 'tk sync log {sequence}', and use 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
             ),
-            Self::Retry => format!(
-                "the Promotion was retried, but Mutation {sequence} has an indeterminate Backend creation outcome\nUse 'tk promote reconcile <id> <backend-key>' if the object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
-            ),
+            ApplyingGuidance::Ordered(OrderedRecovery::ReconcileOrRetry) => match self {
+                Self::Reconcile => format!(
+                    "the Promotion was reconciled, but Mutation {sequence} has an indeterminate Backend creation outcome\nUse 'tk promote reconcile <id> <backend-key>' if the object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
+                ),
+                Self::Retry => format!(
+                    "the Promotion was retried, but Mutation {sequence} has an indeterminate Backend creation outcome\nUse 'tk promote reconcile <id> <backend-key>' if the object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
+                ),
+            },
         }
     }
 
@@ -429,8 +446,8 @@ fn finish_recovery_sync(
             RunSyncErrorCategory::Direct(error) => Err(CommandError::failure(
                 action.sync_did_not_finish(&error.to_string()),
             )),
-            RunSyncErrorCategory::IndeterminateCreation(sequence) => Err(CommandError::failure(
-                action.indeterminate_creation(sequence),
+            RunSyncErrorCategory::IndeterminateCreation(applying) => Err(CommandError::failure(
+                action.indeterminate_creation(applying),
             )),
             RunSyncErrorCategory::RemoteChanged => {
                 Err(CommandError::failure(action.remote_changed()))
@@ -575,7 +592,8 @@ fn promote(
     let Some(operation_id) = operation_id else {
         return match sync_stop(&sync_result) {
             Some(SyncStop::Error(err)) => Err(CommandError::failure(format!(
-                "nothing to promote, but the sync that followed did not finish\n{err}"
+                "nothing to promote, but the sync that followed did not finish\n{}",
+                followup_sync_failure(err)
             ))),
             Some(SyncStop::RejectedMutation(sequence)) => Err(CommandError::failure(format!(
                 "nothing to promote, but the sync that followed stopped at Mutation {sequence}"
@@ -591,7 +609,8 @@ fn promote(
         // Promotion, but it still leaves the sync unfinished.
         return match sync_stop(&sync_result) {
             Some(SyncStop::Error(err)) => Err(CommandError::failure(format!(
-                "the Promotion applied, but the sync that followed it did not finish\n{err}"
+                "the Promotion applied, but the sync that followed it did not finish\n{}",
+                followup_sync_failure(err)
             ))),
             Some(SyncStop::RejectedMutation(sequence)) => Err(CommandError::failure(format!(
                 "the Promotion applied, but the sync that followed stopped at Mutation {sequence}"
@@ -599,13 +618,29 @@ fn promote(
             None => Ok(Exit::Ok),
         };
     };
-    let blocker = store_sync::earliest_applicable_mutation(store.conn())
+    let earliest = store_sync::earliest_applicable_mutation(store.conn())
         .map_err(|e| resolver::storage_error(&e))?;
     Err(unresolved_failure(
-        blocker.as_ref(),
+        store.conn(),
+        earliest.as_ref(),
         first_unresolved,
         sync_result.as_ref().err(),
     ))
+}
+
+fn followup_sync_failure(error: &RunSyncError) -> String {
+    match error.category() {
+        RunSyncErrorCategory::CreatedIdentityNotStored { sequence, .. } => {
+            format!("{error}\n{}", reconcile_created_identity(sequence))
+        }
+        _ => error.to_string(),
+    }
+}
+
+fn reconcile_created_identity(sequence: i64) -> String {
+    format!(
+        "Mutation {sequence} remains applying. Use 'tk promote reconcile <id> <backend-key>' after confirming the created Backend object."
+    )
 }
 
 enum SyncStop<'a> {
@@ -765,49 +800,24 @@ fn render_nothing_to_promote<W: Write + ?Sized>(stdout: &mut W, target: &GraphIt
     }
 }
 
-/// Diagnose a Promotion Operation with Mutations left unresolved.
-///
-/// A Mutation ahead of the operation means the Promotion is durably queued and
-/// can apply after that Mutation clears. An unresolved Mutation owned by the
-/// operation means the Promotion itself did not land.
 fn unresolved_failure(
-    blocker: Option<&MutationSummary>,
+    conn: &Connection,
+    earliest: Option<&MutationSummary>,
     unresolved: &MutationSummary,
     sync_error: Option<&RunSyncError>,
 ) -> CommandError {
-    let (headline, guidance) = match blocker {
-        Some(blocker) if blocker.sequence < unresolved.sequence => (
-            format!(
-                "the Promotion is committed and remains pending behind Mutation {} ({}) for {}",
-                blocker.sequence, blocker.state, blocker.target_display_id
-            ),
-            match blocker.state {
-                MutationState::Failed => format!(
-                    "Resolve that Mutation — 'tk sync log {}' shows why it stopped — then run 'tk sync' to apply the Promotion.",
-                    blocker.sequence
-                ),
-                // Automatic sync can never clear the blocker, so naming it is
-                // the only actionable guidance — see `recovery_guidance`.
-                MutationState::Applying => format!(
-                    "Inspect it with 'tk sync log {sequence}'. Then use 'tk promote reconcile {id} <backend-key>' if the Backend object exists, 'tk promote retry {id}' only when creating it again is safe, or 'tk promote cancel {id}' to withdraw the Promotion Operation, leaving any object it created untracked.",
-                    sequence = blocker.sequence,
-                    id = blocker.target_display_id,
-                ),
-                // Still `pending`: never attempted, so there is nothing
-                // recorded against it and nothing to resolve.
-                _ => "Fix the cause above, then run 'tk sync' to apply the Promotion.".to_owned(),
-            },
+    let earlier = earliest.filter(|mutation| mutation.sequence < unresolved.sequence);
+    let headline = match earlier {
+        Some(blocker) => format!(
+            "the Promotion is committed and remains pending behind Mutation {} ({}) for {}",
+            blocker.sequence, blocker.state, blocker.target_display_id
         ),
-        _ => (
-            format!(
-                "the Promotion did not finish: Mutation {} ({}) for {} is unresolved",
-                unresolved.sequence, unresolved.state, unresolved.target_display_id
-            ),
-            recovery_guidance(unresolved),
+        None => format!(
+            "the Promotion did not finish: Mutation {} ({}) for {} is unresolved",
+            unresolved.sequence, unresolved.state, unresolved.target_display_id
         ),
     };
-    // A typed sync error says why the engine stopped; the Mutation Log says
-    // what durable state the Promotion reached.
+    let guidance = stop_guidance(conn, earlier, unresolved, sync_error);
     let cause = match sync_error {
         Some(err) => format!("\nSync stopped: {err}"),
         None => String::new(),
@@ -815,29 +825,65 @@ fn unresolved_failure(
     CommandError::failure(format!("{headline}{cause}\n{guidance}"))
 }
 
-/// The next step for a Mutation that stopped the sync, keyed on whether it
-/// carries a recorded failure to read.
-///
-/// A Mutation the engine never resolved is still `pending` with no
-/// `failure_json`: an environment failure writes no outcome (ADR-0009), and a
-/// Mutation ordered behind the stopping point was never attempted. `tk sync
-/// log` on such a row renders no Failure block, so sending the reader there
-/// answers nothing — the cause is the line above. Only a `failed` row has
-/// something recorded for them to inspect. An `applying` row must not be sent
-/// back through automatic sync because its creation may already have succeeded.
-fn recovery_guidance(mutation: &MutationSummary) -> String {
-    match mutation.state {
-        MutationState::Failed => format!(
+fn stop_guidance(
+    conn: &Connection,
+    earlier: Option<&MutationSummary>,
+    unresolved: &MutationSummary,
+    sync_error: Option<&RunSyncError>,
+) -> String {
+    // An applying Promotion can stop Sync before it reaches older Mutations.
+    match sync_error.map(RunSyncError::category) {
+        Some(RunSyncErrorCategory::IndeterminateCreation(applying)) => {
+            return applying_stop_guidance(applying, earlier);
+        }
+        Some(RunSyncErrorCategory::CreatedIdentityNotStored { sequence, .. }) => {
+            return reconcile_created_identity(sequence);
+        }
+        _ => {}
+    }
+    let mutation = earlier.unwrap_or(unresolved);
+    if mutation.state == MutationState::Applying {
+        let applying = ApplyingPromotion::read_recovery(conn, mutation.sequence);
+        return applying_stop_guidance(&applying, earlier);
+    }
+
+    // An unattempted Mutation has no failure to inspect (ADR-0009).
+    match (earlier, mutation.state) {
+        (Some(blocker), MutationState::Failed) => format!(
+            "Resolve that Mutation — 'tk sync log {}' shows why it stopped — then run 'tk sync' to apply the Promotion.",
+            blocker.sequence
+        ),
+        (None, MutationState::Failed) => format!(
             "Inspect it with 'tk sync log {}', then run 'tk sync' to apply the rest of the Promotion.",
             mutation.sequence
         ),
-        MutationState::Applying => format!(
-            "Inspect it with 'tk sync log {}'. Then use 'tk promote reconcile <id> <backend-key>' if the Backend object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked.",
-            mutation.sequence,
-        ),
-        _ => {
+        (Some(_), _) => {
+            "Fix the cause above, then run 'tk sync' to apply the Promotion.".to_owned()
+        }
+        (None, _) => {
             "Fix the cause above, then run 'tk sync' to apply the rest of the Promotion.".to_owned()
         }
+    }
+}
+
+fn applying_stop_guidance(
+    applying: &ApplyingPromotion,
+    earlier: Option<&MutationSummary>,
+) -> String {
+    let sequence = applying.sequence;
+    let id = earlier
+        .filter(|blocker| blocker.sequence == sequence)
+        .map_or("<id>", |blocker| blocker.target_display_id.as_str());
+    match applying_guidance(applying, id) {
+        ApplyingGuidance::Message(guidance) => guidance,
+        ApplyingGuidance::Ordered(OrderedRecovery::ReconcileOrRetry) => format!(
+            "Inspect it with 'tk sync log {sequence}'. Then use 'tk promote reconcile {id} <backend-key>' if the Backend object exists, 'tk promote retry {id}' only when creating it again is safe, or 'tk promote cancel {id}' to withdraw the Promotion Operation, leaving any object it created untracked."
+        ),
+        ApplyingGuidance::Ordered(OrderedRecovery::BlockedByEarlier {
+            blocker_sequence: earlier,
+        }) => format!(
+            "Mutation {earlier} must resolve before Mutation {sequence} can be reconciled or retried. Inspect the Promotion with 'tk sync log {sequence}', and use 'tk promote cancel {id}' to withdraw the Promotion Operation, leaving any object it created untracked."
+        ),
     }
 }
 
@@ -1046,6 +1092,70 @@ fn cancel_error(err: CancelPromotionError, display_id: &str) -> CommandError {
             CommandError::failure(format!("Repository Store corruption: {err}"))
         }
     }
+}
+
+pub(super) fn cancellation_dependency_guidance(
+    cancellation: &CancellationDependencies,
+) -> Option<String> {
+    match cancellation {
+        CancellationDependencies::NoKnownBlockers => None,
+        CancellationDependencies::Blocked(edges) => {
+            let mut body =
+                "Remove these Dependencies before cancelling the Promotion Operation.".to_owned();
+            for edge in edges {
+                let _ = write!(
+                    body,
+                    "\n  tk unblock {} {}",
+                    edge.blocked_display_id, edge.blocking_display_id,
+                );
+            }
+            Some(body)
+        }
+        CancellationDependencies::CheckFailed(error) => Some(format!(
+            "Could not check Dependencies for Promotion Cancellation.\n{error}"
+        )),
+    }
+}
+
+pub(super) enum ApplyingGuidance {
+    /// The command supplies the wording for the available recovery actions.
+    Ordered(OrderedRecovery),
+    /// Ready-to-print guidance when Dependencies block cancellation or a check fails.
+    Message(String),
+}
+
+pub(super) fn applying_guidance(applying: &ApplyingPromotion, id: &str) -> ApplyingGuidance {
+    let sequence = applying.sequence;
+    let recovery = match &applying.recovery {
+        Ok(recovery) => recovery,
+        Err(error) => {
+            return ApplyingGuidance::Message(format!(
+                "Could not check recovery for Mutation {sequence}. Inspect it with 'tk sync log {sequence}'.\n{error}"
+            ));
+        }
+    };
+    let Some(mut cancellation) = cancellation_dependency_guidance(&recovery.cancellation) else {
+        return ApplyingGuidance::Ordered(recovery.ordered);
+    };
+    let guidance = match recovery.ordered {
+        OrderedRecovery::ReconcileOrRetry => format!(
+            "Use 'tk promote reconcile {id} <backend-key>' if the Backend object exists, or 'tk promote retry {id}' only when creating it again is safe."
+        ),
+        OrderedRecovery::BlockedByEarlier {
+            blocker_sequence: earlier,
+        } => format!(
+            "Mutation {earlier} must resolve before Mutation {sequence} can be reconciled or retried."
+        ),
+    };
+    if matches!(recovery.cancellation, CancellationDependencies::Blocked(_)) {
+        let _ = write!(
+            cancellation,
+            "\nThen use 'tk promote cancel {id}' to withdraw the Promotion Operation, leaving any object it created untracked."
+        );
+    }
+    ApplyingGuidance::Message(format!(
+        "Inspect the Promotion with 'tk sync log {sequence}'. {guidance}\n{cancellation}"
+    ))
 }
 
 fn render_withdrawn_dependency(edge: &UnrepresentableDependency) -> String {
@@ -2338,7 +2448,13 @@ mod tests {
             CommandError::failure("Repository Store corruption: Promotion alias tk-2 disappeared");
 
         let failure = finish_recovery(
-            Err(RunSyncError::ApplyingMutation(7)),
+            Err(RunSyncError::ApplyingMutation(ApplyingPromotion {
+                sequence: 7,
+                recovery: Ok(crate::store::promotion::ApplyingRecovery {
+                    ordered: OrderedRecovery::ReconcileOrRetry,
+                    cancellation: CancellationDependencies::NoKnownBlockers,
+                }),
+            })),
             Err(mapping_error),
             RecoveryAction::Retry,
         )
@@ -2684,6 +2800,50 @@ mod tests {
             h.err(),
             "tk promote: nothing to promote, but the sync that followed stopped at Mutation 1\n"
         );
+    }
+
+    #[test]
+    fn promote_recommends_reconciliation_when_the_store_cannot_save_a_receipt() {
+        for already_pending in [false, true] {
+            let fixture = TmpStore::new("repo");
+            let mut conn = seed_store(&fixture);
+            local_ticket(&conn, "t1", "tk-1", 1);
+            if already_pending {
+                commit_promotion(&mut conn, "t1");
+            }
+            conn.execute_batch(
+                "create trigger reject_receipt before update of origin on items
+                 when new.origin = 'backend'
+                 begin select raise(abort, 'fixture receipt write failed'); end",
+            )
+            .unwrap();
+
+            let cwd_path = cwd();
+            let mut h = Harness::with_seed(&cwd_path, &fixture, 7);
+            expect_git(&h, &fixture);
+            if !already_pending {
+                expect_github_ticket_fields(&h, "o", "r");
+            }
+            expect_github_ticket_fields(&h, "o", "r");
+            expect_github_create(&h, "o", "r", ("Local work", ""), None, Some("O_P2"), 42);
+
+            assert_eq!(run_rendered(&mut h, "tk-1", false), Exit::Failure);
+            let headline = if already_pending {
+                "nothing to promote, but the sync that followed did not finish\n"
+            } else {
+                "the Promotion did not finish: Mutation 1 (applying) for tk-1 is unresolved\nSync stopped: "
+            };
+            assert_eq!(
+                h.err(),
+                format!(
+                    "tk promote: {headline}Backend created gh-42 (https://github.com/o/r/issues/42) for Mutation 1, but tk could not save its identity: fixture receipt write failed\n\
+                     Mutation 1 remains applying. Use 'tk promote reconcile <id> <backend-key>' after confirming the created Backend object.\n"
+                )
+            );
+            assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applying);
+            assert_eq!(item_state(&conn, "t1"), ("tk-1".into(), "local".into()));
+            h.runner.assert_all_consumed();
+        }
     }
 
     #[test]
