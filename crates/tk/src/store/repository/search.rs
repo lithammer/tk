@@ -37,20 +37,9 @@ select i.id, i.display_value, i.item_class, i.ticket_kind, i.priority, i.title, 
                   and eb.resolved_at is null \
            ) \
        ) as has_unresolved_blocker, \
-       exists ( \
-           select 1 \
-             from mutations m \
-            where m.item_id = i.id \
-              and m.state = 'pending' \
-              and m.mutation_type not in ('promote_ticket', 'promote_epic') \
-       ) as has_pending_mutation, \
-       exists ( \
-           select 1 \
-             from mutations m \
-            where m.item_id = i.id \
-              and m.state = 'failed' \
-              and m.mutation_type not in ('promote_ticket', 'promote_epic') \
-       ) as has_failed_mutation, \
+       ",
+    non_promotion_mutation_flags_sql!("i"),
+    ", \
        i.work_state, ",
     pending_promotion_sql!("i"),
     " as has_pending_promotion, i.effort \
@@ -240,10 +229,6 @@ mod tests {
 
     #[test]
     fn done_match_still_reports_its_pending_mutation() {
-        // Same split as `done_match_still_reports_its_unresolved_blocker`: a
-        // `done` Backend Item can carry a queued Mutation the Backend has not
-        // received, and the store reports that truthfully;
-        // suppressing it for done rows is the renderer's job.
         let store = open_seeded();
         seed_ticket(
             &store,
@@ -270,12 +255,6 @@ mod tests {
 
     #[test]
     fn search_rows_and_list_rows_agree_on_mutation_flags() {
-        // Nothing else guards these two hand-mirrored queries against drift,
-        // and the fixture has to discriminate every cell it claims to guard:
-        // a single failed non-Promotion Mutation leaves both `pending` values
-        // false, so drift in search's pending subquery would compare equal.
-        // The Promotion rows are what catch a dropped type exclusion, which
-        // search spells separately from the List Tree read.
         let store = open_seeded();
         seed_ticket(&store, "pending-edit", "tk-1", "Auth pending", "open", 1);
         seed_ticket(&store, "failed-edit", "tk-2", "Auth failed", "open", 2);
@@ -310,8 +289,6 @@ mod tests {
         assert_eq!(search.len(), 3);
         assert_eq!(list.len(), 3);
 
-        // Pin the values too, so the comparison cannot pass by both sides
-        // being uniformly wrong.
         let flags = |rows: &[ListRow], id: &str| {
             let row = rows.iter().find(|r| r.id == id).unwrap();
             (row.has_pending_mutation, row.has_failed_mutation)
@@ -324,8 +301,7 @@ mod tests {
             assert_eq!(
                 flags(&search, &row.id),
                 flags(&list, &row.id),
-                "search and list disagree on {}: the two hand-mirrored \
-                 subqueries have drifted",
+                "Search and List Mutation flags for {}",
                 row.display_id
             );
         }

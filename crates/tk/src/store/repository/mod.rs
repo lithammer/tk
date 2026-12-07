@@ -49,6 +49,26 @@ macro_rules! pending_promotion_sql {
     };
 }
 
+/// Keep the subqueries uncorrelated so SQLite builds each target set once.
+macro_rules! non_promotion_mutation_flags_sql {
+    ($item:literal) => {
+        concat!(
+            non_promotion_mutation_flags_sql!(@state $item, "pending"),
+            " as has_pending_mutation, ",
+            non_promotion_mutation_flags_sql!(@state $item, "failed"),
+            " as has_failed_mutation"
+        )
+    };
+    (@state $item:literal, $state:literal) => {
+        concat!(
+            $item,
+            ".id in (select item_id from mutations where state = '",
+            $state,
+            "' and mutation_type not in ('promote_ticket', 'promote_epic'))"
+        )
+    };
+}
+
 /// The Scope CTE: `scoped(id)` lists the Container that bind parameter `$root`
 /// names and every Ticket it holds, directly or through a Ticket it holds
 /// (ADR-0055). The query must say `with recursive`.
