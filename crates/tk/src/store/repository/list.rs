@@ -214,20 +214,9 @@ context(id) as ( \
 select id, display_value, item_class, ticket_kind, priority, title, \
        status, container_id, selection_state, \
        (has_unresolved_dependency or has_unresolved_external_blocker) as has_unresolved_blocker, \
-       exists ( \
-           select 1 \
-             from mutations m \
-            where m.item_id = parent.id \
-              and m.state = 'pending' \
-              and m.mutation_type not in ('promote_ticket', 'promote_epic') \
-       ) as has_pending_mutation, \
-       exists ( \
-           select 1 \
-             from mutations m \
-            where m.item_id = parent.id \
-              and m.state = 'failed' \
-              and m.mutation_type not in ('promote_ticket', 'promote_epic') \
-       ) as has_failed_mutation, \
+       ",
+    non_promotion_mutation_flags_sql!("parent"),
+    ", \
        work_state, ",
     pending_promotion_sql!("parent"),
     " as has_pending_promotion, effort \
@@ -1094,10 +1083,7 @@ mod tests {
 
     #[test]
     fn every_promotion_mutation_type_is_excluded_from_the_flags() {
-        // The queries spell the excluded types as a literal; this drives the
-        // same set off `MutationType::is_promotion`, so a third Promotion kind
-        // added later fails here rather than silently lighting a marker on an
-        // Item that is not on the Backend at all.
+        // Use the domain list to catch new Promotion types the SQL misses.
         let store = open_seeded();
         seed_ticket(&store, "t", "tk-1", "open", 1);
         seed_epic(&store, "e", "tk-2", "open", 2);
@@ -1108,9 +1094,6 @@ mod tests {
             .collect();
         assert!(!promotions.is_empty(), "no Promotion types to check");
 
-        // Both states the flags key on, because the two subqueries carry the
-        // exclusion separately: seeding only `pending` leaves the `failed`
-        // one unguarded.
         let mut seq = 0;
         for mutation_type in promotions {
             // The composite foreign key pins item_class to the target's class.
