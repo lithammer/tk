@@ -36,7 +36,7 @@ pub(super) struct JiraAdapter<'a> {
     config: JiraRemote,
     runner: &'a dyn ProcRunner,
     cwd: &'a Path,
-    validated_twg_patch: Cell<Option<u32>>,
+    validated_twg: Cell<bool>,
 }
 
 impl<'a> JiraAdapter<'a> {
@@ -45,7 +45,7 @@ impl<'a> JiraAdapter<'a> {
             config,
             runner,
             cwd,
-            validated_twg_patch: Cell::new(None),
+            validated_twg: Cell::new(false),
         }
     }
 }
@@ -314,19 +314,17 @@ impl JiraAdapter<'_> {
     }
 
     fn check_read_version(&self) -> Result<(), AdapterReadError> {
-        self.check_twg_1_4_patch()
-            .map(drop)
-            .map_err(|error| match error {
-                AdapterReadError::Env(ProcError::ExecutableNotFound) => AdapterReadError::Failed(
-                    "twg is required for Jira. Install Atlassian's Teamwork Graph CLI".into(),
-                ),
-                other => other,
-            })
+        self.check_twg_version().map_err(|error| match error {
+            AdapterReadError::Env(ProcError::ExecutableNotFound) => AdapterReadError::Failed(
+                "twg is required for Jira. Install Atlassian's Teamwork Graph CLI".into(),
+            ),
+            other => other,
+        })
     }
 
-    fn check_twg_1_4_patch(&self) -> Result<u32, AdapterReadError> {
-        if let Some(patch) = self.validated_twg_patch.get() {
-            return Ok(patch);
+    fn check_twg_version(&self) -> Result<(), AdapterReadError> {
+        if self.validated_twg.get() {
+            return Ok(());
         }
         let output = self.runner.run(&["twg", "--version"], self.cwd)?;
         if !output.succeeded() {
@@ -334,17 +332,23 @@ impl JiraAdapter<'_> {
         }
         let version = String::from_utf8_lossy(&output.stdout);
         let version = version.trim();
-        let patch = version
-            .strip_prefix("1.4.")
-            .filter(|patch| patch.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|patch| patch.parse::<u32>().ok());
-        let patch = patch.filter(|&patch| patch >= 4).ok_or_else(|| {
-            AdapterReadError::Failed(format!(
-                "unsupported twg version {version:?}; Jira requires 1.4.4 through 1.4.x"
-            ))
-        })?;
-        self.validated_twg_patch.set(Some(patch));
-        Ok(patch)
+        let supported = version
+            .strip_prefix("1.")
+            .and_then(|version| version.split_once('.'))
+            .is_some_and(|(minor, patch)| {
+                [minor, patch].into_iter().all(|part| {
+                    !part.is_empty()
+                        && (part == "0" || !part.starts_with('0'))
+                        && part.bytes().all(|byte| byte.is_ascii_digit())
+                }) && minor.parse::<u64>().is_ok_and(|minor| minor >= 5)
+            });
+        if !supported {
+            return Err(AdapterReadError::Failed(format!(
+                "unsupported twg version {version:?}; Jira requires a stable version >=1.5.0,<2.0.0"
+            )));
+        }
+        self.validated_twg.set(true);
+        Ok(())
     }
 
     fn bound_target<'a>(

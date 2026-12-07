@@ -747,14 +747,14 @@ fn twg_setup_errors_keep_the_edit_pending_until_retry() {
     for (version, exit_code, diagnostic) in [
         ("2.0.0\n", 0, "unsupported twg version"),
         ("", 1, "twg --version: twg exited 1"),
-        ("1.4.7\n", 0, "this body needs TWG 1.4.8"),
+        ("1.4.8\n", 0, "unsupported twg version"),
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
         seed_issue(&conn, "1", false, "done");
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
-        let needs_file_input = version == "1.4.7\n";
+        let needs_file_input = version == "1.4.8\n";
         if needs_file_input {
             expect_git(&h, &store);
             assert_eq!(
@@ -773,9 +773,6 @@ fn twg_setup_errors_keep_the_edit_pending_until_retry() {
                 stderr: Vec::new(),
             },
         );
-        if needs_file_input {
-            expect_get(&h, "1", false, done_issue());
-        }
         sync_fails(&mut h, diagnostic);
         assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Pending);
 
@@ -913,7 +910,7 @@ fn expect_start(h: &Harness<'_>, store: &TmpStore) {
         &["twg", "--version"],
         RunOutput {
             exit_code: 0,
-            stdout: b"1.4.8\n".to_vec(),
+            stdout: b"1.5.0\n".to_vec(),
             stderr: Vec::new(),
         },
     );

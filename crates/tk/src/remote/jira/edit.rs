@@ -74,7 +74,7 @@ impl JiraAdapter<'_> {
         content: &ContentEdit,
     ) -> Result<(), EditError> {
         let target = self.bound_target(identity)?;
-        let twg_patch = self.check_edit_version()?;
+        self.check_edit_version()?;
         let mut fields = Map::new();
         if let Some(title) = content.title() {
             fields.insert("summary".to_owned(), json!(title));
@@ -90,8 +90,7 @@ impl JiraAdapter<'_> {
         }
         let payload = serde_json::to_string(&fields).expect("Jira fields serialize as JSON");
         self.check_edit_target(target, class)?;
-        let input = FieldsInput::new(payload, twg_patch)
-            .map_err(|error| edit_fields_error(target, &error))?;
+        let input = FieldsInput::new(payload).map_err(|error| edit_fields_error(target, &error))?;
         let [flag, value] = input.args();
         let output = self.run_workitem(&["update", "--id", target.issue_id, flag, value])?;
         let expected: Vec<_> = fields.keys().map(String::as_str).collect();
@@ -118,8 +117,8 @@ impl JiraAdapter<'_> {
         self.confirm_update(target, &output, &["priority"])
     }
 
-    fn check_edit_version(&self) -> Result<u32, EditError> {
-        self.check_twg_1_4_patch().map_err(|error| match error {
+    fn check_edit_version(&self) -> Result<(), EditError> {
+        self.check_twg_version().map_err(|error| match error {
             AdapterReadError::Env(error) => error.into(),
             AdapterReadError::Failed(detail) => EditError::Command(ApplyError::Preparation(detail)),
         })
