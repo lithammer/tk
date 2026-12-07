@@ -15,7 +15,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use crate::cli::{self, CommandError, Deps, Exit};
-use crate::commands::item_row::{MutationMarkers, render_chrome, render_row};
+use crate::commands::item_row::{render_row, render_summary};
 use crate::commands::{resolver, scope};
 use crate::domain::mutation_state::MutationState;
 use crate::render::palette;
@@ -160,8 +160,7 @@ fn banner_worthy(head: &MutationSummary) -> bool {
 ///
 /// Point at `tk sync log <sequence>` for detail; `unresolved_failure` in
 /// `commands/promote.rs` owns Promotion recovery guidance.
-/// Promotion failures belong here too, though their row label is distinct
-/// from other Mutation markers (ADR-0041).
+/// A failed Promotion at the head also gets a banner.
 fn render_sync_banner<W: Write + ?Sized>(
     stdout: &mut W,
     head: &MutationSummary,
@@ -223,23 +222,20 @@ fn render<W: Write + ?Sized>(
     if rows.is_empty() {
         writeln!(stdout, "{}", empty_message(options))?;
     } else {
-        let mut markers = MutationMarkers::default();
         for row in rows {
             if nests_under_container_row(rows, row) {
                 continue;
             }
-            markers = markers.merge(render_row(stdout, row, "", styler)?);
-            markers = markers.merge(render_children(stdout, rows, row, "", styler)?);
+            render_row(stdout, row, "", styler)?;
+            render_children(stdout, rows, row, "", styler)?;
         }
-        render_chrome(stdout, rows, markers, styler)?;
+        render_summary(stdout, rows, styler)?;
     }
 
     render_unresolved_counts(stdout, unresolved, styler)
 }
 
-/// Count Promotion Mutations so the trailer can report `applying`. Row markers
-/// exclude Promotions (ADR-0041). Keep the trailer out of [`render_chrome`]
-/// so `tk search` shows only its matches.
+/// Write the Repository Store's Mutation Log counts, including Promotions.
 fn render_unresolved_counts<W: Write + ?Sized>(
     stdout: &mut W,
     unresolved: UnresolvedMutationCounts,
@@ -278,33 +274,21 @@ fn render_children<W: Write + ?Sized>(
     parent: &ListRow,
     indent: &str,
     styler: SubStyler,
-) -> std::io::Result<MutationMarkers> {
+) -> std::io::Result<()> {
     let mut children = rows
         .iter()
         .filter(|child| child.container_id.as_deref() == Some(parent.id.as_str()))
         .peekable();
-    let mut markers = MutationMarkers::default();
     while let Some(child) = children.next() {
         let (connector, guide) = if children.peek().is_none() {
             ("\u{2514}\u{2500}\u{2500} ", "    ")
         } else {
             ("\u{251c}\u{2500}\u{2500} ", "\u{2502}   ")
         };
-        markers = markers.merge(render_row(
-            stdout,
-            child,
-            &format!("{indent}{connector}"),
-            styler,
-        )?);
-        markers = markers.merge(render_children(
-            stdout,
-            rows,
-            child,
-            &format!("{indent}{guide}"),
-            styler,
-        )?);
+        render_row(stdout, child, &format!("{indent}{connector}"), styler)?;
+        render_children(stdout, rows, child, &format!("{indent}{guide}"), styler)?;
     }
-    Ok(markers)
+    Ok(())
 }
 
 /// Whether the Container of `row` is itself in the view, so the tree nests
@@ -737,7 +721,7 @@ mod tests {
         let stdout = String::from_utf8(h.stdout).unwrap();
         insta::assert_snapshot!(stdout, @"
         ○ tk-1 [epic] ● Open epic
-        └── ○ tk-2 [P2] ~ ● Open child
+        └── ○ tk-2 [P2] ~ Open child
         --------------------------------------------------------------------------------
         Total: 2 items (2 open)
 
@@ -750,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn mutation_markers_pin_exact_byte_placement_and_spare_clean_rows() {
+    fn mutation_markers_group_before_the_title() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -797,9 +781,7 @@ mod tests {
             },
         )
         .unwrap();
-        // Pending at sequence 1 keeps the queue head pending, so `run` prints
-        // no `Sync:` banner and this snapshot stays a pure row/chrome contract
-        // (a failed queue head would prepend a banner line here instead).
+        // Put a pending Mutation first to keep the `Sync:` banner out of this snapshot.
         seed_mutation(
             &conn,
             1,
@@ -835,9 +817,9 @@ mod tests {
         // A Mutation marker on tk-1 would mean the rollup joined on the wrong key.
         insta::assert_snapshot!(stdout, @"
         ○ tk-1 [P2] ● Clean row
-        ○ tk-2 [P2] ~ ● Pending row
-        ○ tk-3 [P2] ⚑ ● Failed row
-        ○ tk-4 [P2] ⚑ ~ ● Both markers
+        ○ tk-2 [P2] ~ Pending row
+        ○ tk-3 [P2] ⚑ Failed row
+        ○ tk-4 [P2] ⚑~ Both markers
         --------------------------------------------------------------------------------
         Total: 4 items (4 open)
 
@@ -885,19 +867,13 @@ mod tests {
         assert_eq!(code, Exit::Ok);
         let stdout = String::from_utf8(h.stdout).unwrap();
         assert!(
-            stdout.contains("[epic] \u{2691} ● Epic with unsent work"),
+            stdout.contains("[epic] ⚑ Epic with unsent work"),
             "marker should sit between [epic] and the title: {stdout:?}"
         );
     }
 
     #[test]
     fn mutation_markers_nest_inside_the_blocked_row_dim_without_resetting_it() {
-        // BLOCKED_ROW's dim closes with SGR 22, the same
-        // family a bold or dimmed inner span would close with. MUTATION_FAILED
-        // and MUTATION_PENDING are both foreground colours (close 39)
-        // precisely so either can sit inside the dim span without releasing
-        // it before the row ends. Both markers are seeded here so both
-        // claims are exercised, not just the pending one.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -1028,7 +1004,7 @@ mod tests {
                 .to_owned()
         };
         assert!(
-            line_of("tk-1").contains(" ~ [pending promotion] ● Edit queued"),
+            line_of("tk-1").contains(" [pending promotion] ~ Edit queued"),
             "a queued edit behind a Pending Promotion is genuinely unsent \
              and must still mark: {stdout:?}"
         );
@@ -1105,7 +1081,7 @@ mod tests {
             .lines()
             .find(|l| l.contains("tk-2"))
             .unwrap_or_else(|| panic!("no row for tk-2 in {stdout:?}"));
-        assert!(line.contains(" ~ ● Open child"), "stdout={stdout:?}");
+        assert!(line.contains(" ~ Open child"), "stdout={stdout:?}");
         assert!(
             stdout.contains("Mutations: ~ pending\n"),
             "the child's flags must reach the legend even though its parent \

@@ -1,4 +1,5 @@
 //! Shared rows and summaries for `tk list` and `tk search`.
+//! `tk prime` uses the row format for active Items.
 //! `tk plan` and related rows in `tk show` share the title separator and
 //! the Priority and Effort badge.
 
@@ -14,6 +15,11 @@ use crate::render::palette;
 use crate::render::sanitize;
 use crate::render::styler::SubStyler;
 use crate::store::repository::list::ListRow;
+
+const DEFAULT_TITLE_SEPARATOR: &str = "●";
+const FAILED_MARKER: &str = "⚑";
+const PENDING_MARKER: &str = "~";
+const BLOCKED_MARKER: &str = "⊘";
 
 /// The shared badge for a non-default Selection State, or `None` for a row
 /// that carries none. Rendering owns the badge token (ADR-0027); the domain
@@ -58,7 +64,7 @@ fn priority_effort_badge(priority: Option<Priority>, effort: Option<Effort>) -> 
     }
 }
 
-/// Pending Promotion label before a compact Item row's title (ADR-0041).
+/// Write the Pending Promotion label with a trailing space.
 pub(crate) fn render_pending_promotion<W: Write + ?Sized>(
     out: &mut W,
     has_pending_promotion: bool,
@@ -74,53 +80,20 @@ pub(crate) fn render_title<W: Write + ?Sized>(
     title: &str,
     has_pending_promotion: bool,
 ) -> std::io::Result<()> {
-    out.write_all(b" ")?;
-    render_pending_promotion(out, has_pending_promotion)?;
-    out.write_all("● ".as_bytes())?;
-    sanitize::write_sanitized_line(out, title.as_bytes())
+    render_title_with_separator(out, title, has_pending_promotion, |out| {
+        out.write_all(DEFAULT_TITLE_SEPARATOR.as_bytes())
+    })
 }
 
-/// Which Mutation marker glyphs [`render_row`] actually put on a row.
-///
-/// Accumulated across the rendered rows and handed to [`render_chrome`], so
-/// the legend explains the glyphs that reached the screen rather than the
-/// flags they were derived from. Those two can part company: `render_row`
-/// already suppresses `⊘` on a `done` row despite the flag being set.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct MutationMarkers {
-    failed: bool,
-    pending: bool,
-}
-
-impl MutationMarkers {
-    /// Union, for accumulating across rows.
-    pub(crate) fn merge(self, other: Self) -> Self {
-        Self {
-            failed: self.failed || other.failed,
-            pending: self.pending || other.pending,
-        }
-    }
-}
-
-/// Render one row, prefixed by `tree_prefix` (empty for a flat layout, a
-/// tree glyph for a nested List Tree child).
-///
-/// A `done` row never renders the blocked treatment: closing an
-/// item resolves none of its blockers, so a finished item can still carry an
-/// unresolved blocker, but dimming it and printing `⊘` would read as nonsense.
-/// `tk list` can feed a `done` row here too: `LIST_ROWS_SQL`'s
-/// epic-parent-inclusion branch carries no status predicate on the parent, so
-/// a `done` Epic with a matching child already reaches this gate through
-/// `--ready` / `--blocked` / `--active` / `--triage` / `--parked`. Whether
-/// that Epic should surface at all is tk-163's to decide; this gate's
-/// behaviour once it does is unaffected either way.
+/// Closing an Item leaves its blockers unresolved. Show the blocked marker
+/// and dimming only on open and active rows.
 pub(crate) fn render_row<W: Write + ?Sized>(
     stdout: &mut W,
     row: &ListRow,
-    tree_prefix: &str,
+    prefix: &str,
     styler: SubStyler,
-) -> std::io::Result<MutationMarkers> {
-    stdout.write_all(tree_prefix.as_bytes())?;
+) -> std::io::Result<()> {
+    stdout.write_all(prefix.as_bytes())?;
 
     let show_blocked = row.has_unresolved_blocker && row.status != ItemStatus::Done;
 
@@ -139,10 +112,6 @@ pub(crate) fn render_row<W: Write + ?Sized>(
         styler.wrap(palette::id_style(row.item_class), &row.display_id)
     )?;
 
-    if show_blocked {
-        write!(stdout, " {}", styler.wrap(palette::BLOCKED, "\u{2298}"))?;
-    }
-
     match row.item_class {
         ItemClass::Ticket => {
             render_ticket_badges(stdout, row.priority, row.effort, row.ticket_kind, styler)?;
@@ -155,49 +124,42 @@ pub(crate) fn render_row<W: Write + ?Sized>(
         }
     }
 
-    // Failed precedes pending; both remain visible on done rows.
-    // Pending Promotion has its own label (ADR-0041).
-    let mut markers = MutationMarkers::default();
-    if row.has_failed_mutation {
-        write!(
-            stdout,
-            " {}",
-            styler.wrap(palette::MUTATION_FAILED, "\u{2691}")
-        )?;
-        markers.failed = true;
-    }
-    if row.has_pending_mutation {
-        write!(stdout, " {}", styler.wrap(palette::MUTATION_PENDING, "~"))?;
-        markers.pending = true;
-    }
-    render_title(stdout, &row.title, row.has_pending_promotion)?;
+    render_title_with_separator(stdout, &row.title, row.has_pending_promotion, |out| {
+        if row.has_failed_mutation {
+            write!(
+                out,
+                "{}",
+                styler.wrap(palette::MUTATION_FAILED, FAILED_MARKER)
+            )?;
+        }
+        if row.has_pending_mutation {
+            write!(
+                out,
+                "{}",
+                styler.wrap(palette::MUTATION_PENDING, PENDING_MARKER)
+            )?;
+        }
+        if show_blocked {
+            out.write_all(BLOCKED_MARKER.as_bytes())?;
+        } else if !row.has_failed_mutation && !row.has_pending_mutation {
+            out.write_all(DEFAULT_TITLE_SEPARATOR.as_bytes())?;
+        }
+        Ok(())
+    })?;
 
     if show_blocked {
         write!(stdout, "{}", styler.close(palette::BLOCKED_ROW))?;
     }
-    stdout.write_all(b"\n")?;
-    Ok(markers)
+    stdout.write_all(b"\n")
 }
 
-/// Render the summary chrome printed below a non-empty row set: a separator
-/// line, the `Total: N items (…)` tally, the status / blocked legend, and —
-/// only when at least one row carries one — a `Mutations:` legend naming the
-/// marker glyphs present.
-///
-/// The `Mutations:` line is conditional, unlike `Status:` / `Blocked:`,
-/// which print unconditionally even when no row matches (`Blocked: ⊘
-/// blocked` prints on a store with nothing blocked). An always-on legend for
-/// a condition most stores never hit would be noise, and the omission is why
-/// every pre-existing scenario snapshot — none of which carries a marked
-/// row — stays byte-identical. `markers` is what the rows actually rendered;
-/// see [`MutationMarkers`].
-pub(crate) fn render_chrome<W: Write + ?Sized>(
+/// The Mutation legend names only the Mutation glyphs shown in these rows.
+pub(crate) fn render_summary<W: Write + ?Sized>(
     stdout: &mut W,
     rows: &[ListRow],
-    markers: MutationMarkers,
     styler: SubStyler,
 ) -> std::io::Result<()> {
-    let counts = StatusCounts::tally(rows);
+    let summary = RowSummary::tally(rows);
 
     writeln!(
         stdout,
@@ -208,7 +170,7 @@ pub(crate) fn render_chrome<W: Write + ?Sized>(
         )
     )?;
 
-    render_total(stdout, rows.len(), counts)?;
+    render_total(stdout, &summary)?;
     stdout.write_all(b"\n")?;
 
     write!(stdout, "Status: ")?;
@@ -227,37 +189,40 @@ pub(crate) fn render_chrome<W: Write + ?Sized>(
         "{} done",
         styler.wrap(palette::STATUS_DONE, ItemStatus::Done.glyph())
     )?;
-    writeln!(
-        stdout,
-        "Blocked: {} blocked",
-        styler.wrap(palette::BLOCKED, "\u{2298}")
-    )?;
+    writeln!(stdout, "Blocked: {BLOCKED_MARKER} blocked")?;
 
-    render_mutation_legend(stdout, markers, styler)
+    render_mutation_legend(stdout, &summary, styler)
 }
 
-/// The `Mutations:` legend, or nothing when no marker was rendered.
-///
-/// Takes what [`render_row`] emitted rather than re-reading the rows, so the
-/// legend cannot name a glyph that never reached the screen — a row's flags
-/// and the marker drawn from them can diverge, the way `show_blocked` already
-/// suppresses `⊘` on a `done` row.
+fn render_title_with_separator<W: Write + ?Sized>(
+    out: &mut W,
+    title: &str,
+    has_pending_promotion: bool,
+    write_separator: impl FnOnce(&mut W) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    out.write_all(b" ")?;
+    render_pending_promotion(out, has_pending_promotion)?;
+    write_separator(out)?;
+    out.write_all(b" ")?;
+    sanitize::write_sanitized_line(out, title.as_bytes())
+}
+
 fn render_mutation_legend<W: Write + ?Sized>(
     stdout: &mut W,
-    markers: MutationMarkers,
+    summary: &RowSummary,
     styler: SubStyler,
 ) -> std::io::Result<()> {
     let mut entries = Vec::new();
-    if markers.failed {
+    if summary.has_failed_mutation {
         entries.push(format!(
             "{} failed",
-            styler.wrap(palette::MUTATION_FAILED, "\u{2691}")
+            styler.wrap(palette::MUTATION_FAILED, FAILED_MARKER)
         ));
     }
-    if markers.pending {
+    if summary.has_pending_mutation {
         entries.push(format!(
             "{} pending",
-            styler.wrap(palette::MUTATION_PENDING, "~")
+            styler.wrap(palette::MUTATION_PENDING, PENDING_MARKER)
         ));
     }
     if entries.is_empty() {
@@ -266,17 +231,14 @@ fn render_mutation_legend<W: Write + ?Sized>(
     writeln!(stdout, "Mutations: {}", entries.join("  "))
 }
 
-fn render_total<W: Write + ?Sized>(
-    stdout: &mut W,
-    total: usize,
-    counts: StatusCounts,
-) -> std::io::Result<()> {
+fn render_total<W: Write + ?Sized>(stdout: &mut W, summary: &RowSummary) -> std::io::Result<()> {
+    let total = summary.open + summary.active + summary.done;
     let noun = if total == 1 { "item" } else { "items" };
     write!(stdout, "Total: {total} {noun} (")?;
     let mut wrote = false;
-    write_count(stdout, &mut wrote, counts.open, "open")?;
-    write_count(stdout, &mut wrote, counts.active, "active")?;
-    write_count(stdout, &mut wrote, counts.done, "done")?;
+    write_count(stdout, &mut wrote, summary.open, "open")?;
+    write_count(stdout, &mut wrote, summary.active, "active")?;
+    write_count(stdout, &mut wrote, summary.done, "done")?;
     writeln!(stdout, ")")
 }
 
@@ -297,23 +259,27 @@ fn write_count<W: Write + ?Sized>(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct StatusCounts {
+#[derive(Default)]
+struct RowSummary {
     open: usize,
     active: usize,
     done: usize,
+    has_failed_mutation: bool,
+    has_pending_mutation: bool,
 }
 
-impl StatusCounts {
+impl RowSummary {
     fn tally(rows: &[ListRow]) -> Self {
-        let mut counts = Self::default();
+        let mut summary = Self::default();
         for row in rows {
             match row.status {
-                ItemStatus::Open => counts.open += 1,
-                ItemStatus::Active => counts.active += 1,
-                ItemStatus::Done => counts.done += 1,
+                ItemStatus::Open => summary.open += 1,
+                ItemStatus::Active => summary.active += 1,
+                ItemStatus::Done => summary.done += 1,
             }
+            summary.has_failed_mutation |= row.has_failed_mutation;
+            summary.has_pending_mutation |= row.has_pending_mutation;
         }
-        counts
+        summary
     }
 }

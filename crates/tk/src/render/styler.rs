@@ -399,12 +399,8 @@ mod tests {
 
     #[test]
     fn wrap_plain_palette_entry_under_always_emits_only_text() {
-        // Pin the no-escape contract for palette entries that resolve to
-        // `Style::new()` (placeholders like `STATUS_OPEN`, `PRIORITY_P2`,
-        // `BLOCKED`). Both [`Style`]'s [`fmt::Display`] impl and [`Close`] must
-        // elide their byte output for these.
         let styler = Styler::always();
-        for style in [palette::STATUS_OPEN, palette::PRIORITY_P2, palette::BLOCKED] {
+        for style in [palette::STATUS_OPEN, palette::PRIORITY_P2] {
             assert_eq!(
                 format!("{}", styler.for_stdout().wrap(style, "TEXT")),
                 "TEXT",
@@ -498,12 +494,6 @@ mod tests {
             style: palette::STATUS_DONE,
             on_open: "\x1b[32m",
             on_close: "\x1b[39m",
-        },
-        Case {
-            name: "blocked",
-            style: palette::BLOCKED,
-            on_open: "",
-            on_close: "",
         },
         Case {
             name: "blocked_row",
