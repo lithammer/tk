@@ -23,12 +23,12 @@ use thiserror::Error;
 use crate::domain::backend_operation::{BackendItemIdentity, BackendOperation};
 use crate::domain::backend_outcome::{BackendCreateOutcome, BackendEditOutcome};
 use crate::remote::adapter::{Adapter, AdapterReadError, ApplyError};
+use crate::store::promotion::ApplyingPromotion;
 use crate::store::repository::RemoteWorkflowGuard;
 use crate::store::sync::{
     BackendCohortError, LoadApplicableError, PersistMutationOutcomeError, RefreshStoreError,
-    SkippedRelationships, applying_mutation_sequence, begin_create, load_applicable_mutations,
-    merge_backend_refreshes, persist_create_outcome, persist_edit_outcome,
-    resolve_backend_operation, working_set,
+    SkippedRelationships, begin_create, load_applicable_mutations, merge_backend_refreshes,
+    persist_create_outcome, persist_edit_outcome, resolve_backend_operation, working_set,
 };
 
 /// Summary of one sync run for the calling command to render.
@@ -72,8 +72,8 @@ pub enum RunSyncError {
         #[source]
         source: PersistMutationOutcomeError,
     },
-    #[error("Mutation {0} has an indeterminate Backend creation outcome")]
-    ApplyingMutation(i64),
+    #[error(transparent)]
+    ApplyingMutation(ApplyingPromotion),
 }
 
 /// Command-independent meaning of a [`RunSyncError`].
@@ -93,7 +93,7 @@ pub(crate) enum RunSyncErrorCategory<'a> {
         cause: CreatedIdentityNotStoredCause<'a>,
     },
     Direct(&'a RunSyncError),
-    IndeterminateCreation(i64),
+    IndeterminateCreation(&'a ApplyingPromotion),
     RemoteChanged,
     RepositoryInvariant(&'a RunSyncError),
 }
@@ -175,10 +175,10 @@ impl RunSyncError {
                 PersistMutationOutcomeError::MutationNotFound(_)
                 | PersistMutationOutcomeError::MutationNotApplicable(_),
             ) => RunSyncErrorCategory::Direct(self),
-            Self::ApplyingMutation(sequence)
-            | Self::Refresh(RefreshStoreError::ApplyingMutation(sequence))
-            | Self::Outcome(PersistMutationOutcomeError::ApplyingMutation(sequence)) => {
-                RunSyncErrorCategory::IndeterminateCreation(*sequence)
+            Self::ApplyingMutation(applying)
+            | Self::Refresh(RefreshStoreError::ApplyingMutation(applying))
+            | Self::Outcome(PersistMutationOutcomeError::ApplyingMutation(applying)) => {
+                RunSyncErrorCategory::IndeterminateCreation(applying)
             }
             Self::Refresh(RefreshStoreError::RemoteChanged { .. }) => {
                 RunSyncErrorCategory::RemoteChanged
@@ -207,10 +207,10 @@ pub fn run_sync(
     now: &str,
     report_skipped: impl FnOnce(&SkippedRelationships),
 ) -> Result<SyncReport, RunSyncError> {
-    if let Some(sequence) = applying_mutation_sequence(conn)
+    if let Some(applying) = ApplyingPromotion::blocking_sync(conn)
         .map_err(|error| RunSyncError::Refresh(RefreshStoreError::Storage(error)))?
     {
-        return Err(RunSyncError::ApplyingMutation(sequence));
+        return Err(RunSyncError::ApplyingMutation(applying));
     }
     let (pulled_count, skipped) = {
         let kind = adapter.backend_kind();
@@ -278,7 +278,8 @@ pub fn run_sync(
                         return Ok(report);
                     }
                     BackendCreateOutcome::Indeterminate(_) => {
-                        return Err(RunSyncError::ApplyingMutation(sequence));
+                        let applying = ApplyingPromotion::read_recovery(conn, sequence);
+                        return Err(RunSyncError::ApplyingMutation(applying));
                     }
                 }
             }
@@ -421,7 +422,10 @@ mod tests {
 
         assert!(matches!(
             run(&mut conn, &mut fake),
-            Err(RunSyncError::ApplyingMutation(7))
+            Err(RunSyncError::ApplyingMutation(ApplyingPromotion {
+                sequence: 7,
+                ..
+            }))
         ));
         assert_eq!(
             fake.captured_pull_keys,
@@ -794,7 +798,10 @@ mod tests {
 
         assert!(matches!(
             run_sync(&mut conn, &mut adapter, &workflow, NOW, |_| {}),
-            Err(RunSyncError::ApplyingMutation(1))
+            Err(RunSyncError::ApplyingMutation(ApplyingPromotion {
+                sequence: 1,
+                ..
+            }))
         ));
         let (state, failure): (String, String) = conn
             .query_row(
@@ -809,7 +816,10 @@ mod tests {
 
         assert!(matches!(
             run_sync(&mut conn, &mut adapter, &workflow, NOW, |_| {}),
-            Err(RunSyncError::ApplyingMutation(1))
+            Err(RunSyncError::ApplyingMutation(ApplyingPromotion {
+                sequence: 1,
+                ..
+            }))
         ));
         runner.assert_all_consumed();
     }
@@ -1137,7 +1147,13 @@ mod tests {
 
             let result = run(&mut conn, &mut fake);
             if indeterminate {
-                assert!(matches!(result, Err(RunSyncError::ApplyingMutation(1))));
+                assert!(matches!(
+                    result,
+                    Err(RunSyncError::ApplyingMutation(ApplyingPromotion {
+                        sequence: 1,
+                        ..
+                    }))
+                ));
             } else {
                 assert_eq!(result.unwrap().stopped_at_sequence, Some(1));
             }

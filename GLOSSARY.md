@@ -352,11 +352,10 @@ whether the whole operation resolved.
 _Avoid_: Promotion Batch, Promotion Transaction, Promotion Group
 
 **Promotion Reconciliation**:
-The explicit recovery that binds a **Pending Promotion** to a confirmed
-existing Backend object after creation had an indeterminate outcome. Exact
-reconciliation compares the Backend title and body with the retained
-**Promotion** snapshot; forced reconciliation also records current local
-content as convergence intent.
+The explicit recovery that binds an `applying` **Promotion** to a confirmed
+Backend object. Exact reconciliation compares the Backend title and body with
+the retained **Promotion** snapshot. Forced reconciliation also records current
+local content as convergence intent.
 _Avoid_: Promotion Repair, Manual Receipt
 
 **Promotion Retry**:
@@ -370,9 +369,8 @@ _Avoid_: Automatic Retry, Replay
 The explicit recovery that withdraws a **Promotion Operation**'s unresolved
 **Promotions**, together with every **Mutation** ordered behind them that cannot
 be applied without a withdrawn item's backend identity, returning those items to
-**Local Tickets** and **Local Epics**. It reaches no **Backend**, so it withdraws
-a **Promotion** whose Backend creation outcome tk never observed without learning
-what that creation did.
+**Local Tickets** and **Local Epics**. It reaches no **Backend** and leaves any
+created objects in place.
 _Avoid_: Unpromote, Promotion Rollback, Promotion Delete
 
 **Mutation**:
@@ -727,17 +725,16 @@ _Avoid_: ticket, tickets
   named item's **Promotion** belongs to, not one **Mutation**.
 - Any unresolved **Promotion** may be cancelled. A `pending` or `failed` one
   becomes a **Cancelled Mutation**, because both are certified to have created no
-  Backend object. An `applying` one becomes an **Abandoned Mutation**, because
-  its outcome was never observed. An already applied **Promotion** is reported
-  rather than undone.
+  Backend object. An `applying` one becomes an **Abandoned Mutation** because tk
+  has no recorded Backend identity for it. Cancellation reports any already
+  applied **Promotion**.
 - **Promotion Reconciliation**, **Promotion Retry**, and **Promotion
   Cancellation** are one exit per belief an operator can hold about an
   **Indeterminate** creation: it exists, so bind it; it does not and the
   **Promotion** is still wanted, so create it again; the **Promotion** is no
   longer wanted, so withdraw it.
-- Cancellation reports an **Abandoned Mutation** as an outcome tk never learned.
-  It names no Backend identity, because none was ever observed, so recovering an
-  object the creation did make means finding it and **Adopting** or closing it.
+- If an **Abandoned Mutation** created an object, find it on the **Backend** and
+  **Adopt** or close it.
 - **Promotion** warns when an item has an **Abandoned Mutation** that no later
   **Promotion** resolved, because that promotion is where a duplicate Backend
   object would be created. Only a **Promotion** the **Backend** accepted resolves

@@ -1,6 +1,6 @@
 //! Atomic Repository Store transition for `tk detach` (ADR-0047).
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use thiserror::Error;
 
 use crate::domain::backend_binding::BackendBinding;
@@ -13,8 +13,10 @@ use crate::domain::item_class::ItemClass;
 use crate::domain::mutation_state::MutationState;
 use crate::domain::mutation_type::MutationType;
 use crate::store::mutations::{self, BackendBindingError};
+use crate::store::promotion::{
+    CancellationDependencies, UnresolvedPromotion, unresolved_promotion_in_operation,
+};
 use crate::store::sequences::SequenceError;
-use crate::store::sync::MutationSummary;
 
 use super::{
     Store, current_display_id, insert_display_resolver, next_display_id, resolve_item_ref,
@@ -54,7 +56,7 @@ pub enum DetachError {
     #[error("the Item is already local")]
     Local,
     #[error("the Item is a Pending Promotion")]
-    PendingPromotion,
+    PendingPromotion(CancellationDependencies),
     #[error("choose a legacy Alias for the local Display ID")]
     LegacyAliasChoice { aliases: Vec<String> },
     #[error("--local-id requires an ambiguous legacy Binding")]
@@ -65,7 +67,7 @@ pub enum DetachError {
     UnresolvedPromotionOperation {
         sequence: i64,
         mutation_type: MutationType,
-        promotion: MutationSummary,
+        promotion: UnresolvedPromotion,
     },
     #[error("a Backend-bound Blocked Item would wait on the detached Local Item")]
     BackendBlockedByDetached {
@@ -123,7 +125,9 @@ pub fn detach(
         match mutations::resolve_backend_binding(&tx, &reference.id)? {
             BackendBinding::Local => return Err(DetachError::Local),
             BackendBinding::PendingPromotion { .. } => {
-                return Err(DetachError::PendingPromotion);
+                return Err(DetachError::PendingPromotion(
+                    CancellationDependencies::for_pending_promotion(&tx, &reference.id),
+                ));
             }
             BackendBinding::Backend { .. } => {
                 unreachable!("Backend Origin rows carry identity by schema contract")
@@ -163,7 +167,7 @@ pub fn detach(
     let affected = affected_mutations(&tx, &reference.id)?;
     for mutation in &affected {
         if let Some(operation_id) = mutation.promotion_operation_id.as_deref()
-            && let Some(promotion) = unresolved_promotion(&tx, operation_id)?
+            && let Some(promotion) = unresolved_promotion_in_operation(&tx, operation_id)?
         {
             return Err(DetachError::UnresolvedPromotionOperation {
                 sequence: mutation.sequence,
@@ -256,34 +260,6 @@ pub fn detach(
         item_class: reference.item_class,
         withdrawn,
     })
-}
-
-/// Detach must not split an operation still owed a Backend identity (ADR-0047).
-/// Once all its Promotions are terminal, its remaining Mutations may be
-/// withdrawn. The earliest unresolved Promotion names the next recovery step;
-/// its state decides which exits are safe (ADR-0037).
-fn unresolved_promotion(
-    conn: &rusqlite::Connection,
-    operation_id: &str,
-) -> rusqlite::Result<Option<MutationSummary>> {
-    conn.query_row(
-        "select m.sequence, m.state, i.display_value, i.item_class \
-           from mutations m join items i on i.id = m.item_id \
-          where m.promotion_operation_id = ?1 \
-            and m.mutation_type in ('promote_ticket', 'promote_epic') \
-            and m.state in ('pending', 'failed', 'applying') \
-          order by m.sequence asc limit 1",
-        params![operation_id],
-        |r| {
-            Ok(MutationSummary {
-                sequence: r.get(0)?,
-                state: r.get(1)?,
-                target_display_id: r.get(2)?,
-                item_class: r.get(3)?,
-            })
-        },
-    )
-    .optional()
 }
 
 fn backend_item_blocked_by_local(

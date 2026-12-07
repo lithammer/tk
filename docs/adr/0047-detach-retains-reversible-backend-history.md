@@ -12,3 +12,11 @@ Some legacy Bindings retain several Aliases but never recorded which one
 was the displaced Display ID. Require the user to choose an existing Alias
 of that Item. Detach can then drop the Binding and any pending content
 refresh without guessing which Alias to restore.
+
+Detach refuses to withdraw a Mutation if that would split a Promotion
+Operation with an unresolved Promotion. It uses the same recovery rules as
+`tk promote`, `tk sync`, `tk adopt`, and `tk remote clear`
+([ADR-0037], [ADR-0039]).
+
+[ADR-0037]: 0037-promotion-recovery-is-explicit-and-ordered.md
+[ADR-0039]: 0039-cancellation-withdraws-an-unobserved-promotion.md

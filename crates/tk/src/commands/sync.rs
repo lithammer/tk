@@ -11,13 +11,18 @@ use std::io::Write;
 use clap::{Args as ClapArgs, Subcommand};
 
 use crate::cli::{CommandError, Deps, Exit};
+use crate::commands::promote::{
+    ApplyingGuidance, applying_guidance, cancellation_dependency_guidance,
+};
 use crate::commands::pull_warning::sync_and_warn;
 use crate::commands::resolver;
 use crate::domain::backend_outcome::FailureClass;
+use crate::domain::mutation_state::MutationState;
 use crate::remote::factory;
 use crate::render::palette;
 use crate::render::sanitize;
 use crate::render::styler::SubStyler;
+use crate::store::promotion::{CancellationDependencies, OrderedRecovery, SkipPromotionRecovery};
 use crate::store::sync::{
     self as store_sync, LogDetailRow, LogError, LogListFilter, LogListRow, MarkSkippedError,
     SkipOutcome,
@@ -236,9 +241,16 @@ fn skip_error(err: &MarkSkippedError) -> Error {
         MarkSkippedError::MutationNotFound(seq) => {
             CommandError::failure(format_args!("Mutation {seq} not found"))
         }
-        MarkSkippedError::CannotSkipPromotion(seq) => CommandError::failure(format_args!(
-            "Mutation {seq} is a Promotion; skipping it would leave every Mutation queued behind it with no backend identity to apply against. Use 'tk promote cancel <id>' to withdraw the whole Promotion Operation."
-        )),
+        MarkSkippedError::CannotSkipPromotion {
+            sequence,
+            state,
+            recovery,
+        } => CommandError::failure(match recovery {
+            Ok(recovery) => skip_promotion_message(*sequence, *state, recovery),
+            Err(error) => format!(
+                "Mutation {sequence} is a Promotion and cannot be skipped. Could not check which Promotion Operation cancellation would withdraw.\n{error}"
+            ),
+        }),
         MarkSkippedError::Transition(_)
         | MarkSkippedError::ReopenMatchedNothing(_)
         | MarkSkippedError::ReopenRefusedByTrigger(_) => CommandError::failure(format_args!(
@@ -249,6 +261,47 @@ fn skip_error(err: &MarkSkippedError) -> Error {
     Error {
         command: "sync --skip",
         error,
+    }
+}
+
+fn skip_promotion_message(
+    sequence: i64,
+    state: MutationState,
+    recovery: &SkipPromotionRecovery,
+) -> String {
+    let unresolved = matches!(
+        state,
+        MutationState::Pending | MutationState::Failed | MutationState::Applying
+    );
+    let headline = format!("Mutation {sequence} is a Promotion and cannot be skipped.");
+    let withdraw_operation = || {
+        format!(
+            "Mutation {sequence} is a Promotion; skipping it would leave every Mutation queued behind it with no backend identity to apply against. Use 'tk promote cancel <id>' to withdraw the whole Promotion Operation."
+        )
+    };
+    match recovery {
+        SkipPromotionRecovery::Historical => format!(
+            "{headline} This Mutation belongs to an earlier Promotion Operation. Inspect it with 'tk sync log {sequence}'."
+        ),
+        SkipPromotionRecovery::Resolved => {
+            format!("{headline} Its Promotion Operation has already resolved.")
+        }
+        SkipPromotionRecovery::MissingOperationId => withdraw_operation(),
+        SkipPromotionRecovery::Cancel {
+            display_id,
+            dependencies,
+        } => match cancellation_dependency_guidance(dependencies) {
+            Some(guidance) if matches!(dependencies, CancellationDependencies::Blocked(_)) => {
+                format!(
+                    "{headline}\n{guidance}\nThen run 'tk promote cancel {display_id}' to withdraw the remaining Promotions in the Operation."
+                )
+            }
+            Some(guidance) => format!("{headline}\n{guidance}"),
+            None if unresolved => withdraw_operation(),
+            None => format!(
+                "{headline} Run 'tk promote cancel {display_id}' to withdraw the remaining Promotions in its Operation."
+            ),
+        },
     }
 }
 
@@ -287,10 +340,19 @@ fn run_sync_error(err: &RunSyncError) -> CommandError {
         }
 
         RunSyncErrorCategory::Direct(error) => CommandError::failure(error),
-        RunSyncErrorCategory::IndeterminateCreation(sequence) => {
-            CommandError::failure(format_args!(
-                "Mutation {sequence} has an indeterminate Backend creation outcome; use 'tk promote reconcile <id> <backend-key>' if the object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked"
-            ))
+        RunSyncErrorCategory::IndeterminateCreation(applying) => {
+            let sequence = applying.sequence;
+            CommandError::failure(match applying_guidance(applying, "<id>") {
+                ApplyingGuidance::Message(guidance) => format!("{applying}\n{guidance}"),
+                ApplyingGuidance::Ordered(OrderedRecovery::ReconcileOrRetry) => format!(
+                    "Mutation {sequence} has an indeterminate Backend creation outcome; use 'tk promote reconcile <id> <backend-key>' if the object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked"
+                ),
+                ApplyingGuidance::Ordered(OrderedRecovery::BlockedByEarlier {
+                    blocker_sequence: earlier,
+                }) => format!(
+                    "Mutation {sequence} has an indeterminate Backend creation outcome. Mutation {earlier} must resolve before this Promotion can be reconciled or retried. Inspect the Promotion with 'tk sync log {sequence}', and use 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked"
+                ),
+            })
         }
         RunSyncErrorCategory::RemoteChanged => CommandError::failure(
             "the configured Remote changed while contacting the Backend; retry 'tk sync'",
@@ -425,8 +487,8 @@ mod tests {
         SkippedRelationships,
     };
     use crate::store::testing::{
-        FixtureItem, FixtureMutation, FixtureRemote, TmpStore, insert_fixture_item,
-        insert_fixture_mutation, insert_fixture_remote, state_of,
+        FixtureItem, FixtureMutation, FixtureRemote, TmpStore, commit_promotion, insert_dependency,
+        insert_fixture_item, insert_fixture_mutation, insert_fixture_remote, state_of,
     };
     use rusqlite::Connection;
 
@@ -1102,6 +1164,111 @@ mod tests {
     }
 
     #[test]
+    fn sync_skip_guidance_keeps_cancellation_in_the_selected_operation() {
+        let store = TmpStore::new("repo");
+        let mut conn = seed_store(&store);
+        insert_fixture_item(
+            &conn,
+            FixtureItem {
+                id: "epic",
+                display: "gh-9",
+                title: "Promoted Epic",
+                item_class: "epic",
+                ticket_kind: None,
+                priority: None,
+                origin: "backend",
+                backend_kind: Some("github"),
+                backend_key: Some("https://github.com/o/r/issues/9"),
+                created_seq: 1,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        insert_fixture_item(
+            &conn,
+            FixtureItem {
+                id: "child",
+                display: "tk-1",
+                title: "Pending child",
+                container_id: Some("epic"),
+                created_seq: 2,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        insert_fixture_mutation(
+            &conn,
+            FixtureMutation {
+                sequence: 1,
+                item_class: ItemClass::Epic,
+                state: MutationState::Applied,
+                promotion_operation_id: Some("op-1"),
+                ..FixtureMutation::new(MutationType::PromoteEpic, "epic")
+            },
+        )
+        .unwrap();
+        insert_fixture_mutation(
+            &conn,
+            FixtureMutation {
+                sequence: 2,
+                payload_json: r#"{"title":"Pending child","body":"","backend_kind":"github"}"#,
+                promotion_operation_id: Some("op-1"),
+                ..FixtureMutation::new(MutationType::PromoteTicket, "child")
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "update sequences set value = 2 where name = 'mutation_seq'",
+            [],
+        )
+        .unwrap();
+        insert_dependency(&conn, "child", "epic").unwrap();
+
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        for (args, exit, stderr) in [
+            (
+                &["sync", "--skip", "1"][..],
+                Exit::Failure,
+                "tk sync --skip: Mutation 1 is a Promotion and cannot be skipped.\n\
+                 Remove these Dependencies before cancelling the Promotion Operation.\n  \
+                 tk unblock gh-9 tk-1\n\
+                 Then run 'tk promote cancel gh-9' to withdraw the remaining Promotions in the Operation.\n",
+            ),
+            (&["unblock", "gh-9", "tk-1"], Exit::Ok, ""),
+            (
+                &["sync", "--skip", "1"],
+                Exit::Failure,
+                "tk sync --skip: Mutation 1 is a Promotion and cannot be skipped. Run 'tk promote cancel gh-9' to withdraw the remaining Promotions in its Operation.\n",
+            ),
+            (&["promote", "cancel", "gh-9"], Exit::Ok, ""),
+            (
+                &["sync", "--skip", "1"],
+                Exit::Failure,
+                "tk sync --skip: Mutation 1 is a Promotion and cannot be skipped. Its Promotion Operation has already resolved.\n",
+            ),
+        ] {
+            h.stderr.clear();
+            expect_git(&h, &store);
+            assert_eq!(run(h.deps(), args), exit, "{}", h.err());
+            assert_eq!(h.err(), stderr);
+        }
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Applied);
+        assert_eq!(state_of(&conn, 2).unwrap(), MutationState::Cancelled);
+
+        commit_promotion(&mut conn, "child");
+        h.stderr.clear();
+        expect_git(&h, &store);
+        assert_eq!(run(h.deps(), &["sync", "--skip", "2"]), Exit::Failure);
+        assert_eq!(
+            h.err(),
+            "tk sync --skip: Mutation 2 is a Promotion and cannot be skipped. This Mutation belongs to an earlier Promotion Operation. Inspect it with 'tk sync log 2'.\n"
+        );
+        assert_eq!(state_of(&conn, 4).unwrap(), MutationState::Pending);
+        h.runner.assert_all_consumed();
+    }
+
+    #[test]
     fn sync_skip_storage_failure_keeps_the_sync_frame() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
@@ -1575,11 +1742,17 @@ mod tests {
     fn run_sync_error_blocks_retry_after_indeterminate_creation() {
         let mut stderr = Vec::new();
 
-        run_sync_error(&RunSyncError::ApplyingMutation(7)).render(
-            &mut stderr,
-            COMMAND,
-            Styler::plain().for_stderr(),
-        );
+        run_sync_error(&RunSyncError::ApplyingMutation(
+            crate::store::promotion::ApplyingPromotion {
+                sequence: 7,
+                recovery: Ok(crate::store::promotion::ApplyingRecovery {
+                    ordered: OrderedRecovery::ReconcileOrRetry,
+                    cancellation:
+                        crate::store::promotion::CancellationDependencies::NoKnownBlockers,
+                }),
+            },
+        ))
+        .render(&mut stderr, COMMAND, Styler::plain().for_stderr());
 
         assert_eq!(
             String::from_utf8(stderr).unwrap(),

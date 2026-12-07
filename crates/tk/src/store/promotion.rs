@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use rand::Rng;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use thiserror::Error;
 
 use crate::domain::backend_binding::BackendBinding;
@@ -515,36 +515,7 @@ pub fn recoverable_promotion(
     conn: &Connection,
     item_id: &str,
 ) -> Result<RecoveryPromotion, RecoveryPromotionError> {
-    let mut stmt = conn.prepare(
-        "select m.sequence, m.state, m.mutation_type, m.item_class, m.payload_json, \
-                m.promotion_operation_id, i.display_value, i.ticket_kind \
-           from mutations m join items i on i.id = m.item_id \
-          where m.item_id = ?1 and m.mutation_type in ('promote_ticket', 'promote_epic') \
-            and m.state in ('pending', 'failed', 'applying') \
-          order by m.sequence",
-    )?;
-    let rows = stmt
-        .query_map(params![item_id], |r| {
-            Ok(RecoveryPromotionRow {
-                sequence: r.get(0)?,
-                state: r.get(1)?,
-                mutation_type: r.get(2)?,
-                item_class: r.get(3)?,
-                payload_json: r.get(4)?,
-                operation_id: r.get(5)?,
-                display: r.get(6)?,
-                ticket_kind: r.get(7)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if rows.len() > 1 {
-        return Err(RecoveryPromotionError::MultipleNonterminalPromotions {
-            item_id: item_id.into(),
-            first: rows[0].sequence,
-            second: rows[1].sequence,
-        });
-    }
-    let Some(row) = rows.into_iter().next() else {
+    let Some(row) = nonterminal_promotion(conn, item_id)? else {
         let terminal = conn
             .query_row(
                 "select sequence, state from mutations where item_id = ?1 \
@@ -599,6 +570,42 @@ pub fn recoverable_promotion(
         ticket_kind: row.ticket_kind,
         operation_id,
     })
+}
+
+fn nonterminal_promotion(
+    conn: &Connection,
+    item_id: &str,
+) -> Result<Option<RecoveryPromotionRow>, RecoveryPromotionError> {
+    let mut stmt = conn.prepare(
+        "select m.sequence, m.state, m.mutation_type, m.item_class, m.payload_json, \
+                m.promotion_operation_id, i.display_value, i.ticket_kind \
+           from mutations m join items i on i.id = m.item_id \
+          where m.item_id = ?1 and m.mutation_type in ('promote_ticket', 'promote_epic') \
+            and m.state in ('pending', 'failed', 'applying') \
+          order by m.sequence",
+    )?;
+    let rows = stmt
+        .query_map(params![item_id], |r| {
+            Ok(RecoveryPromotionRow {
+                sequence: r.get(0)?,
+                state: r.get(1)?,
+                mutation_type: r.get(2)?,
+                item_class: r.get(3)?,
+                payload_json: r.get(4)?,
+                operation_id: r.get(5)?,
+                display: r.get(6)?,
+                ticket_kind: r.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.len() > 1 {
+        return Err(RecoveryPromotionError::MultipleNonterminalPromotions {
+            item_id: item_id.into(),
+            first: rows[0].sequence,
+            second: rows[1].sequence,
+        });
+    }
+    Ok(rows.into_iter().next())
 }
 
 /// Capture every nonterminal Promotion before a recovery workflow runs nested
@@ -763,20 +770,139 @@ pub fn ensure_no_earlier_nonterminal(
     conn: &Connection,
     sequence: i64,
 ) -> Result<(), RecoveryPromotionError> {
-    let earlier = conn
-        .query_row(
-            "select sequence, state from mutations where sequence < ?1 \
-          and state in ('pending', 'failed', 'applying') order by sequence limit 1",
-            params![sequence],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, MutationState>(1)?)),
-        )
-        .optional()?;
-    match earlier {
+    match earlier_nonterminal(conn, sequence)? {
         Some((sequence, state)) => {
             Err(RecoveryPromotionError::EarlierNonterminal { sequence, state })
         }
         None => Ok(()),
     }
+}
+
+#[derive(Debug, Error)]
+#[error("Mutation {sequence} has an indeterminate Backend creation outcome")]
+pub struct ApplyingPromotion {
+    pub sequence: i64,
+    pub recovery: Result<ApplyingRecovery, Box<rusqlite::Error>>,
+}
+
+#[derive(Debug)]
+pub struct ApplyingRecovery {
+    pub ordered: OrderedRecovery,
+    pub cancellation: CancellationDependencies,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum OrderedRecovery {
+    ReconcileOrRetry,
+    BlockedByEarlier { blocker_sequence: i64 },
+}
+
+impl ApplyingPromotion {
+    /// The caller has already established that this Promotion is applying.
+    /// Keep its sequence even if the reads for recovery guidance fail.
+    pub fn read_recovery(conn: &Connection, sequence: i64) -> Self {
+        let recovery = if conn.is_autocommit() {
+            // Local Dependency edits can commit while the Remote workflow lock
+            // is held. All edge and Binding reads must see the same graph.
+            conn.unchecked_transaction()
+                .and_then(|tx| applying_recovery(&tx, sequence))
+        } else {
+            applying_recovery(conn, sequence)
+        };
+        Self {
+            sequence,
+            recovery: recovery.map_err(Box::new),
+        }
+    }
+
+    /// Read the creation that prevents Pull and Apply from starting.
+    pub fn blocking_sync(conn: &Connection) -> rusqlite::Result<Option<Self>> {
+        Ok(applying_sequence(conn)?.map(|sequence| Self::read_recovery(conn, sequence)))
+    }
+}
+
+fn applying_recovery(conn: &Connection, sequence: i64) -> rusqlite::Result<ApplyingRecovery> {
+    let ordered = match earlier_nonterminal(conn, sequence)? {
+        Some((blocker_sequence, _)) => OrderedRecovery::BlockedByEarlier { blocker_sequence },
+        None => OrderedRecovery::ReconcileOrRetry,
+    };
+    Ok(ApplyingRecovery {
+        ordered,
+        cancellation: CancellationDependencies::for_mutation(conn, sequence),
+    })
+}
+
+#[derive(Debug)]
+pub struct UnresolvedPromotion {
+    pub display_id: String,
+    pub recovery: PromotionRecovery,
+}
+
+#[derive(Debug)]
+pub enum PromotionRecovery {
+    AwaitingSync {
+        sequence: i64,
+        sync_blocker: Option<i64>,
+        cancellation: CancellationDependencies,
+    },
+    Indeterminate(ApplyingPromotion),
+}
+
+/// Read the first unresolved Promotion in the Operation.
+pub fn unresolved_promotion_in_operation(
+    tx: &Transaction<'_>,
+    operation_id: &str,
+) -> rusqlite::Result<Option<UnresolvedPromotion>> {
+    let row = tx
+        .query_row(
+            "select m.sequence, m.state, i.display_value \
+           from mutations m join items i on i.id = m.item_id \
+          where m.promotion_operation_id = ?1 \
+            and m.mutation_type in ('promote_ticket', 'promote_epic') \
+            and m.state in ('pending', 'failed', 'applying') \
+          order by m.sequence asc limit 1",
+            params![operation_id],
+            |r| Ok((r.get(0)?, r.get::<_, MutationState>(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(sequence, state, display_id)| {
+        let recovery = if state == MutationState::Applying {
+            PromotionRecovery::Indeterminate(ApplyingPromotion::read_recovery(tx, sequence))
+        } else {
+            PromotionRecovery::AwaitingSync {
+                sequence,
+                sync_blocker: applying_sequence(tx)?,
+                cancellation: CancellationDependencies::for_operation(tx, operation_id),
+            }
+        };
+        Ok(UnresolvedPromotion {
+            display_id,
+            recovery,
+        })
+    })
+    .transpose()
+}
+
+fn applying_sequence(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "select sequence from mutations where state = 'applying' order by sequence limit 1",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn earlier_nonterminal(
+    conn: &Connection,
+    sequence: i64,
+) -> rusqlite::Result<Option<(i64, MutationState)>> {
+    conn.query_row(
+        "select sequence, state from mutations where sequence < ?1 \
+          and state in ('pending', 'failed', 'applying') order by sequence limit 1",
+        params![sequence],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 /// Ownership survives Detach. Check Former Backend Identities as well as
@@ -918,6 +1044,107 @@ pub struct UnrepresentableDependency {
     pub rejection: DependencyRejection,
 }
 
+/// The Dependency check for withdrawing a Promotion Operation.
+#[derive(Debug)]
+pub enum CancellationDependencies {
+    NoKnownBlockers,
+    Blocked(Vec<UnrepresentableDependency>),
+    CheckFailed(Box<CancelPromotionError>),
+}
+
+impl CancellationDependencies {
+    pub(super) fn for_mutation(conn: &Connection, sequence: i64) -> Self {
+        Self::from_operation(
+            conn,
+            conn.query_row(
+                "select promotion_operation_id from mutations where sequence = ?1 \
+                  and state in ('pending', 'failed', 'applying')",
+                [sequence],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(CancelPromotionError::from),
+        )
+    }
+
+    pub fn for_pending_promotion(conn: &Connection, item_id: &str) -> Self {
+        Self::from_operation(
+            conn,
+            nonterminal_promotion(conn, item_id)
+                .map(|row| row.and_then(|row| row.operation_id))
+                .map_err(CancelPromotionError::from),
+        )
+    }
+
+    fn from_operation(
+        conn: &Connection,
+        operation: Result<Option<String>, CancelPromotionError>,
+    ) -> Self {
+        match operation {
+            Ok(Some(operation)) => Self::for_operation(conn, &operation),
+            Ok(None) => Self::NoKnownBlockers,
+            Err(error) => Self::CheckFailed(Box::new(error)),
+        }
+    }
+
+    fn for_operation(conn: &Connection, operation: &str) -> Self {
+        match operation_promotions(conn, operation) {
+            Ok(promotions) => Self::for_withdrawn_items(conn, &promotions.withdrawn_item_ids()),
+            Err(error) => Self::CheckFailed(Box::new(error.into())),
+        }
+    }
+
+    fn for_withdrawn_items(conn: &Connection, items: &BTreeSet<String>) -> Self {
+        match cancellation_dependencies(conn, items) {
+            Ok(blockers) if blockers.is_empty() => Self::NoKnownBlockers,
+            Ok(blockers) => Self::Blocked(blockers),
+            Err(error) => Self::CheckFailed(Box::new(error.into())),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SkipPromotionRecovery {
+    Cancel {
+        display_id: String,
+        dependencies: CancellationDependencies,
+    },
+    Historical,
+    Resolved,
+    MissingOperationId,
+}
+
+/// Check the Operation named by the Mutation. Cancellation takes an Item ID,
+/// which may name a newer Promotion Operation.
+pub(super) fn skip_promotion_recovery(
+    tx: &Transaction<'_>,
+    sequence: i64,
+    item_id: &str,
+) -> Result<SkipPromotionRecovery, CancelPromotionError> {
+    let operation = tx.query_row(
+        "select promotion_operation_id from mutations where sequence = ?1",
+        [sequence],
+        |r| r.get::<_, Option<String>>(0),
+    )?;
+    let Some(operation) = operation else {
+        return Ok(SkipPromotionRecovery::MissingOperationId);
+    };
+    if cancellable_operation_id(tx, item_id)? != operation {
+        return Ok(SkipPromotionRecovery::Historical);
+    }
+
+    let promotions = operation_promotions(tx, &operation)?;
+    let withdrawn_items = promotions.withdrawn_item_ids();
+    if withdrawn_items.is_empty() {
+        return Ok(SkipPromotionRecovery::Resolved);
+    }
+    Ok(SkipPromotionRecovery::Cancel {
+        display_id: current_display_id(tx, item_id)?,
+        dependencies: CancellationDependencies::for_withdrawn_items(tx, &withdrawn_items),
+    })
+}
+
 /// Errors returned by [`cancel_promotion`].
 #[derive(Debug, Error)]
 pub enum CancelPromotionError {
@@ -985,36 +1212,19 @@ pub fn cancel_promotion(
     let tx = crate::store::write_transaction(conn)?;
     let operation_id = cancellable_operation_id(&tx, item_id)?;
     let promotions = operation_promotions(&tx, &operation_id)?;
-    let mut cancelled_promotions = Vec::new();
-    let mut abandoned_promotions = Vec::new();
-    let mut applied_promotions = Vec::new();
-    for promotion in promotions {
-        match promotion.state {
-            MutationState::Pending | MutationState::Failed => {
-                cancelled_promotions.push(promotion);
-            }
-            MutationState::Applying => abandoned_promotions.push(promotion),
-            MutationState::Applied => applied_promotions.push(promotion),
-            // A Promotion cannot be `skipped` (the `mutations` CHECK), and a
-            // `cancelled` or `abandoned` one is already withdrawn by an earlier
-            // invocation.
-            MutationState::Skipped | MutationState::Cancelled | MutationState::Abandoned => {}
-        }
-    }
-
-    if cancelled_promotions.is_empty() && abandoned_promotions.is_empty() {
+    let withdrawn_items = promotions.withdrawn_item_ids();
+    if withdrawn_items.is_empty() {
         return Err(CancelPromotionError::NothingToWithdraw(operation_id));
     }
-
-    // Every withdrawn Promotion's item loses its prospective identity, whatever
-    // state the withdrawal reaches, so the Dependency and collateral queries
-    // judge against one set.
-    let cancelled_items: BTreeSet<String> = cancelled_promotions
-        .iter()
-        .chain(&abandoned_promotions)
-        .map(|promotion| promotion.item_id.clone())
-        .collect();
-    ensure_dependencies_representable(&tx, &cancelled_items)?;
+    let blockers = cancellation_dependencies(&tx, &withdrawn_items)?;
+    if !blockers.is_empty() {
+        return Err(CancelPromotionError::UnrepresentableDependencies(blockers));
+    }
+    let OperationPromotions {
+        cancelled: cancelled_promotions,
+        abandoned: abandoned_promotions,
+        applied: applied_promotions,
+    } = promotions;
 
     for promotion in &cancelled_promotions {
         mutations::transition(
@@ -1040,7 +1250,7 @@ pub fn cancel_promotion(
             },
         )?;
     }
-    let withdrawn = withdrawn_mutations(&tx, &cancelled_items)?;
+    let withdrawn = withdrawn_mutations(&tx, &withdrawn_items)?;
     let mut reported = Vec::with_capacity(withdrawn.len());
     for row in &withdrawn {
         mutations::transition(
@@ -1054,7 +1264,7 @@ pub fn cancel_promotion(
             },
         )?;
         reported.push(WithdrawnMutation {
-            target_cancelled: cancelled_items.contains(&row.item_id),
+            target_cancelled: withdrawn_items.contains(&row.item_id),
             sequence: row.sequence,
             mutation_type: row.mutation_type,
             target_display_id: current_display_id(&tx, &row.item_id)?,
@@ -1101,7 +1311,6 @@ fn cancellable_operation_id(
 
 /// One Promotion of the operation being cancelled, with the state and Item
 /// identity the decision needs.
-#[derive(Debug, Clone)]
 struct OperationPromotion {
     sequence: i64,
     state: MutationState,
@@ -1120,10 +1329,27 @@ impl From<OperationPromotion> for ReportedPromotion {
     }
 }
 
+#[derive(Default)]
+struct OperationPromotions {
+    cancelled: Vec<OperationPromotion>,
+    abandoned: Vec<OperationPromotion>,
+    applied: Vec<OperationPromotion>,
+}
+
+impl OperationPromotions {
+    fn withdrawn_item_ids(&self) -> BTreeSet<String> {
+        self.cancelled
+            .iter()
+            .chain(&self.abandoned)
+            .map(|promotion| promotion.item_id.clone())
+            .collect()
+    }
+}
+
 fn operation_promotions(
     conn: &Connection,
     operation_id: &str,
-) -> rusqlite::Result<Vec<OperationPromotion>> {
+) -> rusqlite::Result<OperationPromotions> {
     let mut stmt = conn.prepare(
         "select m.sequence, m.state, m.item_id, i.display_value, m.item_class \
            from mutations m join items i on i.id = m.item_id \
@@ -1131,7 +1357,7 @@ fn operation_promotions(
             and m.mutation_type in ('promote_ticket', 'promote_epic') \
           order by m.sequence asc",
     )?;
-    stmt.query_map(params![operation_id], |r| {
+    let rows = stmt.query_map(params![operation_id], |r| {
         Ok(OperationPromotion {
             sequence: r.get(0)?,
             state: r.get(1)?,
@@ -1139,12 +1365,23 @@ fn operation_promotions(
             display_id: r.get(3)?,
             item_class: r.get(4)?,
         })
-    })?
-    .collect()
+    })?;
+    let mut promotions = OperationPromotions::default();
+    for row in rows {
+        let promotion = row?;
+        match promotion.state {
+            MutationState::Pending | MutationState::Failed => promotions.cancelled.push(promotion),
+            MutationState::Applying => promotions.abandoned.push(promotion),
+            MutationState::Applied => promotions.applied.push(promotion),
+            // The schema forbids skipping a Promotion.
+            MutationState::Skipped | MutationState::Cancelled | MutationState::Abandoned => {}
+        }
+    }
+    Ok(promotions)
 }
 
 /// The collateral of a withdrawal: every candidate Mutation that cannot
-/// resolve once `cancelled_items` lose their prospective Backend identity, in
+/// resolve once `withdrawn_items` lose their prospective Backend identity, in
 /// Mutation Sequence order.
 ///
 /// One hop and never transitive: only the cancelled items lose an identity, so
@@ -1154,7 +1391,7 @@ fn operation_promotions(
 /// guessing whether the row addresses a cancelled item.
 fn withdrawn_mutations(
     conn: &Connection,
-    cancelled_items: &BTreeSet<String>,
+    withdrawn_items: &BTreeSet<String>,
 ) -> Result<Vec<mutations::WithdrawalCandidate>, CancelPromotionError> {
     let mut out = Vec::new();
     for candidate in mutations::withdrawal_candidates(conn)? {
@@ -1164,8 +1401,8 @@ fn withdrawn_mutations(
                 source,
             }
         })?;
-        let withdrawn = cancelled_items.contains(&candidate.item_id)
-            || counterpart.is_some_and(|id| cancelled_items.contains(&id));
+        let withdrawn = withdrawn_items.contains(&candidate.item_id)
+            || counterpart.is_some_and(|id| withdrawn_items.contains(&id));
         if withdrawn {
             out.push(candidate);
         }
@@ -1173,24 +1410,18 @@ fn withdrawn_mutations(
     Ok(out)
 }
 
-/// Refuse a withdrawal that would leave a Dependency the Backend graph cannot
-/// represent.
-///
-/// Cancellation is the third caller of ADR-0035's Dependency classification,
-/// judging each affected edge against the Backend Binding the withdrawal will
-/// produce exactly as Promotion preflight judges against the Binding a
-/// Promotion will produce. Containment degrades to local instead, as
-/// ADR-0035 already decided.
-fn ensure_dependencies_representable(
+/// Apply ADR-0035's Dependency rules to the Backend Bindings that would
+/// remain after withdrawal.
+fn cancellation_dependencies(
     conn: &Connection,
-    cancelled_items: &BTreeSet<String>,
-) -> Result<(), CancelPromotionError> {
+    withdrawn_items: &BTreeSet<String>,
+) -> Result<Vec<UnrepresentableDependency>, mutations::BackendBindingError> {
     let mut stmt = conn.prepare(
         "select blocked_id, blocking_id from dependencies \
           where blocked_id = ?1 or blocking_id = ?1",
     )?;
     let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
-    for item_id in cancelled_items {
+    for item_id in withdrawn_items {
         for edge in stmt.query_map(params![item_id], |r| Ok((r.get(0)?, r.get(1)?)))? {
             edges.insert(edge?);
         }
@@ -1203,8 +1434,8 @@ fn ensure_dependencies_representable(
     // this path rendering the wrong remedy.
     let mut rejected = Vec::new();
     for (blocked_id, blocking_id) in edges {
-        let blocked = post_cancellation_binding(conn, &blocked_id, cancelled_items)?;
-        let blocking = post_cancellation_binding(conn, &blocking_id, cancelled_items)?;
+        let blocked = post_cancellation_binding(conn, &blocked_id, withdrawn_items)?;
+        let blocking = post_cancellation_binding(conn, &blocking_id, withdrawn_items)?;
         if let DependencyClassification::Rejected(rejection) =
             dependency_rule::classify(&blocked, &blocking)
         {
@@ -1215,26 +1446,19 @@ fn ensure_dependencies_representable(
             });
         }
     }
-    if rejected.is_empty() {
-        return Ok(());
-    }
-    Err(CancelPromotionError::UnrepresentableDependencies(rejected))
+    Ok(rejected)
 }
 
 /// The Backend Binding `item_id` will have once the withdrawal commits.
-///
-/// A cancelled item is Local: its only Promotion is in the withdrawn set. Every
-/// other item keeps the Binding it has now, because a Promotion joins the
-/// withdrawn set only through its own item.
 fn post_cancellation_binding(
     conn: &Connection,
     item_id: &str,
-    cancelled_items: &BTreeSet<String>,
-) -> Result<BackendBinding, CancelPromotionError> {
-    if cancelled_items.contains(item_id) {
+    withdrawn_items: &BTreeSet<String>,
+) -> Result<BackendBinding, mutations::BackendBindingError> {
+    if withdrawn_items.contains(item_id) {
         return Ok(BackendBinding::Local);
     }
-    Ok(mutations::resolve_backend_binding(conn, item_id)?)
+    mutations::resolve_backend_binding(conn, item_id)
 }
 
 /// A Promotion withdrawn while its Backend creation outcome was unobserved, so
@@ -1331,11 +1555,12 @@ mod tests {
     use crate::store::migrations;
     use crate::store::repository::resolve_item_ref;
     use crate::store::testing::{
-        FixtureItem, FixtureMutation, apply_promotion_receipt, insert_dependency,
-        insert_fixture_item, insert_fixture_mutation, mutation_count, state_of,
+        FixtureItem, FixtureMutation, TmpStore, apply_promotion_receipt, insert_dependency,
+        insert_fixture_item, insert_fixture_mutation, mutation_count, seed_store, state_of,
     };
     use rand::SeedableRng;
     use rand::rngs::StdRng;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
     const NOW: &str = "2026-06-01T00:00:00Z";
 
@@ -1992,6 +2217,120 @@ mod tests {
         )
         .unwrap();
         seed_mutation(conn, 1, "backend", state, None);
+    }
+
+    #[test]
+    fn cancellation_preflight_uses_one_snapshot() {
+        let store = TmpStore::new("repo");
+        let reader = seed_store(&store);
+        reader.pragma_update(None, "journal_mode", "wal").unwrap();
+        seed_recovery(
+            &reader,
+            "first",
+            "tk-1",
+            7,
+            MutationState::Applying,
+            ItemClass::Ticket,
+            Some("op-1"),
+        );
+        seed_recovery(
+            &reader,
+            "second",
+            "tk-2",
+            8,
+            MutationState::Pending,
+            ItemClass::Ticket,
+            Some("op-1"),
+        );
+        insert_fixture_item(
+            &reader,
+            FixtureItem {
+                id: "backend",
+                display: "gh-9",
+                title: "Blocked Backend Ticket",
+                origin: "backend",
+                backend_kind: Some("github"),
+                backend_key: Some("https://github.com/o/r/issues/9"),
+                created_seq: 1,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        insert_dependency(&reader, "second", "backend").unwrap();
+
+        let mut writer = Some(Connection::open(store.db_path()).unwrap());
+        // A writer commits just before the Dependency read. The check must
+        // still use the snapshot it already opened.
+        reader.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(context.action, AuthAction::Read { table_name: "dependencies", .. })
+                && let Some(mut writer) = writer.take()
+            {
+                let tx = crate::store::write_transaction(&mut writer).unwrap();
+                insert_dependency(&tx, "first", "backend").unwrap();
+                tx.execute(
+                    "delete from dependencies where blocked_id = 'backend' and blocking_id = 'second'",
+                    [],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+            }
+            Authorization::Allow
+        }));
+
+        let blocker = |conn: &Connection| {
+            let applying = ApplyingPromotion::blocking_sync(conn).unwrap().unwrap();
+            let CancellationDependencies::Blocked(edges) = applying.recovery.unwrap().cancellation
+            else {
+                panic!("withdrawing the Operation would strand a Dependency");
+            };
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].blocked_display_id, "gh-9");
+            edges.into_iter().next().unwrap().blocking_display_id
+        };
+        assert_eq!(blocker(&reader), "tk-2");
+        assert_eq!(
+            blocker(&reader),
+            "tk-1",
+            "the next read must see the moved edge"
+        );
+    }
+
+    #[test]
+    fn applying_sequence_survives_failed_recovery_read() {
+        let conn = open_seeded();
+        seed_recovery(
+            &conn,
+            "t1",
+            "tk-1",
+            7,
+            MutationState::Applying,
+            ItemClass::Ticket,
+            Some("op-1"),
+        );
+
+        let mut selects = 0;
+        conn.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(context.action, AuthAction::Select) {
+                selects += 1;
+                // Fail the order check after Sync finds the applying Mutation.
+                // Sync must still report that Mutation Sequence.
+                if selects == 2 {
+                    return Authorization::Deny;
+                }
+            }
+            Authorization::Allow
+        }));
+
+        let applying = ApplyingPromotion::blocking_sync(&conn).unwrap().unwrap();
+        assert_eq!(applying.sequence, 7);
+        assert_eq!(
+            applying.recovery.unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::AuthorizationForStatementDenied)
+        );
+        assert!(
+            conn.is_autocommit(),
+            "the failed read must release its snapshot"
+        );
     }
 
     #[test]

@@ -3,9 +3,13 @@
 use clap::{Args as ClapArgs, Subcommand};
 
 use crate::cli::{CommandError, Deps, Exit};
+use crate::commands::promote::{
+    ApplyingGuidance, applying_guidance, cancellation_dependency_guidance,
+};
 use crate::commands::resolver;
 use crate::domain::backend_kind::BackendKind;
 use crate::domain::jira_remote::JiraRemote;
+use crate::store::promotion::OrderedRecovery;
 use crate::store::sync::{
     self as store_sync, BackendCohortError, ClearRemoteError, ReadRemoteError, RemoteConfig,
     SetRemoteError, SetRemoteOutcome,
@@ -116,6 +120,39 @@ fn run_clear(deps: &mut Deps<'_>) -> Result<Exit, CommandError> {
             Ok(Exit::Ok)
         }
         Err(ClearRemoteError::Storage(err)) => Err(resolver::storage_error(&err)),
+        Err(ClearRemoteError::ApplyingMutation(applying)) => {
+            let sequence = applying.sequence;
+            Err(CommandError::failure(
+                match applying_guidance(&applying, "<id>") {
+                    ApplyingGuidance::Message(guidance) => {
+                        format!("{applying}; resolve it before clearing the Remote\n{guidance}")
+                    }
+                    ApplyingGuidance::Ordered(OrderedRecovery::ReconcileOrRetry) => format!(
+                        "Mutation {sequence} has an indeterminate Backend creation outcome; resolve it before clearing the Remote. Run 'tk promote reconcile <id> <backend-key>' if the Backend object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked"
+                    ),
+                    ApplyingGuidance::Ordered(OrderedRecovery::BlockedByEarlier {
+                        blocker_sequence: earlier,
+                    }) => format!(
+                        "Mutation {sequence} has an indeterminate Backend creation outcome; resolve it before clearing the Remote. Mutation {earlier} must resolve before this Promotion can be reconciled or retried. Inspect the Promotion with 'tk sync log {sequence}', and use 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked"
+                    ),
+                },
+            ))
+        }
+        Err(
+            ref error @ ClearRemoteError::WouldOrphanPromotion {
+                count,
+                promotion,
+                ref cancellation,
+            },
+        ) => {
+            let message = cancellation_dependency_guidance(cancellation).map_or_else(
+                || error.to_string(),
+                |blocked| format!(
+                    "{count} pending or failed Mutation(s) would be orphaned, including Promotion Mutation {promotion}; resolve them before clearing the Remote.\n{blocked}"
+                ),
+            );
+            Err(CommandError::failure(message))
+        }
         Err(other) => Err(CommandError::failure(other)),
     }
 }

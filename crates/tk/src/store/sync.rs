@@ -44,7 +44,10 @@ use crate::domain::selection_state::SelectionState;
 use crate::domain::status::ItemStatus;
 use crate::domain::ticket_kind::TicketKind;
 use crate::domain::work_state::WorkState;
-use crate::store::promotion::ReadGraphError;
+use crate::store::promotion::{
+    ApplyingPromotion, CancelPromotionError, CancellationDependencies, ReadGraphError,
+    SkipPromotionRecovery, skip_promotion_recovery,
+};
 use crate::store::repository::containment::{self, ContainmentError};
 use crate::store::repository::create::generate_internal_id;
 use crate::store::repository::dependency::{self, DependencyEdge};
@@ -94,8 +97,8 @@ pub enum AdoptStoreError {
     },
     #[error(transparent)]
     BackendCohort(#[from] BackendCohortError),
-    #[error("Mutation {0} has an indeterminate Backend creation outcome")]
-    ApplyingMutation(i64),
+    #[error(transparent)]
+    ApplyingMutation(ApplyingPromotion),
     #[error("{0} is a Backend Epic, not a Ticket")]
     BackendItemIsEpic(String),
     #[error("{0} is a Backend Epic; only an exact Former Backend Identity can be re-adopted")]
@@ -120,6 +123,7 @@ pub enum AdoptStoreError {
     ReadoptPendingPromotion {
         backend_display_id: String,
         local_display_id: String,
+        cancellation: CancellationDependencies,
     },
     /// Every ordered relationship finding that stops Re-Adopt before it writes
     /// the restored Binding (ADR-0035, ADR-0047).
@@ -163,8 +167,8 @@ pub enum RefreshStoreError {
     },
     #[error(transparent)]
     BackendCohort(#[from] BackendCohortError),
-    #[error("Mutation {0} has an indeterminate Backend creation outcome")]
-    ApplyingMutation(i64),
+    #[error(transparent)]
+    ApplyingMutation(ApplyingPromotion),
     /// Pull cannot tell which fields or edges an unresolved Mutation shields.
     #[error("mutation {sequence} ({mutation_type}) has malformed payload_json: {source}")]
     PayloadJson {
@@ -424,6 +428,7 @@ fn readopt_backend_item(
             return Err(AdoptStoreError::ReadoptPendingPromotion {
                 backend_display_id: backend_display_id.clone(),
                 local_display_id: display_id,
+                cancellation: CancellationDependencies::for_pending_promotion(conn, item_id),
             });
         }
         BackendBinding::Local => {}
@@ -577,8 +582,8 @@ fn display_claim_error(err: rusqlite::Error, display_id: &str) -> AdoptStoreErro
 
 /// Refuse Adopt before any Backend read while creation certainty is unresolved.
 pub fn ensure_adopt_available(conn: &Connection) -> Result<(), AdoptStoreError> {
-    if let Some(sequence) = applying_mutation_sequence(conn)? {
-        return Err(AdoptStoreError::ApplyingMutation(sequence));
+    if let Some(applying) = ApplyingPromotion::blocking_sync(conn)? {
+        return Err(AdoptStoreError::ApplyingMutation(applying));
     }
     Ok(())
 }
@@ -914,8 +919,8 @@ pub enum PersistMutationOutcomeError {
     /// longer Local. This contradicts the retained Promotion intent.
     #[error("Promotion Mutation {sequence} targets non-Local Item {item_id}")]
     TargetNotLocal { sequence: i64, item_id: String },
-    #[error("Mutation {0} has an indeterminate Backend creation outcome")]
-    ApplyingMutation(i64),
+    #[error(transparent)]
+    ApplyingMutation(ApplyingPromotion),
     /// The Store API does not match the row's Mutation Type.
     #[error("mutation {sequence} of type {mutation_type} cannot carry this receipt")]
     OperationShapeMismatch {
@@ -958,7 +963,7 @@ pub fn persist_edit_outcome(
     now: &str,
 ) -> Result<(), PersistMutationOutcomeError> {
     let tx = crate::store::write_transaction(conn)?;
-    if let Some(applying) = applying_mutation_sequence(&tx)? {
+    if let Some(applying) = ApplyingPromotion::blocking_sync(&tx)? {
         return Err(PersistMutationOutcomeError::ApplyingMutation(applying));
     }
     let (prior, mutation_type) = applicable_outcome_row(&tx, sequence)?;
@@ -1059,7 +1064,7 @@ pub fn begin_create(
     now: &str,
 ) -> Result<(), PersistMutationOutcomeError> {
     let tx = crate::store::write_transaction(conn)?;
-    if let Some(applying) = applying_mutation_sequence(&tx)? {
+    if let Some(applying) = ApplyingPromotion::blocking_sync(&tx)? {
         return Err(PersistMutationOutcomeError::ApplyingMutation(applying));
     }
     let row: Option<(MutationState, MutationType, Origin, String)> = tx
@@ -1157,16 +1162,6 @@ fn persist_applying_failure(
     )
 }
 
-/// Return the sequence of the globally blocking `applying` Mutation, if any.
-pub fn applying_mutation_sequence(conn: &Connection) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "select sequence from mutations where state = 'applying' order by sequence limit 1",
-        [],
-        |r| r.get(0),
-    )
-    .optional()
-}
-
 /// The Mutation Log fields a diagnostic names: which Mutation, what state, and
 /// the Item it targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1227,17 +1222,15 @@ pub enum MarkSkippedError {
     /// curation tool for Mutations the backend has already rejected.
     #[error("mutation {0} is not in the failed state")]
     MutationNotFailed(i64),
-    /// The matched row's Mutation Type is `promote_ticket` / `promote_epic`.
-    /// Every Mutation the same Promotion Operation queued behind it targets,
-    /// or names as a counterpart, an Item whose backend identity only this
-    /// Promotion's receipt would assign (ADR-0036 Pending Promotion);
-    /// skipping it would leave those Mutations with no key to apply against.
-    ///
-    /// Withdrawing a Promotion is operation-wide and spans those Mutations, so
-    /// it is Promotion Cancellation's job, not Sync Skip's (ADR-0039). The
-    /// refusal names the command that does it.
-    #[error("mutation {0} is a Promotion and cannot be skipped")]
-    CannotSkipPromotion(i64),
+    /// Skipping a Promotion could strand Mutations that need its Backend
+    /// identity. Check whether Cancellation can withdraw the Operation
+    /// named by the selected Mutation (ADR-0039).
+    #[error("mutation {sequence} is a Promotion and cannot be skipped")]
+    CannotSkipPromotion {
+        sequence: i64,
+        state: MutationState,
+        recovery: Result<SkipPromotionRecovery, Box<CancelPromotionError>>,
+    },
     /// The ADR-0046 reopen matched no row. `close_item` never appends a
     /// closing Mutation until its own transaction has already landed `done`,
     /// so a `failed` `set_item_status` row targeting `done` implies its Item
@@ -1300,12 +1293,14 @@ pub fn mark_mutation_skipped(
         .optional()?;
     let (prior, mutation_type, target_status, item_id) =
         row.ok_or(MarkSkippedError::MutationNotFound(sequence))?;
-    // Ahead of the state gate on purpose: migration 010's CHECK makes
-    // `applying` and `abandoned` Promotion-only, so asking the Mutation Type
-    // first is what gets such a row the refusal that names `tk promote
-    // cancel`, not the blunter "not failed" one.
+    // Check the type first. An applied Promotion can still name an
+    // Operation with Promotions left to cancel.
     if mutation_type.is_promotion() {
-        return Err(MarkSkippedError::CannotSkipPromotion(sequence));
+        return Err(MarkSkippedError::CannotSkipPromotion {
+            sequence,
+            state: prior,
+            recovery: skip_promotion_recovery(&tx, sequence, &item_id).map_err(Box::new),
+        });
     }
     // Exhaustive by name, like the Mutation Type match below: a Mutation state
     // added later has to answer whether Sync Skip may curate it, instead of
@@ -1551,8 +1546,8 @@ pub fn working_set(
     conn: &Connection,
     expected_kind: BackendKind,
 ) -> Result<WorkingSet, RefreshStoreError> {
-    if let Some(sequence) = applying_mutation_sequence(conn)? {
-        return Err(RefreshStoreError::ApplyingMutation(sequence));
+    if let Some(applying) = ApplyingPromotion::blocking_sync(conn)? {
+        return Err(RefreshStoreError::ApplyingMutation(applying));
     }
     ensure_backend_cohort(conn, expected_kind)?;
     let mut stmt = conn.prepare(
@@ -1602,8 +1597,8 @@ pub fn merge_backend_refreshes(
         return Ok(SkippedRelationships::default());
     }
     let tx = crate::store::write_transaction(conn)?;
-    if let Some(sequence) = applying_mutation_sequence(&tx)? {
-        return Err(RefreshStoreError::ApplyingMutation(sequence));
+    if let Some(applying) = ApplyingPromotion::blocking_sync(&tx)? {
+        return Err(RefreshStoreError::ApplyingMutation(applying));
     }
     ensure_refresh_remote(&tx, expected_kind)?;
     ensure_backend_cohort(&tx, expected_kind)?;
@@ -2364,14 +2359,15 @@ pub enum ClearRemoteError {
     #[error(
         "{count} pending or failed Mutation(s) would be orphaned, including Promotion Mutation {promotion}; resolve them before clearing the Remote. Run 'tk promote cancel <id>' to withdraw a Promotion Operation the Backend will never accept"
     )]
-    WouldOrphanPromotion { count: i64, promotion: i64 },
-    /// A creation whose outcome tk never observed is unresolved intent against
-    /// this Remote, so tk refuses to clear it (GLOSSARY.md). Carries the Mutation
-    /// Sequence for the verbatim diagnostic.
-    #[error(
-        "Mutation {0} has an indeterminate Backend creation outcome; resolve it before clearing the Remote. Run 'tk promote reconcile <id> <backend-key>' if the Backend object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked"
-    )]
-    ApplyingMutation(i64),
+    WouldOrphanPromotion {
+        count: i64,
+        promotion: i64,
+        cancellation: CancellationDependencies,
+    },
+    /// An `applying` Promotion blocks Remote Clear even if the Backend returned
+    /// an identity that tk could not save (GLOSSARY.md).
+    #[error("{0}; resolve it before clearing the Remote")]
+    ApplyingMutation(ApplyingPromotion),
 }
 
 /// Clear the Remote unless unresolved Mutations need it. Keep the Jira
@@ -2383,8 +2379,8 @@ pub fn clear_remote(conn: &mut Connection) -> Result<(), ClearRemoteError> {
         return Err(ClearRemoteError::NotConfigured);
     };
 
-    if let Some(sequence) = applying_mutation_sequence(&tx)? {
-        return Err(ClearRemoteError::ApplyingMutation(sequence));
+    if let Some(applying) = ApplyingPromotion::blocking_sync(&tx)? {
+        return Err(ClearRemoteError::ApplyingMutation(applying));
     }
 
     let in_flight = unresolved_mutation_counts(&tx)?.total();
@@ -2393,6 +2389,7 @@ pub fn clear_remote(conn: &mut Connection) -> Result<(), ClearRemoteError> {
             Some(promotion) => ClearRemoteError::WouldOrphanPromotion {
                 count: in_flight,
                 promotion,
+                cancellation: CancellationDependencies::for_mutation(&tx, promotion),
             },
             None => ClearRemoteError::WouldOrphan(in_flight),
         });
@@ -5330,7 +5327,9 @@ mod tests {
                 match mark_mutation_skipped(&mut conn, &workflow, 1, "2026-05-19T00:00:00Z") {
                     Ok(SkipOutcome::Bypassed) => SkipVerdict::Bypassed,
                     Err(MarkSkippedError::MutationNotFailed(1)) => SkipVerdict::NotFailed,
-                    Err(MarkSkippedError::CannotSkipPromotion(1)) => SkipVerdict::Promotion,
+                    Err(MarkSkippedError::CannotSkipPromotion { sequence: 1, .. }) => {
+                        SkipVerdict::Promotion
+                    }
                     other => panic!("state {state}: unexpected outcome {other:?}"),
                 };
             assert_eq!(observed, verdict, "state {state}: {why}");
@@ -5400,7 +5399,7 @@ mod tests {
                 match mark_mutation_skipped(&mut conn, &workflow, 1, "2026-05-19T00:00:00Z")
                     .unwrap_err()
                 {
-                    MarkSkippedError::CannotSkipPromotion(1) => {}
+                    MarkSkippedError::CannotSkipPromotion { sequence: 1, .. } => {}
                     other => panic!(
                         "expected CannotSkipPromotion for {prior_state} {mutation_type}, got {other:?}"
                     ),
@@ -6084,7 +6083,10 @@ mod tests {
 
         assert!(matches!(
             clear_remote(&mut conn),
-            Err(ClearRemoteError::ApplyingMutation(3))
+            Err(ClearRemoteError::ApplyingMutation(ApplyingPromotion {
+                sequence: 3,
+                ..
+            }))
         ));
         assert!(configured_remote_kind(&conn).unwrap().is_some());
     }

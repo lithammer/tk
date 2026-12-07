@@ -9,10 +9,14 @@ use std::fmt::Write as _;
 use clap::Args as ClapArgs;
 
 use crate::cli::{CommandError, Deps, Exit};
+use crate::commands::promote::{
+    ApplyingGuidance, applying_guidance, cancellation_dependency_guidance,
+};
 use crate::commands::resolver;
 use crate::domain::dependency_rule::DependencyRejection;
 use crate::domain::relationship_plan::{RelationshipFinding, RelationshipItem};
 use crate::remote::factory;
+use crate::store::promotion::OrderedRecovery;
 use crate::store::sync::{self as store_sync, AdoptOutcome, AdoptStoreError, BackendCohortError};
 
 /// Flags for `tk adopt`.
@@ -183,10 +187,16 @@ fn adopt_store_error(err: AdoptStoreError) -> CommandError {
         AdoptStoreError::ReadoptPendingPromotion {
             backend_display_id,
             local_display_id,
-        } => CommandError::failure(format!(
-            "{backend_display_id} belongs to {local_display_id}, which has a Pending Promotion; \
-             run 'tk promote cancel {local_display_id}' before re-adopting {backend_display_id}"
-        )),
+            cancellation,
+        } => CommandError::failure(match cancellation_dependency_guidance(&cancellation) {
+            Some(blocked) => format!(
+                "{backend_display_id} belongs to {local_display_id}, which has a Pending Promotion.\n{blocked}"
+            ),
+            None => format!(
+                "{backend_display_id} belongs to {local_display_id}, which has a Pending Promotion; \
+                 run 'tk promote cancel {local_display_id}' before re-adopting {backend_display_id}"
+            ),
+        }),
         AdoptStoreError::ReadoptRelationships {
             item_id,
             backend_display_id,
@@ -194,9 +204,22 @@ fn adopt_store_error(err: AdoptStoreError) -> CommandError {
             findings,
         } => readopt_refusal(&item_id, &backend_display_id, backend_kind, &findings),
         AdoptStoreError::BackendBinding(err) => resolver::backend_binding_error(&err),
-        AdoptStoreError::ApplyingMutation(sequence) => CommandError::failure(format!(
-            "Mutation {sequence} has an indeterminate Backend creation outcome; resolve it before adopting another Item\nUse 'tk promote reconcile <id> <backend-key>' if the Backend object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
-        )),
+        AdoptStoreError::ApplyingMutation(applying) => {
+            let sequence = applying.sequence;
+            CommandError::failure(match applying_guidance(&applying, "<id>") {
+                ApplyingGuidance::Message(guidance) => {
+                    format!("{applying}; resolve it before adopting another Item\n{guidance}")
+                }
+                ApplyingGuidance::Ordered(OrderedRecovery::ReconcileOrRetry) => format!(
+                    "Mutation {sequence} has an indeterminate Backend creation outcome; resolve it before adopting another Item\nUse 'tk promote reconcile <id> <backend-key>' if the Backend object exists, 'tk promote retry <id>' only when creating it again is safe, or 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
+                ),
+                ApplyingGuidance::Ordered(OrderedRecovery::BlockedByEarlier {
+                    blocker_sequence: earlier,
+                }) => format!(
+                    "Mutation {sequence} has an indeterminate Backend creation outcome; resolve it before adopting another Item\nMutation {earlier} must resolve before this Promotion can be reconciled or retried. Inspect the Promotion with 'tk sync log {sequence}', and use 'tk promote cancel <id>' to withdraw the Promotion Operation, leaving any object it created untracked."
+                ),
+            })
+        }
     }
 }
 
