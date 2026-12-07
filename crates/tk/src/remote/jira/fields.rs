@@ -7,7 +7,6 @@ use thiserror::Error;
 const MAX_INLINE_BYTES: usize = 12 * 1024;
 
 const MAX_FILE_BYTES: usize = 256 * 1024;
-const MIN_FILE_PATCH: u32 = 8;
 
 /// Keeps the temporary file alive through the TWG call.
 pub(super) struct FieldsInput {
@@ -19,8 +18,6 @@ pub(super) struct FieldsInput {
 pub(super) enum FieldsInputError {
     #[error("the Jira field payload exceeds TWG's 256 KiB limit")]
     TooLarge,
-    #[error("this body needs TWG 1.4.8 or later in the 1.4 series. Update TWG and retry")]
-    NeedsUpgrade,
     #[error("could not prepare the Jira field payload ({0})")]
     File(#[from] std::io::Error),
     #[error("could not prepare the Jira field payload (the temporary path is not UTF-8)")]
@@ -28,7 +25,7 @@ pub(super) enum FieldsInputError {
 }
 
 impl FieldsInput {
-    pub(super) fn new(payload: String, twg_patch: u32) -> Result<Self, FieldsInputError> {
+    pub(super) fn new(payload: String) -> Result<Self, FieldsInputError> {
         if payload.len() <= MAX_INLINE_BYTES {
             return Ok(Self {
                 argument: payload,
@@ -37,9 +34,6 @@ impl FieldsInput {
         }
         if payload.len() > MAX_FILE_BYTES {
             return Err(FieldsInputError::TooLarge);
-        }
-        if twg_patch < MIN_FILE_PATCH {
-            return Err(FieldsInputError::NeedsUpgrade);
         }
         let mut file = NamedTempFile::new()?;
         file.write_all(payload.as_bytes())?;

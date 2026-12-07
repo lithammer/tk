@@ -803,7 +803,7 @@ mod tests {
         expected: Exit,
     ) -> String {
         expect_git(h, store);
-        h.runner.expect(&["twg", "--version"], ok("1.4.8\n"));
+        h.runner.expect(&["twg", "--version"], ok("1.5.0\n"));
         let reply = json!({
             "apiVersion": "v2",
             "command": "jira.workitem.get",

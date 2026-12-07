@@ -181,7 +181,7 @@ impl JiraAdapter<'_> {
             } => (snapshot, CreateType::Ticket(*ticket_kind), fields.priority),
             BackendCreate::Epic { snapshot } => (snapshot, CreateType::Epic, None),
         };
-        let patch = self.check_twg_1_4_patch()?;
+        self.check_twg_version()?;
         let description = markdown::to_adf(&snapshot.body).map_err(|detail| {
             AdapterReadError::Failed(format!(
                 "cannot send the body to Jira ({detail}). Use 'tk promote cancel <id>', edit the body, and promote again."
@@ -194,7 +194,7 @@ impl JiraAdapter<'_> {
             .map(|rank| self.priority_id_for_create(rank))
             .transpose()?;
         // Write the file after the metadata reads to limit its lifetime.
-        let input = FieldsInput::new(fields.to_string(), patch)
+        let input = FieldsInput::new(fields.to_string())
             .map_err(|error| AdapterReadError::Failed(error.to_string()))?;
         Ok(CreateRequest {
             issue_type,
