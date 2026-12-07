@@ -938,15 +938,16 @@ _Avoid_: ticket, tickets
 - When a **Scope** is active, **`tk list`** renders only that **Container** and the **Tickets** it holds, and prints a hint that the view is filtered.
 - **List Tree** renders **Epics** and **Tickets** with no **Container** as top-level rows, and nests each held **Ticket** under its **Container**, to every depth **Containment** allows.
 - **List Tree** uses decorative tree glyphs and compact status, priority, kind, and Mutation markers without column alignment.
-- Each **List Tree** row separates the title from the preceding metadata with `●`.
 - **List Tree** status markers render **Item Status** as `○` for `open`, `◐`
   for `active`, and `✓` for `done`.
-- A row whose **Item** carries a pending or failed **Mutation** shows a
-  marker before the title separator. It shows `~` for pending, `⚑` for
-  failed, or `⚑ ~` when both apply.
-- The **List Tree** summary chrome adds a `Mutations:` legend naming only the
-  marker glyphs present anywhere in the rendered row set, and omits the line
-  entirely when no row carries either.
+- After badges and any **Pending Promotion** label, a **List Tree** row
+  groups its markers immediately before the title. For **Mutations** other
+  than **Promotions**, `⚑` marks a failure and `~` marks a pending **Mutation**.
+  `⊘` marks an unresolved blocker on an `open` or `active` **Item**. The
+  glyphs appear together in that order, as in `⚑~⊘`. A row with none uses `●`.
+- The **List Tree** summary names each `⚑` or `~` glyph that appears in the
+  rendered rows in a `Mutations:` legend. It omits the legend when neither
+  glyph appears.
 - When the earliest nonterminal **Mutation** in the **Mutation Log** is
   `failed` or `applying`, **`tk list`** prints a banner above the **List
   Tree** (or the empty-view line) naming its **Mutation Sequence**, state,

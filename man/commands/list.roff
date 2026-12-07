@@ -58,11 +58,11 @@ and
 .B H
 for low, medium, and high.
 Rows with neither field set omit the badge.
-Rows in search, plan, and prime, and the related
-Item rows in show, use the same form.
-Each of these rows places
+Rows in search, plan, and prime, and the related Item rows in show, use the
+same badges.
+Rows place
 .B "●"
-before the title.
+before the title when there are no row markers.
 .PP
 When a Scope is active,
 .B tk list
@@ -101,24 +101,22 @@ for captured work not yet accepted,
 for accepted work held out of automatic selection. Accepted Tickets carry no
 badge.
 .PP
-A row whose Item carries a non-Promotion Mutation the Backend has not yet
-received shows a marker before the title \(em ~ for a pending Mutation, ⚑ for a
-failed one, or ⚑ ~ when both apply. The marker renders even on a done row,
-since a queued or failed Mutation means the Backend does not yet agree with
-the Item's current state; only the summary legend below is conditional \(em
-it names a
+In list, search, and the active Items in prime, markers follow the badges and
+any Pending Promotion label. For Mutations other than Promotions, ⚑ marks a
+failure and ~ marks a pending Mutation. These glyphs also appear on done
+rows. An unresolved blocker on an open or active Item adds ⊘. The glyphs
+appear together in that order, as in ⚑~⊘. A space separates them from the
+title.
+The list and search summaries print a
 .B Mutations:
-line only when at least one row carries a marker.
+line when at least one row carries a Mutation glyph.
 .PP
-Below that legend, in its own block, comes a
+List prints a
 .B Mutation Log:
-line counting the Unresolved Mutations in the Repository Store \(em pending,
-failed and applying \(em broken down by state, omitting a state with none,
-and omitted entirely when there are none. It counts the Mutation Log rather
-than the rows in view, so it includes Mutations on Items no view shows and
-Promotions the row markers exclude: the example below counts two where one
-row carries a marker. It renders below the empty-view line as well, where no
-row or legend exists to carry a marker.
+line below the results or the empty-view message. It counts pending, failed,
+and applying Mutations across the Repository Store, including Promotions and
+Mutations on Items outside the view. It skips states with no Mutations and
+skips the line when none remain.
 .PP
 The count says what is waiting on the Backend, not whether a sync would do
 anything. Backend Pull covers every Adopted open Item whatever the Mutation
@@ -129,8 +127,9 @@ would be idle. Inspect the queue itself with
 .PP
 Pending Promotions carry
 .B [pending promotion]
-before the title in list, search, plan, ordinary next, and the related Item
-rows in show. The main headers in show and default grep output instead add
+before the title in list, search, plan, ordinary next, the active Item rows
+in prime, and the related Item rows in show. The main headers in show and
+default grep output add
 .BR "Binding: pending promotion" .
 Both forms cover pending, failed, and applying Promotion Mutations. They mean
 tk has durable Promotion intent without a recorded Backend identity;
@@ -153,7 +152,7 @@ prints:
 .PP
 .RS 4
 .nf
-○ project-1 [P2] ~ [pending promotion] ● Investigate flaky login retry
+○ project-1 [P2] [pending promotion] ~ Investigate flaky login retry
 --------------------------------------------------------------------------------
 Total: 1 item (1 open)
 

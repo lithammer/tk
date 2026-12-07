@@ -118,11 +118,8 @@ pub const STATUS_ACTIVE: Style = fg(AnsiColor::Yellow);
 /// Done Item status — terminal state per ADR-0006.
 pub const STATUS_DONE: Style = fg(AnsiColor::Green);
 
-/// Blocked marker beside an Item Display ID (placeholder).
-pub const BLOCKED: Style = Style::new();
-
-/// Outer-row dim for an Item whose Dependencies are not yet satisfied.
-/// Pairs with `BLOCKED_ROW`'s family-disjoint inner spans.
+/// Dim rows for open or active Items with an unresolved blocker.
+/// Inner styles must leave the dimming in place.
 pub const BLOCKED_ROW: Style = Style::new().dimmed();
 
 /// Dim chrome: list dividers, summary parentheticals, and the pointers that

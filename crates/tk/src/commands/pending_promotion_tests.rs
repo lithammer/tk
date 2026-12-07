@@ -1,4 +1,4 @@
-//! Pending Promotion visibility through the command interface (ADR-0041).
+//! Pending Promotion labels in command output.
 
 use crate::cli::{self, Exit};
 use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
@@ -231,7 +231,7 @@ fn recorded_identity_removes_binding_label_while_queued_edits_stay_visible() {
         },
     )
     .unwrap();
-    assert!(run(&store, &["search", "Work"]).contains("~ [pending promotion] ● Work"));
+    assert!(run(&store, &["search", "Work"]).contains("[pending promotion] ~ Work"));
     let tx = conn.transaction().unwrap();
     let now = "2026-05-09T00:00:00.000Z";
     crate::store::promotion::apply_receipt(
@@ -249,7 +249,7 @@ fn recorded_identity_removes_binding_label_while_queued_edits_stay_visible() {
     tx.commit().unwrap();
     drop(conn);
     let output = run(&store, &["search", "Work"]);
-    assert!(output.contains("gh-1 [P2] ~ ● Work"), "{output}");
+    assert!(output.contains("gh-1 [P2] ~ Work"), "{output}");
     assert!(!output.contains("[pending promotion]"), "{output}");
     let output = run(&store, &["show", "tk-1"]);
     assert!(output.starts_with("○ gh-1 · Work\n"), "{output}");

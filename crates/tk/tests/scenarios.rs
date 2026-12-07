@@ -934,16 +934,7 @@ fn list_scoped_to_an_epic_fences_the_scope_hint_from_the_tree() {
     ");
 }
 
-/// The `Sync:` banner through the real binary, which no other scenario
-/// reaches — they all run a quiet Mutation Log. Pins the whole chrome a
-/// failed queue head produces, in one artifact: the banner stacked under the
-/// ADR-0022 `Scope:` hint, the fence below the pair, the row's Mutation
-/// marker, the `Mutations:` legend, and the `Mutation Log:` trailer below it.
-/// A failure means one of those five moved, and the unit tests in
-/// `commands/list.rs` say which.
-///
-/// The trailer counts the Mutation under an active Scope: it reports the
-/// Mutation Log, not the rows in view.
+/// One blank line separates the stacked banners from the List Tree.
 #[test]
 fn list_fences_a_stacked_scope_and_sync_banner_block_from_the_tree() {
     let p = Repo::new("project");
@@ -959,7 +950,7 @@ fn list_fences_a_stacked_scope_and_sync_banner_block_from_the_tree() {
     Sync: Mutation 1 failed on project-2 (tk sync log 1)
 
     ○ project-1 [epic] ● Feature Epic
-    └── ○ project-2 ⚑ ● Build child Ticket
+    └── ○ project-2 ⚑ Build child Ticket
     --------------------------------------------------------------------------------
     Total: 2 items (2 open)
 
@@ -1260,10 +1251,6 @@ fn next_shows_the_title_by_default_and_quiet_restores_the_bare_id() {
 
 #[test]
 fn plain_list_badges_every_selection_state() {
-    // Lock the finished read contract (tk-78): in the default List Tree an
-    // accepted Ticket carries no badge, a triage Ticket gets a dim `[triage]`,
-    // and a parked Ticket a dim `[parked]`. The triage row is also blocked, so
-    // the badge is pinned rendering alongside the `⊘` blocked indicator.
     let p = Repo::new("project");
     p.run("init");
 
@@ -1271,11 +1258,12 @@ fn plain_list_badges_every_selection_state() {
     p.run("add --triage -m 'Captured idea'"); // project-2 (triage)
     p.run("add -m 'Held work'"); // project-3 (accepted, unset)
     p.run("park project-3"); // project-3 -> parked
-    p.run("block project-2 project-1"); // triage Ticket carries an unresolved blocker
+    // A blocked triage Ticket shows both `[triage]` and `⊘`.
+    p.run("block project-2 project-1");
 
     tk!(p, "list", @"
     ○ project-1 ● Accepted work
-    ○ project-2 ⊘ [triage] ● Captured idea
+    ○ project-2 [triage] ⊘ Captured idea
     ○ project-3 [parked] ● Held work
     --------------------------------------------------------------------------------
     Total: 3 items (3 open)

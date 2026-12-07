@@ -11,7 +11,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use crate::cli::{self, CommandError, Deps, Exit};
-use crate::commands::item_row::{MutationMarkers, render_chrome, render_row};
+use crate::commands::item_row::{render_row, render_summary};
 use crate::commands::resolver;
 use crate::render::styler::SubStyler;
 use crate::store::repository::list::ListRow;
@@ -49,9 +49,6 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     Ok(Exit::Ok)
 }
 
-/// Render matches flat (no List Tree nesting) followed by the shared summary
-/// chrome, or a no-match line when nothing matched. The query is echoed
-/// verbatim in the no-match message.
 fn render<W: Write + ?Sized>(
     stdout: &mut W,
     rows: &[ListRow],
@@ -62,11 +59,10 @@ fn render<W: Write + ?Sized>(
         return writeln!(stdout, "No items match \"{query}\".");
     }
 
-    let mut markers = MutationMarkers::default();
     for row in rows {
-        markers = markers.merge(render_row(stdout, row, "", styler)?);
+        render_row(stdout, row, "", styler)?;
     }
-    render_chrome(stdout, rows, markers, styler)
+    render_summary(stdout, rows, styler)
 }
 
 #[cfg(test)]
@@ -390,16 +386,11 @@ mod tests {
         );
         assert!(
             stdout.contains("Mutations: ~ pending\n"),
-            "the marker on the row must be explained by the legend; a missing \
-             legend means search's marker fold never reached render_chrome: {stdout:?}"
+            "the legend should explain the marker on the done row: {stdout:?}"
         );
         assert!(
             !stdout.contains("Mutation Log:"),
-            "search shares the row markers and their legend but carries no \
-             Mutation Log chrome, because a lookup returns the Items asked for \
-             and nothing ambient (GLOSSARY.md). This line appearing means \
-             `tk list`'s queue count was folded into render_chrome, which \
-             search shares: {stdout:?}"
+            "Only `tk list` shows the Mutation Log count. Output was {stdout:?}"
         );
     }
 }
