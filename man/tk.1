@@ -1765,6 +1765,11 @@ applying, skipped, cancelled, and abandoned entries. A Sequence selects
 one entry, including an applied one, and shows its payload and recorded
 failure. Reading the Mutation Log reaches no Backend.
 .PP
+For cancelled and abandoned entries, the log shows the target's Display ID
+at withdrawal. After Detach, a cancelled edit can still show the Item's
+former Backend Display ID. The log shows \fB<unknown>\fP when tk cannot
+recover the ID for an older entry.
+.PP
 When several state filters are supplied, the first in this order wins:
 pending, failed, skipped, cancelled, abandoned. A Sequence selects the
 detail view regardless of state filters.

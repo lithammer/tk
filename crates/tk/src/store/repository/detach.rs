@@ -182,6 +182,20 @@ pub fn detach(
         Some(display_id) => display_id,
         None => next_display_id(&tx)?.ok_or(DetachError::DisplayPrefixMissing)?,
     };
+    // Cancel before changing the Display ID so the log keeps the outgoing ID.
+    for mutation in &affected {
+        mutations::transition(
+            &tx,
+            mutations::TransitionRequest {
+                sequence: mutation.sequence,
+                from: mutation.state,
+                to: MutationState::Cancelled,
+                failure: None,
+                now,
+            },
+        )?;
+    }
+
     let detached_seq: i64 = tx.query_row(
         "select coalesce(max(detached_seq), 0) + 1 from former_backend_identities",
         [],
@@ -231,26 +245,16 @@ pub fn detach(
           where id = ?1",
         params![&reference.id, &local_display_id, now],
     )?;
-    // Withdrawn after the identity change, so each report line names the Item
-    // Display ID Detach leaves behind rather than the one it removed.
-    let mut withdrawn = Vec::with_capacity(affected.len());
-    for mutation in affected {
-        mutations::transition(
-            &tx,
-            mutations::TransitionRequest {
+    let withdrawn = affected
+        .into_iter()
+        .map(|mutation| {
+            Ok(WithdrawnMutation {
                 sequence: mutation.sequence,
-                from: mutation.state,
-                to: MutationState::Cancelled,
-                failure: None,
-                now,
-            },
-        )?;
-        withdrawn.push(WithdrawnMutation {
-            sequence: mutation.sequence,
-            mutation_type: mutation.mutation_type,
-            target_display_id: current_display_id(&tx, &mutation.item_id)?,
-        });
-    }
+                mutation_type: mutation.mutation_type,
+                target_display_id: current_display_id(&tx, &mutation.item_id)?,
+            })
+        })
+        .collect::<rusqlite::Result<_>>()?;
     tx.commit()?;
 
     Ok(DetachReport {

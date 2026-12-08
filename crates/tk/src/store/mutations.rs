@@ -267,22 +267,17 @@ pub struct TransitionRequest<'a> {
     pub now: &'a str,
 }
 
-/// What an edge does to the row's `failure_json`.
-enum FailureColumn<'a> {
-    /// A fresh attempt or a settled effect leaves no evidence behind.
-    Clear,
-    /// A human-curated terminal state keeps the evidence `tk sync log` renders.
-    Preserve,
-    Record(&'a Failure),
+enum TransitionWrite<'a> {
+    PreserveFailure,
+    ReplaceFailure(Option<&'a Failure>),
+    Withdraw,
 }
 
-/// Move one Mutation Log row along one edge of [`MutationState`]'s transition
-/// table, owning the `failure_json` and `state_changed_at` bookkeeping the edge
-/// implies.
+/// Apply an edge in the [`MutationState`] transition table. Withdrawal saves
+/// the target's Display ID with the state change and keeps any failure evidence.
 ///
-/// `conn` is expected to be inside the caller's active write transaction. The
-/// update re-asserts `from` in SQL, so a row the caller misread is refused
-/// rather than dragged onto an edge that was never validated.
+/// The caller must hold a write transaction. The update checks `from` again
+/// and refuses the transition if the row has moved.
 ///
 /// Domain preconditions that are not about the edge — whether the Mutation is a
 /// Promotion, whether its Item is still Local, whether another Mutation holds
@@ -292,11 +287,17 @@ pub(crate) fn transition(
     conn: &Connection,
     req: TransitionRequest<'_>,
 ) -> Result<(), TransitionError> {
-    const PRESERVING: &str = "update mutations \
+    const PRESERVE_FAILURE: &str = "update mutations \
             set state = ?3, state_changed_at = ?4 \
           where sequence = ?1 and state = ?2";
-    const OVERWRITING: &str = "update mutations \
+    const REPLACE_FAILURE: &str = "update mutations \
             set state = ?3, state_changed_at = ?4, failure_json = ?5 \
+          where sequence = ?1 and state = ?2";
+    const WITHDRAW: &str = "update mutations \
+            set state = ?3, state_changed_at = ?4, \
+                withdrawn_target_display_value = (\
+                    select display_value from items where id = mutations.item_id\
+                ) \
           where sequence = ?1 and state = ?2";
 
     let illegal = || {
@@ -315,11 +316,11 @@ pub(crate) fn transition(
         ))
     };
 
-    // Exhaustive in both positions: a Mutation state added later must not
-    // compile until every edge into and out of it has been decided.
-    let column = match req.to {
+    // Match every state in both positions so a new state needs an explicit rule
+    // for every edge.
+    let write = match req.to {
         MutationState::Pending => match req.from {
-            MutationState::Applying => FailureColumn::Clear,
+            MutationState::Applying => TransitionWrite::ReplaceFailure(None),
             MutationState::Pending
             | MutationState::Failed
             | MutationState::Skipped
@@ -329,7 +330,7 @@ pub(crate) fn transition(
         },
         MutationState::Failed => match req.from {
             MutationState::Pending | MutationState::Failed | MutationState::Applying => {
-                FailureColumn::Record(evidence()?)
+                TransitionWrite::ReplaceFailure(Some(evidence()?))
             }
             MutationState::Skipped
             | MutationState::Cancelled
@@ -339,8 +340,8 @@ pub(crate) fn transition(
             }
         },
         MutationState::Applying => match req.from {
-            MutationState::Pending | MutationState::Failed => FailureColumn::Clear,
-            MutationState::Applying => FailureColumn::Record(evidence()?),
+            MutationState::Pending | MutationState::Failed => TransitionWrite::ReplaceFailure(None),
+            MutationState::Applying => TransitionWrite::ReplaceFailure(Some(evidence()?)),
             MutationState::Skipped
             | MutationState::Cancelled
             | MutationState::Abandoned
@@ -349,7 +350,7 @@ pub(crate) fn transition(
             }
         },
         MutationState::Skipped => match req.from {
-            MutationState::Failed => FailureColumn::Preserve,
+            MutationState::Failed => TransitionWrite::PreserveFailure,
             MutationState::Pending
             | MutationState::Applying
             | MutationState::Skipped
@@ -360,17 +361,15 @@ pub(crate) fn transition(
         // Withdrawing an unobserved creation lands in `abandoned` instead, so
         // `cancelled` keeps meaning that nothing was created (ADR-0039).
         MutationState::Cancelled => match req.from {
-            MutationState::Pending | MutationState::Failed => FailureColumn::Preserve,
+            MutationState::Pending | MutationState::Failed => TransitionWrite::Withdraw,
             MutationState::Applying
             | MutationState::Skipped
             | MutationState::Cancelled
             | MutationState::Abandoned
             | MutationState::Applied => return Err(illegal()),
         },
-        // The indeterminate creation's evidence is why the withdrawal
-        // happened, so it survives the edge.
         MutationState::Abandoned => match req.from {
-            MutationState::Applying => FailureColumn::Preserve,
+            MutationState::Applying => TransitionWrite::Withdraw,
             MutationState::Pending
             | MutationState::Failed
             | MutationState::Skipped
@@ -380,7 +379,7 @@ pub(crate) fn transition(
         },
         MutationState::Applied => match req.from {
             MutationState::Pending | MutationState::Failed | MutationState::Applying => {
-                FailureColumn::Clear
+                TransitionWrite::ReplaceFailure(None)
             }
             MutationState::Skipped
             | MutationState::Cancelled
@@ -391,24 +390,22 @@ pub(crate) fn transition(
         },
     };
 
-    let changed = match column {
-        FailureColumn::Preserve => {
-            conn.execute(PRESERVING, params![req.sequence, req.from, req.to, req.now])?
+    let changed = match write {
+        TransitionWrite::PreserveFailure => conn.execute(
+            PRESERVE_FAILURE,
+            params![req.sequence, req.from, req.to, req.now],
+        )?,
+        TransitionWrite::ReplaceFailure(failure) => {
+            let failure_json =
+                failure.map(|f| serde_json::to_string(f).expect("Failure serializes infallibly"));
+            conn.execute(
+                REPLACE_FAILURE,
+                params![req.sequence, req.from, req.to, req.now, failure_json],
+            )?
         }
-        FailureColumn::Clear => conn.execute(
-            OVERWRITING,
-            params![req.sequence, req.from, req.to, req.now, None::<String>],
-        )?,
-        FailureColumn::Record(failure) => conn.execute(
-            OVERWRITING,
-            params![
-                req.sequence,
-                req.from,
-                req.to,
-                req.now,
-                serde_json::to_string(failure).expect("Failure serializes infallibly")
-            ],
-        )?,
+        TransitionWrite::Withdraw => {
+            conn.execute(WITHDRAW, params![req.sequence, req.from, req.to, req.now])?
+        }
     };
     if changed == 0 {
         return Err(illegal());
