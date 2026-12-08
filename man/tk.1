@@ -896,6 +896,11 @@ It includes the body, Selection State, Closing Reason, relationships, and
 unresolved or withdrawn Mutations when present. Use
 .B tk sync log
 with a Mutation Sequence from the output to inspect that Mutation.
+.PP
+To resolve an External Blocker, pass the Blocked Item's ID and the
+.B @slug
+shown beside the reason to
+.BR "tk unblock" .
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk search"
@@ -1301,13 +1306,14 @@ supplying a reason then is refused.
 .el .ds Aq '
 .nf
 tk block <BLOCKED> <BLOCKING>
+       tk block <BLOCKED> \-\-external <REASON>
 .fi
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .PP
-Record that one item blocks another
+Add a Dependency or an External Blocker
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .ie \n(.g .ds Aq \(aq
@@ -1315,28 +1321,52 @@ Record that one item blocks another
 .PP
 \fBArguments and options\fR
 .TP
+\fB\-\-external\fR \fI<REASON>\fR
+Record an External Blocker in the Repository Store
+.TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
 <\fIBLOCKED\fR>
-Item being blocked
+Display ID or Alias of the Blocked Item
 .TP
-<\fIBLOCKING\fR>
-Item that must finish first
+[\fIBLOCKING\fR]
+Display ID or Alias of the Blocking Item
+.PP
+Use
+.B \-\-external
+to record a blocker that has no Ticket or Epic of its own. External Blockers
+stay in the Repository Store, even for Backend Items. A done Item cannot take
+a new External Blocker.
+.PP
+.nf
+tk block tk-42 \-\-external "Waiting for vendor access"
+.fi
+.PP
+tk drops a leading "waiting for", "waiting on", or "blocked by" and joins the
+remaining lowercase words with hyphens. The base slug uses up to 40
+characters, stopping at a word boundary when possible. If no words remain,
+tk uses "blocker".
+.PP
+If the slug is taken on that Item, tk tries \-2, \-3, and so on. Resolved
+External Blockers keep their slugs.
+.PP
+.B tk show
+lists each unresolved External Blocker with its slug and reason.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk unblock"
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .nf
-tk unblock <BLOCKED> <BLOCKING>
+tk unblock <BLOCKED> <BLOCKER>
 .fi
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .PP
-Remove a blocking relationship
+Remove a Dependency or resolve an External Blocker
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .ie \n(.g .ds Aq \(aq
@@ -1348,10 +1378,26 @@ Remove a blocking relationship
 Print help
 .TP
 <\fIBLOCKED\fR>
-Item that was being blocked
+Display ID or Alias of the Blocked Item
 .TP
-<\fIBLOCKING\fR>
-Item that no longer blocks
+<\fIBLOCKER\fR>
+Blocking Item\*(Aqs Display ID or Alias, or "@slug" from tk show
+.PP
+To resolve an External Blocker, copy its
+.B @slug
+from
+.B tk show
+for the Blocked Item. Quote the
+.B @slug
+in PowerShell.
+.PP
+.nf
+tk unblock tk-42 "@vendor-access"
+.fi
+.PP
+Resolving an External Blocker writes only to the Repository Store. You can
+resolve one after the Item is done. Running the command again succeeds and
+keeps the original resolution time.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk prime"

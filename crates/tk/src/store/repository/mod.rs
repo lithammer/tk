@@ -99,6 +99,7 @@ pub mod containment;
 pub mod create;
 pub mod dependency;
 pub mod detach;
+pub(crate) mod external_blocker;
 pub mod grep;
 pub mod list;
 pub mod next;

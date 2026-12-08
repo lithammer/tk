@@ -14,7 +14,7 @@ pub mod accept;
 pub mod add;
 pub mod adopt;
 pub mod block;
-pub mod dependency_edge;
+mod blocker;
 pub mod detach;
 pub mod done;
 pub mod grep;

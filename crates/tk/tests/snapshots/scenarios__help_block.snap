@@ -2,13 +2,15 @@
 source: crates/tk/tests/scenarios.rs
 expression: "p.run(&format!(\"{command} --help\"))"
 ---
-Record that one item blocks another
+Add a Dependency or an External Blocker
 
 Usage: tk block <BLOCKED> <BLOCKING>
+       tk block <BLOCKED> --external <REASON>
 
 Arguments:
-  <BLOCKED>   Item being blocked
-  <BLOCKING>  Item that must finish first
+  <BLOCKED>   Display ID or Alias of the Blocked Item
+  [BLOCKING]  Display ID or Alias of the Blocking Item
 
 Options:
-  -h, --help  Print help
+      --external <REASON>  Record an External Blocker in the Repository Store
+  -h, --help               Print help

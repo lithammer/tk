@@ -581,7 +581,10 @@ _Avoid_: ticket, tickets
   itself. An **Epic** adds no edge, since it never waits.
 - **Dependency** is distinct from **Containment**.
 - A **Ticket** or **Epic** may have zero or more **External Blockers**.
-- A **Ticket** is ready only when its **Item Status** is `open`, it has no unresolved **Dependencies**, it has no **External Blockers**, and every **Ticket** it holds is `done`.
+  Resolving one takes an explicit action.
+- A **Ticket** is ready only when its **Item Status** is `open`, it has no
+  unresolved **Dependencies** or **External Blockers**, and every **Ticket**
+  it holds is `done`.
 - A **Ticket** that holds **Tickets** waits on each one until it is `done`,
   whatever that **Ticket**'s **Selection State**. Readiness never flows the
   other way: a held **Ticket** does not wait on its **Container**.

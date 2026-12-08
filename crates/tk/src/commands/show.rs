@@ -11,8 +11,11 @@
 //! CLOSING REASON
 //! <reason...>                                                    (done items)
 //!
-//! PARENT / TICKETS / BLOCKED BY / BLOCKING / EXTERNAL BLOCKERS
+//! PARENT / TICKETS / BLOCKED BY / BLOCKING
 //!   <glyph> <status-glyph> <display-id> [<badges> ]● <title>
+//!
+//! EXTERNAL BLOCKERS
+//!   • @<id>  <reason>
 //!
 //! FORMER BACKEND IDENTITIES
 //!   • <backend-kind> <backend-key>
@@ -34,6 +37,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use crate::cli::{self, CommandError, Deps, Exit};
+use crate::commands::blocker::EXTERNAL_PREFIX;
 use crate::commands::item_header::{self, Header};
 use crate::commands::{item_row, resolver};
 use crate::domain::item_class::ItemClass;
@@ -155,8 +159,8 @@ fn render<W: Write + ?Sized>(
 
     if !detail.external_blockers.is_empty() {
         begin_section(stdout, styler, "EXTERNAL BLOCKERS")?;
-        for eb in &detail.external_blockers {
-            render_external_blocker(stdout, eb)?;
+        for blocker in &detail.external_blockers {
+            render_external_blocker(stdout, blocker)?;
         }
     }
 
@@ -250,17 +254,17 @@ fn render_sub_row<W: Write + ?Sized>(
     stdout.write_all(b"\n")
 }
 
-/// Sub-row bullet for the sections that list plain values rather than
-/// related Items, written as bytes so the escape stays out of the two call
-/// sites: `"  • "`.
 const BULLET: &[u8] = b"  \xe2\x80\xa2 ";
 
 fn render_external_blocker<W: Write + ?Sized>(
     stdout: &mut W,
-    eb: &ExternalBlockerSummary,
+    blocker: &ExternalBlockerSummary,
 ) -> std::io::Result<()> {
     stdout.write_all(BULLET)?;
-    sanitize::write_sanitized_line(stdout, eb.reason.as_bytes())?;
+    write!(stdout, "{EXTERNAL_PREFIX}")?;
+    sanitize::write_sanitized_line(stdout, blocker.id.as_bytes())?;
+    stdout.write_all(b"  ")?;
+    sanitize::write_sanitized_line(stdout, blocker.reason.as_bytes())?;
     stdout.write_all(b"\n")
 }
 
@@ -740,6 +744,7 @@ mod tests {
                 Some(crate::domain::priority::Priority::P3),
             )],
             external_blockers: vec![ExternalBlockerSummary {
+                id: "waiting-on-123".into(),
                 reason: "WAITING-ON-123: upstream fix".into(),
             }],
             former_backend_identities: vec![FormerBackendIdentity {
@@ -792,7 +797,7 @@ mod tests {
           ← ◐ tk-4 [P3] ● Downstream work
 
         EXTERNAL BLOCKERS
-          • WAITING-ON-123: upstream fix
+          • @waiting-on-123  WAITING-ON-123: upstream fix
 
         FORMER BACKEND IDENTITIES
           • github https://github.com/o/r/issues/42

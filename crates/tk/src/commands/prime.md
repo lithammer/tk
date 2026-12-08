@@ -19,10 +19,12 @@
 - `tk stop <id>` - Return an Item to idle.
 - `tk done <id>` - Mark an Item complete.
 
-## Dependencies
+## Blockers
 
 - `tk block <blocked-id> <blocking-id>` - Add a Dependency.
 - `tk unblock <blocked-id> <blocking-id>` - Remove a Dependency.
+- `tk block <id> --external "Reason"` - Add a local External Blocker.
+- `tk unblock <id> "@slug"` - Resolve an External Blocker. Copy its `@slug` from `tk show <id>`.
 
 ## Plan
 

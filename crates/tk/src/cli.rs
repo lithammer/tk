@@ -233,9 +233,9 @@ enum Command {
     Stop(commands::stop::Args),
     /// Close a Ticket or Epic.
     Done(commands::done::Args),
-    /// Record that one item blocks another.
+    /// Add a Dependency or an External Blocker.
     Block(commands::block::Args),
-    /// Remove a blocking relationship.
+    /// Remove a Dependency or resolve an External Blocker.
     Unblock(commands::unblock::Args),
     /// Print the agent workflow briefing.
     Prime(commands::prime::Args),

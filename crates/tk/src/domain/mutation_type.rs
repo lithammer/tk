@@ -23,8 +23,6 @@ pub enum MutationType {
     ClearTicketContainer,
     AddDependency,
     RemoveDependency,
-    AddExternalBlocker,
-    ResolveExternalBlocker,
     PromoteTicket,
     PromoteEpic,
 }
@@ -36,7 +34,7 @@ impl MutationType {
     /// it a second time — reads this list instead of maintaining its own.
     ///
     /// [`text`]: MutationType::text
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 11] = [
         Self::UpdateTicket,
         Self::UpdateEpic,
         Self::SetItemStatus,
@@ -46,8 +44,6 @@ impl MutationType {
         Self::ClearTicketContainer,
         Self::AddDependency,
         Self::RemoveDependency,
-        Self::AddExternalBlocker,
-        Self::ResolveExternalBlocker,
         Self::PromoteTicket,
         Self::PromoteEpic,
     ];
@@ -66,8 +62,6 @@ impl MutationType {
             Self::ClearTicketContainer => "clear_ticket_container",
             Self::AddDependency => "add_dependency",
             Self::RemoveDependency => "remove_dependency",
-            Self::AddExternalBlocker => "add_external_blocker",
-            Self::ResolveExternalBlocker => "resolve_external_blocker",
             Self::PromoteTicket => "promote_ticket",
             Self::PromoteEpic => "promote_epic",
         }
@@ -93,9 +87,7 @@ impl MutationType {
             | Self::SetTicketContainer
             | Self::ClearTicketContainer
             | Self::AddDependency
-            | Self::RemoveDependency
-            | Self::AddExternalBlocker
-            | Self::ResolveExternalBlocker => false,
+            | Self::RemoveDependency => false,
         }
     }
 
@@ -121,8 +113,6 @@ impl MutationType {
             | Self::SetItemStatus
             | Self::SetTicketPriority
             | Self::SetTicketEffort
-            | Self::AddExternalBlocker
-            | Self::ResolveExternalBlocker
             | Self::PromoteTicket
             | Self::PromoteEpic => AddressedCounterpart::None,
         }
@@ -168,8 +158,6 @@ impl FromStr for MutationType {
             "clear_ticket_container" => Ok(Self::ClearTicketContainer),
             "add_dependency" => Ok(Self::AddDependency),
             "remove_dependency" => Ok(Self::RemoveDependency),
-            "add_external_blocker" => Ok(Self::AddExternalBlocker),
-            "resolve_external_blocker" => Ok(Self::ResolveExternalBlocker),
             "promote_ticket" => Ok(Self::PromoteTicket),
             "promote_epic" => Ok(Self::PromoteEpic),
             other => Err(ParseMutationTypeError(other.to_string())),

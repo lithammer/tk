@@ -2,13 +2,13 @@
 source: crates/tk/tests/scenarios.rs
 expression: "p.run(&format!(\"{command} --help\"))"
 ---
-Remove a blocking relationship
+Remove a Dependency or resolve an External Blocker
 
-Usage: tk unblock <BLOCKED> <BLOCKING>
+Usage: tk unblock <BLOCKED> <BLOCKER>
 
 Arguments:
-  <BLOCKED>   Item that was being blocked
-  <BLOCKING>  Item that no longer blocks
+  <BLOCKED>  Display ID or Alias of the Blocked Item
+  <BLOCKER>  Blocking Item's Display ID or Alias, or "@slug" from tk show
 
 Options:
   -h, --help  Print help

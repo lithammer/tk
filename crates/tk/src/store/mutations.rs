@@ -88,22 +88,11 @@ pub fn append(conn: &Connection, req: AppendRequest<'_>) -> Result<i64, AppendEr
     Ok(sequence)
 }
 
-pub(crate) enum DecodePayloadError {
-    Json(serde_json::Error),
-    Unsupported,
-}
-
-impl From<serde_json::Error> for DecodePayloadError {
-    fn from(source: serde_json::Error) -> Self {
-        Self::Json(source)
-    }
-}
-
 /// Decode the flat payload selected by the row's Mutation Type.
 pub(crate) fn decode_payload(
     mutation_type: MutationType,
     payload_text: &str,
-) -> Result<MutationPayload, DecodePayloadError> {
+) -> Result<MutationPayload, serde_json::Error> {
     use MutationType as Mt;
 
     Ok(match mutation_type {
@@ -127,9 +116,6 @@ pub(crate) fn decode_payload(
         }
         Mt::PromoteTicket | Mt::PromoteEpic => {
             MutationPayload::Promotion(serde_json::from_str::<Promotion>(payload_text)?)
-        }
-        Mt::AddExternalBlocker | Mt::ResolveExternalBlocker => {
-            return Err(DecodePayloadError::Unsupported);
         }
     })
 }

@@ -1549,7 +1549,7 @@ fn prime_remote_counts_are_facts_without_recovery_instructions() {
             "## Current Work",
             "## Finding Work",
             "## Creating and Updating",
-            "## Dependencies",
+            "## Blockers",
             "## Plan",
             "## Scope",
             "## Remote Work"
