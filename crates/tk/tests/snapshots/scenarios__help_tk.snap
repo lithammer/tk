@@ -22,8 +22,8 @@ Commands:
   start        Mark a Ticket or Epic active
   stop         Return a Ticket or Epic to open
   done         Close a Ticket or Epic
-  block        Record that one item blocks another
-  unblock      Remove a blocking relationship
+  block        Add a Dependency or an External Blocker
+  unblock      Remove a Dependency or resolve an External Blocker
   prime        Print the agent workflow briefing
   manpage      Print or install the tk manpage
   self-update  Replace the running tk binary with the latest release

@@ -114,10 +114,9 @@ impl RunSyncError {
             Self::Pull(AdapterReadError::Failed(detail)) => {
                 RunSyncErrorCategory::BackendDetail(detail)
             }
-            Self::Load(
-                LoadApplicableError::UnknownMutationType(_)
-                | LoadApplicableError::PayloadVariantMissing(_),
-            ) => RunSyncErrorCategory::MutationSchemaDrift(self),
+            Self::Load(LoadApplicableError::UnknownMutationType(_)) => {
+                RunSyncErrorCategory::MutationSchemaDrift(self)
+            }
             Self::Load(
                 LoadApplicableError::BackendKind(_)
                 | LoadApplicableError::PayloadJson { .. }
@@ -1178,12 +1177,10 @@ mod tests {
 
     #[test]
     fn an_undecodable_applicable_row_fails_the_run_before_any_apply() {
-        // Decode stays batched so a Mutation Log row this build cannot project
-        // stops the run before any backend write, including the applicable rows
-        // ordered ahead of it.
         let mut conn = open_seeded();
         backend_ticket(&conn, "t1", "gh-1", "1", 1);
         seed_remote(&conn);
+        // Put a valid edit first so the test catches a partial apply.
         update_ticket_mutation(&conn, 1, "t1", "A");
         insert_fixture_mutation(
             &conn,
@@ -1191,7 +1188,7 @@ mod tests {
                 sequence: 2,
                 payload_json: "{}",
                 state: MutationState::Pending,
-                ..FixtureMutation::new(MutationType::AddExternalBlocker, "t1")
+                ..FixtureMutation::new(MutationType::SetItemStatus, "t1")
             },
         )
         .unwrap();
@@ -1201,9 +1198,7 @@ mod tests {
         assert!(
             matches!(
                 err,
-                RunSyncError::Load(LoadApplicableError::PayloadVariantMissing(
-                    crate::domain::mutation_type::MutationType::AddExternalBlocker
-                ))
+                RunSyncError::Load(LoadApplicableError::PayloadJson { sequence: 2, .. })
             ),
             "expected the decode to fail the run, got {err:?}"
         );

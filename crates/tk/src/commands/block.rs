@@ -1,25 +1,40 @@
-//! `tk block` — record that one item blocks another.
-
 use clap::Args as ClapArgs;
 
 use crate::cli::{CommandError, Deps, Exit};
-use crate::commands::dependency_edge;
+use crate::commands::blocker::{self, EXTERNAL_PREFIX};
 use crate::commands::resolver;
 use crate::store::repository::dependency::{self, AddDependencyError, DependencyEdge};
+use crate::store::repository::external_blocker::{self, AddError, Reason};
 
 #[derive(Debug, ClapArgs)]
+#[command(
+    group(clap::ArgGroup::new("source").required(true).args(["blocking", "external"])),
+    override_usage = "tk block <BLOCKED> <BLOCKING>\n       tk block <BLOCKED> --external <REASON>"
+)]
 pub struct Args {
-    /// Item being blocked.
+    /// Display ID or Alias of the Blocked Item.
     #[arg(value_name = "BLOCKED")]
     pub blocked: String,
-    /// Item that must finish first.
+    /// Display ID or Alias of the Blocking Item.
     #[arg(value_name = "BLOCKING")]
-    pub blocking: String,
+    blocking: Option<String>,
+    /// Record an External Blocker in the Repository Store.
+    #[arg(long, value_name = "REASON")]
+    external: Option<Reason>,
 }
 
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
+    let Args {
+        blocked: blocked_arg,
+        blocking,
+        external,
+    } = args;
+    if let Some(reason) = external {
+        return add_external(deps, &blocked_arg, &reason);
+    }
+    let blocking_arg = blocking.expect("clap requires a source");
     let (mut store, blocked, blocking) =
-        dependency_edge::resolve(deps, &args.blocked, &args.blocking)?;
+        blocker::resolve_dependency(deps, &blocked_arg, &blocking_arg)?;
 
     match dependency::add_dependency(
         &mut store,
@@ -32,8 +47,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         Ok(()) => {
             let _ = writeln!(
                 deps.stdout,
-                "Blocked: {} blocked by {}",
-                args.blocked, args.blocking
+                "Blocked: {blocked_arg} blocked by {blocking_arg}"
             );
             Ok(Exit::Ok)
         }
@@ -41,23 +55,19 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
             Err(CommandError::failure("endpoint missing in items table"))
         }
         Err(AddDependencyError::BlockedDone) => Err(CommandError::failure(format!(
-            "blocked '{}' is done",
-            args.blocked
+            "blocked '{blocked_arg}' is done"
         ))),
         Err(AddDependencyError::BlockingDone) => Err(CommandError::failure(format!(
-            "blocking '{}' is done",
-            args.blocking
+            "blocking '{blocking_arg}' is done"
         ))),
         Err(err @ AddDependencyError::Cycle { .. }) => Err(CommandError::failure(err.to_string())),
         Err(AddDependencyError::BackendBlockedLocalBlocking) => {
             Err(CommandError::failure(format!(
-                "Backend blocked '{}' cannot depend on Local blocking item '{}'",
-                args.blocked, args.blocking
+                "Backend blocked '{blocked_arg}' cannot depend on Local blocking item '{blocking_arg}'"
             )))
         }
         Err(AddDependencyError::BackendKindMismatch) => Err(CommandError::failure(format!(
-            "Backend blocked '{}' cannot depend on blocking item '{}' from another Backend kind",
-            args.blocked, args.blocking
+            "Backend blocked '{blocked_arg}' cannot depend on blocking item '{blocking_arg}' from another Backend kind"
         ))),
         Err(AddDependencyError::Sqlite(err)) => Err(resolver::storage_error(&err)),
         Err(AddDependencyError::BackendBinding(err)) => Err(resolver::backend_binding_error(&err)),
@@ -65,6 +75,28 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
             "failed to append Mutation: {err}"
         ))),
     }
+}
+
+fn add_external(
+    deps: &mut Deps<'_>,
+    blocked_arg: &str,
+    reason: &Reason,
+) -> Result<Exit, CommandError> {
+    let (mut store, blocked) = blocker::resolve_blocked(deps, blocked_arg)?;
+    let added =
+        external_blocker::add(&mut store, deps.clock, &blocked.id, reason).map_err(|error| {
+            match error {
+                AddError::Done => CommandError::failure(format!("blocked '{blocked_arg}' is done")),
+                AddError::Storage(err) => resolver::storage_error(&err),
+            }
+        })?;
+    drop(store);
+    let _ = writeln!(
+        deps.stdout,
+        "Added External Blocker {EXTERNAL_PREFIX}{} to {}",
+        added.slug, added.display_id
+    );
+    Ok(Exit::Ok)
 }
 
 #[cfg(test)]
@@ -122,7 +154,8 @@ mod tests {
             &mut h,
             Args {
                 blocked: "tk-2".into(),
-                blocking: "tk-1".into(),
+                blocking: Some("tk-1".into()),
+                external: None,
             },
         );
         assert_eq!(code, Exit::Ok);
@@ -154,7 +187,8 @@ mod tests {
             &mut h,
             Args {
                 blocked: "tk-1".into(),
-                blocking: "tk-1".into(),
+                blocking: Some("tk-1".into()),
+                external: None,
             },
         );
         assert_eq!(code, Exit::Failure);

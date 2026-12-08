@@ -277,11 +277,6 @@ mod tests {
         );
         assert_decodes(b"add_dependency", MutationType::AddDependency);
         assert_decodes(b"remove_dependency", MutationType::RemoveDependency);
-        assert_decodes(b"add_external_blocker", MutationType::AddExternalBlocker);
-        assert_decodes(
-            b"resolve_external_blocker",
-            MutationType::ResolveExternalBlocker,
-        );
         assert_decodes(b"promote_ticket", MutationType::PromoteTicket);
         assert_decodes(b"promote_epic", MutationType::PromoteEpic);
 

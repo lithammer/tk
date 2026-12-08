@@ -604,11 +604,6 @@ pub enum LoadApplicableError {
     /// enum does not decode — fires when schema and enum drift.
     #[error("unrecognised mutation_type: {0}")]
     UnknownMutationType(String),
-    /// `mutation_type` decoded, but [`MutationPayload`] has no matching variant
-    /// (today: `*_external_blocker`). A forward-compatibility guard so a
-    /// future Mutation kind cannot be silently skipped.
-    #[error("no payload projection for mutation kind: {0}")]
-    PayloadVariantMissing(MutationType),
     /// `payload_json` parsed as JSON (the column's CHECK guarantees that) but
     /// did not match the variant's shape — Repository Store corruption.
     ///
@@ -692,20 +687,13 @@ pub fn load_applicable_mutations(
         let mutation_type = MutationType::from_str(&type_text)
             .map_err(|_| LoadApplicableError::UnknownMutationType(type_text))?;
         let payload =
-            mutations::decode_payload(mutation_type, &payload_text).map_err(
-                |error| match error {
-                    mutations::DecodePayloadError::Json(source) => {
-                        LoadApplicableError::PayloadJson {
-                            sequence,
-                            mutation_type,
-                            source,
-                        }
-                    }
-                    mutations::DecodePayloadError::Unsupported => {
-                        LoadApplicableError::PayloadVariantMissing(mutation_type)
-                    }
-                },
-            )?;
+            mutations::decode_payload(mutation_type, &payload_text).map_err(|source| {
+                LoadApplicableError::PayloadJson {
+                    sequence,
+                    mutation_type,
+                    source,
+                }
+            })?;
 
         out.push(ApplicableMutationRow {
             sequence,
@@ -864,9 +852,6 @@ pub fn resolve_backend_operation(
             BackendOperation::Create(BackendCreate::Epic {
                 snapshot: TitleBody { title, body },
             })
-        }
-        (MutationType::AddExternalBlocker | MutationType::ResolveExternalBlocker, _) => {
-            return Err(LoadApplicableError::PayloadVariantMissing(mutation_type));
         }
         _ => return Err(shape_error()),
     };
@@ -1358,8 +1343,6 @@ pub fn mark_mutation_skipped(
         | MutationType::ClearTicketContainer
         | MutationType::AddDependency
         | MutationType::RemoveDependency
-        | MutationType::AddExternalBlocker
-        | MutationType::ResolveExternalBlocker
         // Unreachable past the Promotion refusal above; named so the match
         // stays exhaustive rather than resting on that early return.
         | MutationType::PromoteTicket
@@ -2043,8 +2026,6 @@ fn local_shields(conn: &Connection) -> Result<LocalShields, RefreshStoreError> {
                 shields.containers.insert(item_id);
             }
             MutationType::SetItemStatus
-            | MutationType::AddExternalBlocker
-            | MutationType::ResolveExternalBlocker
             | MutationType::PromoteTicket
             | MutationType::PromoteEpic => {}
         }
@@ -3725,12 +3706,6 @@ mod tests {
                 ItemClass::Ticket,
                 r#"{"blocking_id":"other"}"#,
             ),
-            (MutationType::AddExternalBlocker, ItemClass::Ticket, "{}"),
-            (
-                MutationType::ResolveExternalBlocker,
-                ItemClass::Ticket,
-                "{}",
-            ),
             (
                 MutationType::PromoteTicket,
                 ItemClass::Ticket,
@@ -4767,27 +4742,6 @@ mod tests {
                 ref item_id,
             }) if item_id == "blocking"
         ));
-    }
-
-    #[test]
-    fn load_applicable_rejects_payload_variant_missing() {
-        let conn = open_seeded();
-        backend_ticket(&conn, "t1", "gh-1", "1", 1);
-        insert_fixture_mutation(
-            &conn,
-            FixtureMutation {
-                sequence: 1,
-                payload_json: "{}",
-                state: MutationState::Pending,
-                ..FixtureMutation::new(MutationType::AddExternalBlocker, "t1")
-            },
-        )
-        .unwrap();
-
-        match load_applicable_mutations(&conn).unwrap_err() {
-            LoadApplicableError::PayloadVariantMissing(MutationType::AddExternalBlocker) => {}
-            other => panic!("expected PayloadVariantMissing, got {other:?}"),
-        }
     }
 
     #[test]

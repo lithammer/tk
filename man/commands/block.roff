@@ -1,0 +1,20 @@
+Use
+.B \-\-external
+to record a blocker that has no Ticket or Epic of its own. External Blockers
+stay in the Repository Store, even for Backend Items. A done Item cannot take
+a new External Blocker.
+.PP
+.nf
+tk block tk-42 \-\-external "Waiting for vendor access"
+.fi
+.PP
+tk drops a leading "waiting for", "waiting on", or "blocked by" and joins the
+remaining lowercase words with hyphens. The base slug uses up to 40
+characters, stopping at a word boundary when possible. If no words remain,
+tk uses "blocker".
+.PP
+If the slug is taken on that Item, tk tries \-2, \-3, and so on. Resolved
+External Blockers keep their slugs.
+.PP
+.B tk show
+lists each unresolved External Blocker with its slug and reason.

@@ -38,6 +38,7 @@ pub struct ItemSummary {
 /// One unresolved External Blocker rendered in `tk show`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalBlockerSummary {
+    pub id: String,
     pub reason: String,
 }
 
@@ -297,15 +298,16 @@ fn read_external_blockers(
     item_id: &str,
 ) -> Result<Vec<ExternalBlockerSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "select reason \
+        "select id, reason \
            from external_blockers \
           where item_id = ?1 \
             and resolved_at is null \
-          order by created_at asc",
+          order by created_at, id",
     )?;
     stmt.query_map(params![item_id], |row| {
         Ok(ExternalBlockerSummary {
-            reason: row.get(0)?,
+            id: row.get(0)?,
+            reason: row.get(1)?,
         })
     })?
     .collect()

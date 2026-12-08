@@ -1,0 +1,15 @@
+To resolve an External Blocker, copy its
+.B @slug
+from
+.B tk show
+for the Blocked Item. Quote the
+.B @slug
+in PowerShell.
+.PP
+.nf
+tk unblock tk-42 "@vendor-access"
+.fi
+.PP
+Resolving an External Blocker writes only to the Repository Store. You can
+resolve one after the Item is done. Running the command again succeeds and
+keeps the original resolution time.
