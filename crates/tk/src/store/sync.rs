@@ -2449,15 +2449,14 @@ pub struct LogListRow {
     pub sequence: i64,
     pub state: MutationState,
     pub mutation_type: MutationType,
-    pub target_display_id: String,
-    /// Class of the target Item, mirroring [`LogDetailRow::item_class`] so
-    /// both log views describe their target the same way.
+    /// For Cancelled and Abandoned Mutations, the Display ID at withdrawal,
+    /// if known. For all other Mutations, the current Display ID.
+    pub target_display_id: Option<String>,
     pub item_class: ItemClass,
     pub created_at: Timestamp,
-    /// Decoded `Failure.detail`; set for failed and indeterminate applying rows.
+    /// The recorded failure detail, if the Mutation still carries one.
     pub failure_detail: Option<String>,
-    /// Decoded `Failure.class`; set for rows carrying failure evidence. `Some(Unknown)` is
-    /// a failure tk could not classify — rendering suppresses it.
+    /// The recorded failure class. The log leaves out the label for `Unknown`.
     pub failure_class: Option<FailureClass>,
 }
 
@@ -2467,7 +2466,8 @@ pub struct LogDetailRow {
     pub sequence: i64,
     pub state: MutationState,
     pub mutation_type: MutationType,
-    pub target_display_id: String,
+    /// See [`LogListRow::target_display_id`].
+    pub target_display_id: Option<String>,
     pub item_class: ItemClass,
     pub payload_json: String,
     pub failure_detail: Option<String>,
@@ -2501,6 +2501,11 @@ pub fn mutation_log_is_empty(conn: &Connection) -> Result<bool, LogError> {
     Ok(any.is_none())
 }
 
+const LOG_TARGET_DISPLAY_VALUE: &str = "case when m.state in ('cancelled', 'abandoned') \
+    then m.withdrawn_target_display_value \
+    else (select i.display_value from items i where i.id = m.item_id and i.item_class = m.item_class) \
+    end";
+
 /// Return Mutation Log rows matching `filter` in ascending sequence order.
 pub fn list_mutation_log(
     conn: &Connection,
@@ -2517,10 +2522,9 @@ pub fn list_mutation_log(
         LogListFilter::Abandoned => "where m.state = 'abandoned'",
     };
     let sql = format!(
-        "select m.sequence, m.state, m.mutation_type, i.display_value, \
+        "select m.sequence, m.state, m.mutation_type, {LOG_TARGET_DISPLAY_VALUE}, \
                 m.item_class, m.created_at, m.failure_json \
            from mutations m \
-           join items i on i.id = m.item_id and i.item_class = m.item_class \
           {where_clause} \
           order by m.sequence asc"
     );
@@ -2556,12 +2560,13 @@ pub fn show_mutation_log(conn: &Connection, sequence: i64) -> Result<LogDetailRo
     // surface `rusqlite::Error`, not `LogError`.
     let (mut detail, raw_failure) = conn
         .query_row(
-            "select m.sequence, m.state, m.mutation_type, i.display_value, \
+            &format!(
+                "select m.sequence, m.state, m.mutation_type, {LOG_TARGET_DISPLAY_VALUE}, \
                     m.item_class, m.payload_json, m.failure_json, \
                     m.created_at, m.state_changed_at \
                from mutations m \
-               join items i on i.id = m.item_id and i.item_class = m.item_class \
-              where m.sequence = ?1",
+              where m.sequence = ?1"
+            ),
             params![sequence],
             |r| {
                 let raw_failure: Option<String> = r.get(6)?;
@@ -6202,7 +6207,6 @@ mod tests {
 
     #[test]
     fn list_default_returns_every_state_but_applied_with_failure_detail() {
-        // A withdrawal is visible without a flag (ADR-0039).
         let conn = open_seeded();
         seed_log_fixture(&conn);
 
@@ -6218,7 +6222,7 @@ mod tests {
             rows[1].failure_detail.as_deref(),
             Some("HTTP 422: rejected")
         );
-        assert_eq!(rows[1].target_display_id, "gh-2");
+        assert_eq!(rows[1].target_display_id.as_deref(), Some("gh-2"));
         assert_eq!(rows[3].state, MutationState::Applying);
         assert_eq!(rows[3].failure_detail.as_deref(), Some("unknown effect"));
         assert_eq!(rows[4].state, MutationState::Cancelled);
@@ -6260,7 +6264,7 @@ mod tests {
         assert_eq!(detail.sequence, 2);
         assert_eq!(detail.state, MutationState::Failed);
         assert_eq!(detail.mutation_type, MutationType::SetItemStatus);
-        assert_eq!(detail.target_display_id, "gh-2");
+        assert_eq!(detail.target_display_id.as_deref(), Some("gh-2"));
         assert_eq!(detail.item_class, ItemClass::Ticket);
         assert_eq!(detail.payload_json, r#"{"status":"done"}"#);
         assert_eq!(detail.failure_detail.as_deref(), Some("HTTP 422: rejected"));

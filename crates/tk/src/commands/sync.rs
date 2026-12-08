@@ -17,11 +17,12 @@ use crate::commands::promote::{
 use crate::commands::pull_warning::sync_and_warn;
 use crate::commands::resolver;
 use crate::domain::backend_outcome::FailureClass;
+use crate::domain::item_class::ItemClass;
 use crate::domain::mutation_state::MutationState;
 use crate::remote::factory;
 use crate::render::palette;
 use crate::render::sanitize;
-use crate::render::styler::SubStyler;
+use crate::render::styler::{Styled, SubStyler};
 use crate::store::promotion::{CancellationDependencies, OrderedRecovery, SkipPromotionRecovery};
 use crate::store::sync::{
     self as store_sync, LogDetailRow, LogError, LogListFilter, LogListRow, MarkSkippedError,
@@ -176,12 +177,17 @@ fn run_log(deps: &mut Deps<'_>, args: LogArgs) -> Result<Exit, CommandError> {
         LogListFilter::Default
     };
 
-    let rows =
-        store_sync::list_mutation_log(store.conn(), filter).map_err(|err| log_error(&err))?;
-    if rows.is_empty() {
-        let message = match filter {
+    // Keep both reads in one snapshot so a concurrent append can't make an empty
+    // log look drained.
+    let snapshot = store
+        .conn()
+        .unchecked_transaction()
+        .map_err(|err| resolver::storage_error(&err))?;
+    let rows = store_sync::list_mutation_log(&snapshot, filter).map_err(|err| log_error(&err))?;
+    let empty_message = if rows.is_empty() {
+        Some(match filter {
             LogListFilter::Default => {
-                if store_sync::mutation_log_is_empty(store.conn()).map_err(|err| log_error(&err))? {
+                if store_sync::mutation_log_is_empty(&snapshot).map_err(|err| log_error(&err))? {
                     "No Mutations recorded."
                 } else {
                     "All Mutations applied."
@@ -192,7 +198,12 @@ fn run_log(deps: &mut Deps<'_>, args: LogArgs) -> Result<Exit, CommandError> {
             LogListFilter::Skipped => "No skipped Mutations.",
             LogListFilter::Cancelled => "No cancelled Mutations.",
             LogListFilter::Abandoned => "No abandoned Mutations.",
-        };
+        })
+    } else {
+        None
+    };
+    drop(snapshot);
+    if let Some(message) = empty_message {
         let _ = writeln!(deps.stdout, "{message}");
         return Ok(Exit::Ok);
     }
@@ -363,19 +374,9 @@ fn run_sync_error(err: &RunSyncError) -> CommandError {
     }
 }
 
-/// Render one Mutation Log row.
+/// Keep the continuation marker plain to match the `tk list` tree.
 ///
-/// The state token and the target Display ID carry palette entries; the
-/// sequence, the Mutation Type, the timestamp, the `└─` continuation, and
-/// the `[class]` tag stay plain. The continuation is plain to match
-/// `tk list`, which passes its own tree prefix unstyled, and the `[class]`
-/// tag because a Failure Class has no colour meaning anywhere else.
-///
-/// Writes are unchecked (`let _ =`) like the rest of `tk sync`, where the
-/// styled read commands instead propagate `io::Result` and convert once
-/// through `cli::write_error`. gh-95 owns unifying the two. Every span here
-/// is a self-contained `wrap`, so no dropped write can leave an `open` span
-/// unclosed and bleed style into the rest of the terminal.
+/// Like `tk sync`, this view discards write errors (gh-95).
 fn render_log_row<W: Write + ?Sized>(stdout: &mut W, row: &LogListRow, styler: SubStyler) {
     let _ = writeln!(
         stdout,
@@ -383,13 +384,11 @@ fn render_log_row<W: Write + ?Sized>(stdout: &mut W, row: &LogListRow, styler: S
         row.sequence,
         styler.wrap(palette::mutation_state_style(row.state), row.state.text()),
         row.mutation_type,
-        styler.wrap(palette::id_style(row.item_class), &row.target_display_id),
+        style_log_target(styler, row.item_class, row.target_display_id.as_deref()),
         row.created_at.strftime("%Y-%m-%dT%H:%M:%S.%3fZ")
     );
     if let Some(detail) = &row.failure_detail {
         let _ = write!(stdout, "  └─ ");
-        // The class is shown only when the adapter actually classified the
-        // failure; an `unknown` row carries no signal, so it renders bare.
         if let Some(class) = row.failure_class.filter(|c| *c != FailureClass::Unknown) {
             let _ = write!(stdout, "[{class}] ");
         }
@@ -402,13 +401,9 @@ fn render_log_row<W: Write + ?Sized>(stdout: &mut W, row: &LogListRow, styler: S
     }
 }
 
-/// Render the `tk sync log <sequence>` detail view.
+/// Use the list view's styles and keep the aligned labels plain.
 ///
-/// Styles the same two tokens the list row does — the state, inside its
-/// brackets, and the Display ID. The aligned field labels stay plain: the
-/// alignment already guides the eye, and `tk show` bolds section headers but
-/// has no field labels of its own to match. See [`render_log_row`] on the
-/// unchecked writes.
+/// See [`render_log_row`] for write errors.
 fn render_log_detail<W: Write + ?Sized>(stdout: &mut W, detail: &LogDetailRow, styler: SubStyler) {
     let _ = writeln!(
         stdout,
@@ -423,9 +418,10 @@ fn render_log_detail<W: Write + ?Sized>(stdout: &mut W, detail: &LogDetailRow, s
     let _ = writeln!(
         stdout,
         "Target:     {} ({})",
-        styler.wrap(
-            palette::id_style(detail.item_class),
-            &detail.target_display_id
+        style_log_target(
+            styler,
+            detail.item_class,
+            detail.target_display_id.as_deref()
         ),
         detail.item_class
     );
@@ -461,6 +457,17 @@ fn render_log_detail<W: Write + ?Sized>(stdout: &mut W, detail: &LogDetailRow, s
         if !d.ends_with('\n') {
             let _ = stdout.write_all(b"\n");
         }
+    }
+}
+
+fn style_log_target(
+    styler: SubStyler,
+    item_class: ItemClass,
+    display_id: Option<&str>,
+) -> Styled<'_> {
+    match display_id {
+        Some(id) => styler.wrap(palette::id_style(item_class), id),
+        None => styler.wrap(anstyle::Style::new(), "<unknown>"),
     }
 }
 

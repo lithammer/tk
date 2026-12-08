@@ -302,6 +302,14 @@ pub const MIGRATION_25: Migration = Migration {
     foreign_keys: ForeignKeys::On,
 };
 
+/// Adds the target Display ID at withdrawal. Backfills withdrawn Promotions
+/// whose Item has a single local Display ID.
+pub const MIGRATION_26: Migration = Migration {
+    version: 26,
+    sql: include_str!("migrations/026_withdrawn_mutation_target.sql"),
+    foreign_keys: ForeignKeys::On,
+};
+
 /// Ordered migration list applied by [`apply_all`].
 pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_1,
@@ -329,13 +337,14 @@ pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_23,
     MIGRATION_24,
     MIGRATION_25,
+    MIGRATION_26,
 ];
 
 /// Highest schema version this binary can apply. Named so future migrations
 /// surface the threshold to `grep` instead of hiding it behind `.last()`.
 /// Adding a migration is a two-line patch: append to `ALL_MIGRATIONS`, bump
 /// this constant, with a debug_assert below catching the drift.
-pub const MAX_KNOWN_VERSION: u32 = MIGRATION_25.version;
+pub const MAX_KNOWN_VERSION: u32 = MIGRATION_26.version;
 
 /// Errors returned while applying migrations.
 #[derive(Debug, Error)]
