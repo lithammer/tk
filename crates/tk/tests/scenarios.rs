@@ -11,6 +11,115 @@ use std::process::{Command, Output};
 mod support;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[test]
+fn editor_draft_disposition_depends_on_editor_and_creation_results() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = Repo::new("editor");
+    repo.run("init");
+    let drafts = repo.root.join("drafts");
+    fs::create_dir(&drafts).unwrap();
+    let editor = repo.root.join("test editor.sh");
+    let message = "Draft title\n\nDraft body\n";
+    fs::write(
+        &editor,
+        "set -eu\nprintf 'Draft title\\n\\nDraft body\\n' > \"$2\"\n\
+         printf 'Earlier version\\n' > \"$2~\"\nexit \"$1\"\n",
+    )
+    .unwrap();
+    let editor = shlex::try_quote(editor.to_str().unwrap())
+        .unwrap()
+        .into_owned();
+    let count_items = || -> i64 {
+        rusqlite::Connection::open(repo.db_path())
+            .unwrap()
+            .query_row("select count(*) from items", [], |row| row.get(0))
+            .unwrap()
+    };
+    let add_from_editor = |exit, args: &[&str]| {
+        // Use umask 022 to catch a draft directory created with the default mode.
+        let mut command = Command::new("sh");
+        support::configure(&mut command, &repo.cwd, &repo.root);
+        command
+            .args([
+                "-c",
+                "umask 022; exec \"$@\"",
+                "sh",
+                env!("CARGO_BIN_EXE_tk-test-helper"),
+            ])
+            .arg("add")
+            .args(args)
+            .env("TK_TEST_EDITOR", "1")
+            .env("TMPDIR", &drafts)
+            .env_remove("VISUAL")
+            .env("EDITOR", format!("sh {editor} {exit}"))
+            .output()
+            .unwrap()
+    };
+
+    let added = add_from_editor(0, &["--epic"]);
+    assert!(added.status.success(), "{added:?}");
+    assert_eq!(count_items(), 1);
+    assert_eq!(
+        fs::read_dir(&drafts).unwrap().count(),
+        0,
+        "successful creation left a draft or backup"
+    );
+
+    let rejected = add_from_editor(7, &[]);
+    assert_eq!(
+        rejected.status.code(),
+        Some(1),
+        "editor exit guard failed: {rejected:?}"
+    );
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("exit status: 7"));
+    assert_eq!(count_items(), 1);
+    assert_eq!(
+        fs::read_dir(&drafts).unwrap().count(),
+        0,
+        "a failed editor left a draft or backup"
+    );
+
+    let rejected = add_from_editor(0, &["--parent", "missing"]);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    let stderr = String::from_utf8(rejected.stderr).unwrap();
+    assert!(stderr.contains("parent 'missing' is not a known Display ID or Alias"));
+    assert_eq!(count_items(), 1);
+    let path = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("Editor draft kept at "))
+        .map(Path::new)
+        .expect("a valid draft must have a recovery path");
+    assert_eq!(
+        fs::read_to_string(path).expect("the reported draft must exist"),
+        message
+    );
+    assert_eq!(
+        path.parent()
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700,
+        "the saved draft directory must be private"
+    );
+
+    let retry = support::command(&repo.cwd, &repo.root)
+        .args(["add", "--parent", "editor-1", "-F"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    let ticket = repo.run("show editor-2");
+    assert!(
+        ticket.contains("Draft title") && ticket.contains("Draft body"),
+        "{ticket}"
+    );
+}
+
 #[test]
 fn stderr_diagnostics_honor_forced_color_and_no_color() {
     let repo = Repo::new("color");

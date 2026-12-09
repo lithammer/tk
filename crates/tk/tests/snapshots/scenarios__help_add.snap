@@ -2,17 +2,36 @@
 source: crates/tk/tests/scenarios.rs
 expression: "p.run(&format!(\"{command} --help\"))"
 ---
-Create a local Ticket or Epic
+Create a local Ticket or Epic.
+
+If stdin and stdout are terminals, omit -m and -F to open an editor.
 
 Usage: tk add [OPTIONS]
 
 Options:
-  -m, --message <MESSAGE>    Message paragraph; repeatable (-m title -m body ...). Conflicts with -F
-  -F, --file <PATH>          Read the message from a file, or '-' for stdin
-      --bug                  Create a bug Ticket (conflicts with --epic)
-      --epic                 Create an Epic (conflicts with --bug, --priority, --effort, --parent)
-  -P, --parent <CONTAINER>   Place the new Ticket under an Epic or Ticket by Display ID or Alias
-  -p, --priority <PRIORITY>  Set Priority (P0..P3). Tickets only
-      --effort <EFFORT>      Set Effort (low, medium, high). Tickets only
-      --triage               Capture the Ticket for evaluation before it is suitable to take on
-  -h, --help                 Print help
+  -m, --message <MESSAGE>
+          Message paragraph; repeatable (-m title -m body ...). Conflicts with -F
+
+  -F, --file <PATH>
+          Read the message from a file, or '-' for stdin
+
+      --bug
+          Create a bug Ticket (conflicts with --epic)
+
+      --epic
+          Create an Epic (conflicts with --bug, --priority, --effort, --parent)
+
+  -P, --parent <CONTAINER>
+          Place the new Ticket under an Epic or Ticket by Display ID or Alias
+
+  -p, --priority <PRIORITY>
+          Set Priority (P0..P3). Tickets only
+
+      --effort <EFFORT>
+          Set Effort (low, medium, high). Tickets only
+
+      --triage
+          Capture the Ticket for evaluation before it is suitable to take on
+
+  -h, --help
+          Print help (see a summary with '-h')

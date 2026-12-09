@@ -76,6 +76,7 @@ fn main() -> ExitCode {
         stdout_is_terminal,
         stderr: &mut stderr,
         stdin: &mut stdin,
+        stdin_is_terminal: || io::stdin().is_terminal(),
         runner: &runner,
         clock: &clock,
         rng: &mut rng,

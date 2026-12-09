@@ -19,6 +19,7 @@ pub mod detach;
 pub mod done;
 pub mod grep;
 pub mod init;
+mod input;
 pub mod item_header;
 pub mod item_row;
 pub mod item_status;

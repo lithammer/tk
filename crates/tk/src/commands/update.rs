@@ -9,7 +9,7 @@
 use clap::Args as ClapArgs;
 
 use crate::cli::{CommandError, Deps, Exit};
-use crate::commands::resolver;
+use crate::commands::{input, resolver};
 use crate::domain::effort::Effort;
 use crate::domain::item_class::ItemClass;
 use crate::domain::mutation_payload::ContentEdit;
@@ -83,17 +83,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
     let title = args.title.as_deref().map(validate_title).transpose()?;
     let body = match args.body_file.as_deref() {
-        Some("-") => {
-            let mut body = String::new();
-            deps.stdin.read_to_string(&mut body).map_err(|err| {
-                CommandError::failure(format!("failed to read body from stdin: {err}"))
-            })?;
-            Some(body)
-        }
-        Some(path) => Some(
-            std::fs::read_to_string(deps.cwd.join(path))
-                .map_err(|err| CommandError::failure(format!("failed to read '{path}': {err}")))?,
-        ),
+        Some(path) => Some(input::read_file_or_stdin(deps, path, "body")?),
         None => args.body,
     };
     if body.as_deref().is_some_and(|body| body.contains('\0')) {
