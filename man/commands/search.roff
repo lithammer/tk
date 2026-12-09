@@ -29,18 +29,17 @@ No items match "auth".
 .PP
 On success it prints the matching rows followed by the List Tree summary. A
 done Ticket queued for a status update to the Backend still carries its
-marker \(em closing it locally does not mean the Backend agrees yet:
+marker: closing it locally does not mean the Backend agrees yet. Square
+brackets stand in for status glyphs, and an asterisk stands in for the filled
+circle before a title:
 .PP
 .RS 4
 .nf
-○ project-1 [epic] ● Auth rework
-◐ project-2 [P2] ● Add auth middleware
-✓ project-3 [P2] ~ Auth token refresh
---------------------------------------------------------------------------------
-Total: 3 items (1 open, 1 active, 1 done)
+[open] project-1 [epic] * Auth rework
+[active] project-2 [P2] * Add auth middleware
+[done] project-3 [P2] ~ Auth token refresh
 
-Status: ○ open  ◐ active  ✓ done
-Blocked: ⊘ blocked
+Total: 3 items (1 open, 1 active, 1 done)
 Mutations: ~ pending
 .fi
 .RE

@@ -1,86 +1,44 @@
-The Repository Store is a SQLite database at
-\fI<local data>/tk/stores/<Store ID>/tk.db\fR. The local data root is the
-platform-local user data directory: XDG data home on Linux, Application Support
-on macOS, and LocalAppData on Windows. All linked Workspaces share the Store.
-It survives deletion of the repository until the user explicitly deletes it.
-The repository-local \fItk.storeId\fR and the Store's \fIstore.json\fR must
-agree on its identity and Git Common Directory association.
-.PP
-Ordinary commands read Git metadata without writing it or refreshing the manifest.
-They still need a writable Store directory for SQLite and lock files. Sandboxes
-must grant the specific Store directory as a writable root. Initialization and
-reassociation also write Git config and the data-root initialization lock.
-.PP
-For a legacy Store under \fI<git-common-dir>/tk/\fR, stop all tk processes,
-then run \fBtk init\fR. Keep old binaries stopped through retries and cleanup.
-Init moves a consistent SQLite image and all Store Backups into
-\fI<local data>/tk/stores/<Store ID>/\fR and reports both locations and the ID.
-Ordinary commands direct you to init; Prime stays silent.
-.PP
-If migration stops before installing the Git pointer, the legacy Store remains
-authoritative. Run init again: it retains the Store ID and rebuilds the image
-from the current legacy data. After pointer installation, the durable Store is
-authoritative and retry only finishes cleanup. If legacy files changed after
-cutover, tk preserves both Stores and refuses cleanup; restore manually.
-Do not remove \fItk-migration.json\fR or \fImigration.json\fR to bypass a refusal.
-Unknown files, invalid metadata, and unsafe or busy Stores require inspection.
-.PP
-File contents are flushed on every platform; directory entries are also flushed
-on Unix. Process-interruption recovery is supported; Windows sudden-power-loss
-safety is not established by this protocol. On Unix, hard-linked legacy databases
-are refused: replace the hard links with independent copies before retrying.
-Attach and new refuse legacy data and pending migrations.
-.PP
-With a broken association, plain init can repair a uniquely identified Vacant
-Store after confirming release of its former ownership. The candidate must match
-the referenced Store ID or current canonical Git Common Directory; Remote URLs
-and historical paths alone do not authorize repair. Its database and all retained
-Store Backups must contain no user-owned data beyond initialization defaults.
-Unreadable or incompletely inspected contents require explicit recovery.
-Otherwise plain init prints ranked Store evidence and complete recovery commands.
-Use \fBtk init \-\-attach\fR \fIStore-ID\fR to attach a valid,
-readable Store after its former repository releases ownership. Use
-\fBtk init \-\-new\fR to create a distinct Store while preserving prior Stores.
-Both options refuse healthy associations and cannot be combined. A missing
-referenced Store is reported as possible data loss; its ID is never recreated.
-.PP
-Unreadable or invalid metadata requires manual restoration. Failed ownership
-inspection never permits attachment. If the former Git Common Directory's parent
-is missing, restore access to that parent first; it may be an unavailable volume.
-An active command holds the Store's association lock until it closes the database,
-so attachment may ask you to retry. After an interrupted attachment, retry the
-same attach command; if Git already installed the pointer, plain init confirms it.
-.PP
+On success,
 .B tk init
-is idempotent. If the store already exists and is current, it reports the
-existing path instead of recreating it.
+prints the Repository Store path. The Store lives outside the checkout, in
+platform-local user data. All linked Workspaces share it, and deleting the
+checkout leaves it intact. To create or attach a Store in a sandbox, allow
+writes to the Store directory and Git config.
 .PP
-When a Store needs a schema upgrade,
-.B tk
-writes a Store Backup to
-\fI<local data>/tk/stores/<Store ID>/backups/\fR before it runs any schema
-migrations. It keeps the new backup and up to nine existing backups with
-the latest timestamps. Backups with the same timestamp and schema version
-get distinct names. If the backup fails,
-.B tk
-leaves the Store at its original schema.
+.B Legacy migration
 .PP
-After releasing the exclusive locks, the command prints
-.B "tk: Store Backup written to"
-on stderr followed by the path, even when a migration fails.
-It quotes and escapes paths with control characters or line separators.
-.B tk prime
-skips the backup notice.
+Stop all tk processes and run
+.BR "tk init" .
+Keep old binaries stopped until cleanup finishes. If interrupted, rerun init.
+If tk reports changes to the legacy files after migration, keep both Stores
+and recover manually. Do not remove migration records to bypass a refusal.
 .PP
-Restoring a backup does not reverse an upgrade: the current binary re-applies
-the same migrations the next time it opens the store. To recover a value a migration lost, read it out of
-the backup with an external
+.B Broken association
+.PP
+Plain
+.B tk init
+can repair a uniquely identified Vacant Store. Otherwise, follow the recovery
+commands it prints. Use
+.BI "tk init \-\-attach " STORE_ID
+to reuse a Store after its former repository releases ownership. If the
+former checkout is on an unavailable volume, restore access before retrying.
+If interrupted, retry the same attach command. Use
+.B "tk init \-\-new"
+to start separately without overwriting existing Stores.
+.PP
+Both options refuse a healthy association. A missing Store is possible data
+loss: restore it from backup rather than trying to recreate its ID.
+.PP
+.B Upgrade backups
+.PP
+Even a read command can upgrade an older Store. tk backs up the database
+before upgrading and aborts the upgrade if the backup fails. Backups are in
+.I backups/
+beside the database; tk reports the backup path on standard error even if the
+upgrade fails.
+.PP
+Restoring a backup does not roll back an upgrade: tk applies the same
+migrations the next time it opens the Store. To recover a lost value, read it
+from the backup with
 .BR sqlite3 (1)
-\(em which
-.B tk
-does not ship \(em and re-apply it through the normal commands. If a backup is
-copied over
-\fItk.db\fR anyway, delete \fItk.db\-wal\fR and \fItk.db\-shm\fR first; the
-copy is not in WAL mode, and the store stays out of WAL until
-.B tk init
-runs again.
+(not shipped with tk) and re-apply it through the normal commands.

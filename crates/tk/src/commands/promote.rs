@@ -52,8 +52,8 @@ pub struct Args {
     /// Display ID or Alias of the Ticket or Epic to promote.
     #[arg(value_name = "ID", required = true)]
     pub id: Option<String>,
-    /// Also promote the Local Tickets the Epic or Ticket directly holds — its
-    /// Promotion Children.
+    /// Also promote the Epic or Ticket's Promotion Children (Local Tickets it
+    /// directly holds).
     #[arg(long)]
     pub children: bool,
 }

@@ -8,8 +8,8 @@ A pending or failed Promotion is cancelled, because neither created a Backend
 object. An applying Promotion is abandoned instead: tk never observed what its
 creation did, so the withdrawal reports that any object it created is now
 untracked and cannot name it. Find such an object upstream and adopt or close
-it. A Promotion the Backend already accepted is reported and left in place —
-tk never deletes a Backend object.
+it. tk reports any Promotion the Backend already accepted and leaves it in
+place. tk never deletes a Backend object.
 .PP
 Cancellation is refused while a withdrawal would leave a backend-backed Blocked
 Item waiting on an item returning to Local; drop the Dependency with

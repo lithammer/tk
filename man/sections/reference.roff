@@ -27,7 +27,8 @@ Use your GitHub CLI token for one update:
 .PP
 .RS 4
 .nf
-GH_TOKEN="$(gh auth token --hostname github.com)" tk self-update
+GH_TOKEN="$(gh auth token \-\-hostname github.com)" \e
+  tk self\-update
 .fi
 .RE
 .TP
@@ -36,7 +37,8 @@ Supplies a Scope to
 .B tk next
 and
 .BR "tk list" .
-The value is the Display ID or Alias of an Epic. A positional
+The value is the Display ID or Alias of an Epic or Ticket Container. A
+positional
 .I epic-id
 argument overrides it; unset or empty means no Scope.
 .TP
@@ -68,7 +70,7 @@ Create a local Ticket from a file:
 .PP
 .RS 4
 .nf
-tk add -F followup.md
+tk add \-F followup.md
 .fi
 .RE
 .PP
@@ -76,12 +78,9 @@ Create a local Ticket from standard input:
 .PP
 .RS 4
 .nf
-tk add -F - <<'EOF'
-Investigate flaky login retry
-
-Repro is intermittent on the staging cluster.
-First seen 2026-04-30.
-EOF
+printf '%s\en' \e
+  'Investigate flaky login retry' '' \e
+  'Repro is intermittent on staging.' | tk add \-F \-
 .fi
 .RE
 .PP
@@ -89,8 +88,8 @@ Create an Epic and a child Ticket:
 .PP
 .RS 4
 .nf
-tk add --epic -m "Jira backend"
-tk add --parent project-1 -m "Map Jira issue fields"
+tk add \-\-epic \-m "Jira backend"
+tk add \-\-parent project\-1 \-m "Map Jira issue fields"
 .fi
 .RE
 .PP
@@ -99,7 +98,7 @@ List visible work:
 .RS 4
 .nf
 tk list
-tk list --ready
+tk list \-\-ready
 .fi
 .RE
 .PP
@@ -107,8 +106,8 @@ Narrow the same views to one Epic and its child Tickets:
 .PP
 .RS 4
 .nf
-tk list project-1
-tk next project-1
+tk list project\-1
+tk next project\-1
 .fi
 .RE
 .PP
@@ -120,18 +119,13 @@ tk next
 .fi
 .RE
 .PP
-Work through one Epic without restating it on every command. Exporting the
-Scope keeps it in the environment, so it survives across a long unattended
-run:
+Export a Scope to reuse it across commands in the same shell:
 .PP
 .RS 4
 .nf
-export TK_SCOPE=project-1
-while id=$(tk next \-q); do
-    tk start "$id"
-    # ... implement ...
-    tk done "$id"
-done
+export TK_SCOPE=project\-1
+tk list \-\-ready
+tk next \-q
 .fi
 .RE
 .PP

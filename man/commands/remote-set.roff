@@ -3,8 +3,15 @@ For GitHub, run
 tk uses the current checkout to find the GitHub repository for new objects.
 Authenticate gh before adopting or promoting.
 .PP
-For Jira, run
-.BR "tk remote set jira --site example.atlassian.net --project PROJ --done-status Done" .
+For Jira, run:
+.PP
+.RS 4
+.nf
+tk remote set jira \-\-site example.atlassian.net \e
+    \-\-project PROJ \-\-done-status Done
+.fi
+.RE
+.PP
 Give the site hostname, project key, and exact name of a Jira status in the
 Done category.
 Authenticate with Atlassian's Teamwork Graph CLI (twg) before adopting

@@ -1,111 +1,58 @@
-Sync first pulls Backend changes for tracked open Items and Items awaiting a
-content refresh, then applies queued Mutations in order.
-During a full refresh, an unresolved edit protects the title, body, Priority,
-or Effort it changes, including an explicit clear. Pull can still import a
-Backend close. A full refresh clears unprotected Priority when the Backend
-has none and preserves Selection State. Sync requires a configured Remote.
+Sync requires a configured Remote. It pulls changes for tracked open Items
+and Items awaiting a refresh, then applies queued Mutations in order.
+Unresolved edits protect the fields they change, including explicit clears,
+but do not prevent importing a Backend close.
 .PP
-Jira Pull stops before merging changes or applying Mutations if a requested
-issue is unreadable, its key or project has changed, or its content is
-incomplete or unsupported. If sync reports unsupported description content,
-edit the description in Jira and retry. If the issue has moved, see
-.B tk detach
-for how to keep it locally, including when it still blocks a Backend Item.
-To refresh Priority, Pull needs at least four ranked choices in the project
-and a visible issue for each ranked choice.
-.PP
-Before applying a queued body edit to Jira, sync reads the current
-description and stops if it finds unsupported content. If someone edits
-the description in Jira between that read and the write, sync can overwrite
-their changes and still report the Mutation as applied.
-.PP
-Jira's New and In Progress status categories keep an Item open and preserve
-its Work State. The Done category closes the Item and clears Work State.
-.PP
-Sync checks the Jira issue's identity before writing and uses the project's
-current ranking when setting Priority. Clearing a ranked Priority requires
-an editable Not Set choice.
-.PP
-A status in Jira's Done category satisfies a queued close. For an open issue,
-sync uses the only available transition to the configured Done status and
-reads the issue back. If sync finds no route or several, change
-.B \-\-done-status
-with
-.B tk remote set jira
-for the same site and project, or close the issue in Jira. If Jira asks for a
-value such as Resolution, supply it when you close the issue there. Then retry
-.BR "tk sync" .
-.PP
-Jira sync uses a Blocks link from the Blocking Item to the Blocked Item.
-To pull a possible Blocks link within the configured project or apply a
-queued Dependency change, sync checks for one Jira link type with outward
-label “blocks” and inward label “is blocked by” or “blocked by”. A type
-named Blocks with different labels also stops sync. If tk reports an
-ambiguous type or a mismatch between an issue link and the link settings,
-check those settings in Jira and retry.
-.PP
-Sync reads back the link after a write. If Jira already shows the requested
-Dependency change, sync records it as applied without another write. If a
-queued change finds duplicate links, leave one matching link in Jira and
-retry.
-.PP
-Jira sync can set or clear the Epic parent of a Task, Story, or Bug. It can
-also move an existing Sub-task to another Task, Story, or Bug in the same
-project. When the Ticket and its current Container are Jira-bound,
-.B "tk update TICKET \-\-no-parent"
-queues a clear. Moving that Ticket under a Local Container does the same.
-.PP
-If an edit would require changing the issue type, sync stops at that
-Mutation. Use
-.B tk update
-to queue a supported parent change, then run
-.B "tk sync \-\-skip MUTATION-ID"
-with the failed Mutation's sequence. If Jira already shows the requested
-parent, sync marks the edit applied without writing. After a write, sync
-checks the parent again.
-.PP
-After a lost TWG write response and a failed read-back, a Jira Dependency
-or Containment Mutation keeps its prior state. Retry
-.B tk sync
-to check Jira again.
-.PP
-Pull also brings in the Backend's Dependencies between Items bound to it: it
-adds the ones the Backend lists and removes the ones it no longer does, except
-an edge an unresolved block or unblock still protects. Pull ignores a blocker
-with no bound Item, and skips an edge that would make an Item wait on itself,
-with a warning on stderr.
-.PP
-Pull also brings in each Ticket's parent when that parent is an Item bound
-to the Backend: it replaces the Ticket's Container, even a Local one, and
-clears a bound Container the Backend no longer lists. An unresolved parent
-change protects the Ticket's Container. A Local Container stays while the
-Backend lists no bound parent. Pull skips a parent tk cannot nest or that
-would make an Item wait on itself, with a warning on stderr; the Ticket then
-keeps a Local Container but loses a bound one.
-.PP
-A failed Mutation stops later Mutations from applying. Sync reports its
-sequence after
-.BR "stopped at" .
-Run
-.B tk sync log SEQUENCE
-to inspect the failure and retry sync after fixing the cause. An edit can
-fail after writing some of its fields. To give up a failed non-Promotion
-Mutation, use
+A failed Mutation stops the queue. Inspect the reported sequence with
+.BR "tk sync log SEQUENCE" ,
+fix the cause, and retry. A failed edit may have changed some fields upstream.
+To give up a failed non-Promotion Mutation, use
 .BR "tk sync \-\-skip MUTATION-ID" .
-The skip commits before Backend access.
-.PP
-Skipping a content edit schedules a refresh. For a done Item, Pull checks
-its Binding and reads its title and body. Unresolved edits still protect
-their fields. A failed read or merge stops sync before it saves any of the
-Pull or applies Mutations.
-Run
-.B tk sync
-to retry the refresh. Use
+The skip takes effect even if the Backend is unreachable. Skipping a content
+edit schedules a refresh; use
 .B tk detach
-to keep the Item as local work and clear the pending refresh.
+to keep the Item local and cancel the refresh.
 .PP
-To resolve an indeterminate Promotion, use
+If you cannot tell whether a Promotion created a Backend object, use
 .BR "tk promote reconcile" ,
 .BR "tk promote retry" ,
 or
 .BR "tk promote cancel" .
+Read those commands before retrying creation.
+.PP
+.B Jira
+.PP
+If Jira Pull stops on an unreadable or unsupported issue, fix it in Jira
+and retry. Use
+.B tk detach
+for an issue that moved. See
+.B tk update
+for supported Markdown. Avoid concurrent description edits in Jira: a queued
+body edit can overwrite them. Priority refresh needs at least four ranked
+choices, each used by a visible issue; clearing Priority requires an editable
+Not Set choice.
+.PP
+Only Jira's Done category closes a local Item. If Jira has no unique way to
+reach the configured Done status, set
+.B \-\-done-status
+with
+.B tk remote set jira
+or close the issue in Jira and retry sync.
+.PP
+Jira Dependencies use a Blocks link with outward label "blocks" and inward
+label "is blocked by" or "blocked by". If sync reports ambiguous types or
+duplicate links, fix the type or leave one matching link and retry.
+.PP
+Sync can set or clear a Task, Story, or Bug's Epic parent, or move an existing
+Sub-task under another Task, Story, or Bug in the same project. Moving a
+Jira-bound Ticket from its Jira parent to a Local Container clears the Jira
+parent. If a parent change would change the issue type, queue a supported
+change with
+.B tk update
+and skip the failed Mutation.
+.PP
+Pull imports Dependencies and parents only for tracked Backend Items.
+Unresolved local Dependency and parent changes take precedence. A Backend
+parent can replace a Local Container; without a Backend parent, a Local
+Container stays. Pull warns and skips relationships that would make an Item
+wait on itself or exceed the nesting limit.

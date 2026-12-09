@@ -1,165 +1,56 @@
-The default view shows open and active Tickets and Epics. Epics render as
-top-level rows, and a Ticket renders under its Container with tree glyphs,
-however deep Containment goes: under an Epic, and under a Ticket that holds
-Tickets. Tickets without a Container render as top-level rows. Every view
-retains a Container as context when a Ticket it holds matches, directly or
-through another Ticket, even when the Container is done. Done Tickets and
-done Epics holding no matching Ticket stay hidden.
-Totals count all displayed Items, including contextual Containers.
+By default, show open and active Tickets and Epics. A matching Ticket appears
+under its Container, even if the Container itself does not match. Totals
+count all displayed Items, including those Containers.
 .PP
+Use one view flag at a time.
 .B \-\-ready
-shows open, idle, accepted Tickets with no unresolved Dependencies or
-External Blockers, and with every Ticket they hold done.
-.B \-\-blocked
-shows open or active Tickets with unresolved Dependencies or External
-Blockers, excluding triage.
-.B \-\-active
-shows active Tickets and Epics, retaining inactive Epics as containers for
-active child Tickets.
-.B \-\-triage
-shows open Tickets in triage \(em captured work not yet accepted.
-.B \-\-parked
-shows open Tickets parked out of automatic selection \(em accepted work
-intentionally held. The view flags are mutually exclusive.
+uses the same readiness rules as
+.BR "tk next" .
+Origin filters apply to both Ticket and Container; if the Container is
+filtered out, the Ticket appears at top level. Pending Promotions count as
+Local until tk records their Backend identity.
 .PP
-.B \-\-local
-shows only items with Local Origin, including Pending Promotions.
-.B \-\-remote
-shows only items with Backend Origin. A Pending Promotion retains Local
-Origin until tk records its Backend identity. Origin filters apply to both
-Container and held Ticket; a matching Ticket whose Container is excluded
-renders at top level.
-.PP
+The positional
+.I epic-id
+narrows the Scope.
 .B \-\-epic
-restricts the listing to Epics and composes with any view or Origin filter.
-It may retain a container while hiding its matching child Tickets, so
+shows only Epics and works with other filters. For example,
 .B tk list \-\-ready \-\-epic
-lists Epics containing ready Tickets, including done Epics.
+shows Epics containing ready Tickets, even if the Epics are done.
 .PP
-.B \-\-epic
-and the positional
-.I epic-id
-are different tools despite the shared word.
-.B \-\-epic
-filters by item class \(em it shows Epics instead of Tickets.
-.I epic-id
-is a Scope \(em it narrows the listing to one Epic or Ticket Container and the Tickets it holds.
+A badge such as
+.B [P2/L]
+shows Priority and Effort; L, M, and H mean low, medium, and high. Unset
+fields are omitted. Triage and parked Tickets are marked separately. A filled
+circle separates the badges from the title when there are no row markers.
 .PP
-A Ticket row puts Priority and Effort in one badge, such as
-.BR "[P2/L]" .
-With one field set, the row shows a badge such as
-.B "[P2]"
-or
-.BR "[L]" .
-Effort uses
-.BR L ,
-.BR M ,
-and
-.B H
-for low, medium, and high.
-Rows with neither field set omit the badge.
-Rows in search, plan, and prime, and the related Item rows in show, use the
-same badges.
-Rows place
-.B "●"
-before the title when there are no row markers.
-.PP
-When a Scope is active,
-.B tk list
-prints a hint above the tree so a narrowed view never reads as the whole
-store:
-.PP
-.RS 4
-.nf
-Scope: project-1 (Epic + child Tickets)
-.fi
-.RE
-.PP
-When the earliest unresolved Mutation in the Mutation Log is failed or
-applying,
-.B tk list
-prints a banner above the tree (or above the empty-view line) naming its
-Mutation Sequence, state, and target Display ID:
-.PP
-.RS 4
-.nf
-Sync: Mutation 7 failed on gh-12 (tk sync log 7)
-.fi
-.RE
-.PP
-A pending head prints no banner, since that is the ordinary state between
-syncs. The named item may sit outside the active Scope or outside the
-current view \(em the banner reports where the Mutation Log is stuck, not
-which rows are in view.
-.PP
-In every view a Ticket whose Selection State is not the default
-.B accepted
-carries a dim badge \(em
-.B [triage]
-for captured work not yet accepted,
-.B [parked]
-for accepted work held out of automatic selection. Accepted Tickets carry no
-badge.
-.PP
-In list, search, and the active Items in prime, markers follow the badges and
-any Pending Promotion label. For Mutations other than Promotions, ⚑ marks a
-failure and ~ marks a pending Mutation. These glyphs also appear on done
-rows. An unresolved blocker on an open or active Item adds ⊘. The glyphs
-appear together in that order, as in ⚑~⊘. A space separates them from the
-title.
-The list and search summaries print a
-.B Mutations:
-line when at least one row carries a Mutation glyph.
-.PP
-List prints a
-.B Mutation Log:
-line below the results or the empty-view message. It counts pending, failed,
-and applying Mutations across the Repository Store, including Promotions and
-Mutations on Items outside the view. It skips states with no Mutations and
-skips the line when none remain.
-.PP
-The count says what is waiting on the Backend, not whether a sync would do
-anything. Backend Pull covers every Adopted open Item whatever the Mutation
-Log holds, so an absent line does not mean
-.B tk sync
-would be idle. Inspect the queue itself with
-.BR "tk sync log" .
-.PP
-Pending Promotions carry
+After the badges, a flag marks a failed edit, a tilde marks a pending edit,
+and a barred circle marks an unresolved blocker, in that order. The
 .B [pending promotion]
-before the title in list, search, plan, ordinary next, the active Item rows
-in prime, and the related Item rows in show. The main headers in show and
-default grep output add
-.BR "Binding: pending promotion" .
-Both forms cover pending, failed, and applying Promotion Mutations. They mean
-tk has durable Promotion intent without a recorded Backend identity;
-the Backend object may already exist. Inspect the exact Mutation state with
+label means tk has not recorded a Backend identity; the Backend object may
+already exist. Check
 .B tk show
 or
-.BR "tk sync log" .
-The minimal
-.B "tk grep --list"
-form omits all metadata, including this label and Binding row. The label
-disappears from other views when identity is recorded or Promotion intent is
-withdrawn. Other Items gain no Binding row, and
-.B tk next \-\-quiet
-keeps its bare Display ID output.
+.B tk sync log
+before retrying a Promotion.
 .PP
-On success with one local Ticket carrying an edit queued behind a Promotion
-that has not applied yet,
-.B tk list
-prints:
+.B Mutations:
+summarizes markers in the displayed rows.
+.B Mutation Log:
+counts all unresolved Mutations, including Promotions and Items outside the
+view. A failed or applying Mutation at the head of the queue adds a banner
+above the results, even if its Item is outside the view. An empty queue does
+not mean that sync has nothing to pull.
+.PP
+This excerpt shows an edit queued behind a Promotion. Here, [open] stands in
+for the open-status glyph:
 .PP
 .RS 4
 .nf
-○ project-1 [P2] [pending promotion] ~ Investigate flaky login retry
---------------------------------------------------------------------------------
+[open] project-1 [P2] [pending promotion] ~ Fix login
+
 Total: 1 item (1 open)
-
-Status: ○ open  ◐ active  ✓ done
-Blocked: ⊘ blocked
 Mutations: ~ pending
-
 Mutation Log: 2 pending
 .fi
 .RE
