@@ -13,6 +13,11 @@ pub fn run(cwd: &Path, root: &Path, args: &[String], env: &[(&str, &str)]) -> Ou
 
 pub fn command(cwd: &Path, root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk-test-helper"));
+    configure(&mut command, cwd, root);
+    command
+}
+
+pub(super) fn configure(command: &mut Command, cwd: &Path, root: &Path) {
     command
         .current_dir(cwd)
         .env("TK_TEST_ROOT", root)
@@ -27,12 +32,12 @@ pub fn command(cwd: &Path, root: &Path) -> Command {
         .env_remove("TK_TEST_GIT_FAILURE")
         .env_remove("TK_TEST_MIGRATION_FAILURE")
         .env_remove("TK_TEST_MIGRATION_GATE")
+        .env_remove("TK_TEST_EDITOR")
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("TK_SCOPE")
         .env_remove("NO_COLOR")
         .env_remove("CLICOLOR_FORCE");
-    command
 }
 
 /// Git rejects Windows verbatim paths in GIT_CONFIG_GLOBAL.

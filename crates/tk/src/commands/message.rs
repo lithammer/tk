@@ -1,37 +1,28 @@
-//! Git-commit-style message parsing for `tk add`.
-//!
-//! The first paragraph becomes the title (joined with single spaces when
-//! it spans multiple lines); subsequent paragraphs become the body
-//! (preserved verbatim after outer blank-line trimming). Line endings
-//! normalise CRLF → LF and bare CR → LF before splitting so messages
-//! authored on any platform produce the same parsed form.
-
-use std::io::Read;
-use std::path::Path;
+//! Parse messages for `tk add`.
 
 use thiserror::Error;
 
-use crate::cli::CommandError;
-
-/// Parsed Ticket message.
+/// Title and body for a new Ticket or Epic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMessage {
     pub title: String,
     pub body: String,
 }
 
-/// Errors returned by [`parse`] / [`parse_from_paragraphs`].
+/// Why a message cannot supply a title and body.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ParseError {
-    /// All lines were blank — the title is required.
+    /// The message has no nonblank paragraph.
     #[error("message is empty")]
     Empty,
-    /// Embedded NUL byte; refuse rather than truncate.
+    /// A NUL byte anywhere in the message.
     #[error("message contains a NUL byte")]
     NulByte,
 }
 
-/// Parse raw message bytes into title/body.
+/// Join the first nonblank paragraph's lines with spaces to form the title.
+/// Use the remaining paragraphs for the body, keeping their spacing and
+/// dropping outer blank lines. Convert CRLF and bare CR to LF before splitting.
 pub fn parse(raw: &str) -> Result<ParsedMessage, ParseError> {
     if raw.bytes().any(|b| b == 0) {
         return Err(ParseError::NulByte);
@@ -42,20 +33,15 @@ pub fn parse(raw: &str) -> Result<ParsedMessage, ParseError> {
     let first = first_non_blank(&lines).ok_or(ParseError::Empty)?;
     let last = last_non_blank(&lines).expect("first_non_blank found one, so last exists");
 
-    let mut title_end = first;
+    let mut title_end = first + 1;
     while title_end <= last && !is_blank(lines[title_end]) {
         title_end += 1;
     }
 
-    let mut title = String::new();
-    for (i, line) in lines[first..title_end].iter().enumerate() {
-        if i > 0 {
-            title.push(' ');
-        }
-        title.push_str(line.trim_matches([' ', '\t']));
-    }
-    if title.is_empty() {
-        return Err(ParseError::Empty);
+    let mut title = trim_line(lines[first]).to_owned();
+    for line in &lines[first + 1..title_end] {
+        title.push(' ');
+        title.push_str(trim_line(line));
     }
 
     let mut body_start = title_end;
@@ -71,19 +57,16 @@ pub fn parse(raw: &str) -> Result<ParsedMessage, ParseError> {
     Ok(ParsedMessage { title, body })
 }
 
-/// Parse paragraphs from repeated `-m` flags by joining them with double
-/// newlines and feeding the result to [`parse`].
-pub fn parse_from_paragraphs(paragraphs: &[String]) -> Result<ParsedMessage, ParseError> {
-    let combined = paragraphs.join("\n\n");
-    parse(&combined)
-}
-
 fn normalize_line_endings(raw: &str) -> String {
     raw.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+fn trim_line(line: &str) -> &str {
+    line.trim_matches([' ', '\t'])
+}
+
 fn is_blank(line: &str) -> bool {
-    line.trim_matches([' ', '\t']).is_empty()
+    trim_line(line).is_empty()
 }
 
 fn first_non_blank(lines: &[&str]) -> Option<usize> {
@@ -92,74 +75,6 @@ fn first_non_blank(lines: &[&str]) -> Option<usize> {
 
 fn last_non_blank(lines: &[&str]) -> Option<usize> {
     lines.iter().rposition(|l| !is_blank(l))
-}
-
-/// Source of the message body — repeated `-m` flags, a file path, or
-/// stdin (path `"-"`).
-#[derive(Debug)]
-pub enum Input<'a> {
-    Paragraphs(&'a [String]),
-    File(&'a str),
-}
-
-/// Failure of [`read_input`].
-#[derive(Debug, Error)]
-pub enum ReadError {
-    #[error(transparent)]
-    Parse(#[from] ParseError),
-    #[error("failed to read message file '{path}': {source}")]
-    File {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("failed to read message from stdin: {0}")]
-    Stdin(std::io::Error),
-}
-
-/// Build the [`CommandError`] for a failed message read. The body
-/// is the stable user-facing line minus the `tk <command>:` frame the dispatch
-/// seam supplies.
-///
-/// Deliberately not `ReadError`'s own `Display`: the `File` arm's rendered body
-/// is shorter than its `#[error]` attribute, which stays the internal form.
-#[must_use]
-pub fn read_error(err: &ReadError) -> CommandError {
-    match err {
-        ReadError::Parse(ParseError::Empty) => CommandError::failure("message is empty"),
-        ReadError::Parse(ParseError::NulByte) => {
-            CommandError::failure("message contains a NUL byte")
-        }
-        ReadError::File { path, source } => {
-            CommandError::failure(format!("failed to read '{path}': {source}"))
-        }
-        ReadError::Stdin(source) => {
-            CommandError::failure(format!("failed to read message from stdin: {source}"))
-        }
-    }
-}
-
-/// Load and parse a command's message input.
-pub fn read_input<R: Read + ?Sized>(
-    input: Input<'_>,
-    cwd: &Path,
-    stdin: &mut R,
-) -> Result<ParsedMessage, ReadError> {
-    match input {
-        Input::Paragraphs(paragraphs) => parse_from_paragraphs(paragraphs).map_err(Into::into),
-        Input::File("-") => {
-            let mut buf = String::new();
-            stdin.read_to_string(&mut buf).map_err(ReadError::Stdin)?;
-            parse(&buf).map_err(Into::into)
-        }
-        Input::File(path) => {
-            let resolved = cwd.join(path);
-            let raw = std::fs::read_to_string(&resolved).map_err(|source| ReadError::File {
-                path: path.to_owned(),
-                source,
-            })?;
-            parse(&raw).map_err(Into::into)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -195,14 +110,6 @@ mod tests {
     }
 
     #[test]
-    fn paragraphs_join_with_double_newline() {
-        let parsed =
-            parse_from_paragraphs(&["Title".into(), "Body p1".into(), "Body p2".into()]).unwrap();
-        assert_eq!(parsed.title, "Title");
-        assert_eq!(parsed.body, "Body p1\n\nBody p2");
-    }
-
-    #[test]
     fn leading_blank_lines_are_skipped_and_first_paragraph_becomes_title() {
         // Title paragraph must contain non-blank content; leading blank
         // lines are skipped to find the first paragraph, so a non-blank
@@ -210,13 +117,5 @@ mod tests {
         let parsed = parse("\n\nBody as title").unwrap();
         assert_eq!(parsed.title, "Body as title");
         assert_eq!(parsed.body, "");
-    }
-
-    #[test]
-    fn read_input_reads_stdin_for_dash_path() {
-        let mut stdin = std::io::Cursor::new(b"From stdin\n\nBody".to_vec());
-        let parsed = read_input(Input::File("-"), std::path::Path::new("/"), &mut stdin).unwrap();
-        assert_eq!(parsed.title, "From stdin");
-        assert_eq!(parsed.body, "Body");
     }
 }

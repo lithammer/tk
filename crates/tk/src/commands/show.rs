@@ -410,6 +410,7 @@ mod tests {
             migration_boundary: |_| Ok(()),
             stdout: &mut stdout,
             stdout_is_terminal: false,
+            stdin_is_terminal: || false,
             stderr: &mut stderr,
             stdin: &mut stdin,
             runner: &runner,

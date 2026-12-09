@@ -29,9 +29,10 @@ fn main() -> ExitCode {
     };
     let deps = tk::cli::Deps {
         stdout: &mut stdout,
-        stdout_is_terminal,
+        stdout_is_terminal: stdout_is_terminal || editor_scenario(),
         stderr: &mut stderr,
         stdin: &mut stdin,
+        stdin_is_terminal: editor_scenario,
         runner: &runner,
         clock: &clock,
         rng: &mut rng,
@@ -44,6 +45,11 @@ fn main() -> ExitCode {
     let exit = tk::cli::run_argv(deps, &args).unwrap();
 
     ExitCode::from(exit.code())
+}
+
+// Supply terminal status to editor tests that capture output through pipes.
+fn editor_scenario() -> bool {
+    std::env::var_os("TK_TEST_EDITOR").is_some()
 }
 
 struct InjectedRunner(tk::proc::RealRunner);

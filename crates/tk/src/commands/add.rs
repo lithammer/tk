@@ -1,25 +1,24 @@
 //! `tk add` — create a local Ticket or Epic from git-commit-style input.
-//!
-//! Reads the message from either repeated `-m` flags, a `-F path` file, or
-//! stdin (`-F -`). The first paragraph becomes the title; later paragraphs
-//! become the body. Class is `Ticket` by default; `--epic` switches to
-//! Epic creation; `--bug` flips `ticket_kind` from `task` to `bug`.
-//!
-//! Flag combinations that can't be satisfied (a Ticket-only flag set with
-//! `--epic`, both `--bug` and `--epic`, both `-m` and `-F`) are gated by
-//! clap's `conflicts_with` so the handler doesn't repeat the policy.
+
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
 
 use clap::Args as ClapArgs;
+use tempfile::TempDir;
 
 use crate::cli::{CommandError, Deps, Exit};
-use crate::commands::message::{self, Input as MessageInput};
-use crate::commands::resolver;
+use crate::commands::{input, message, resolver};
 use crate::domain::effort::Effort;
 use crate::domain::priority::Priority;
 use crate::domain::ticket_kind::TicketKind;
 use crate::store::repository::create::{
     self, CreateError, CreateLocalEpicInput, CreateLocalTicketInput, NewTicketSelection,
 };
+
+const DRAFT_FILE: &str = "message.md";
 
 /// Flags for `tk add`.
 #[derive(Debug, ClapArgs)]
@@ -56,16 +55,34 @@ pub struct Args {
 }
 
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    let input = select_input(&args).map_err(CommandError::usage)?;
+    // Keep the Store unlocked while the editor is open.
+    let (message, draft_dir) = read_message(deps, &args)?;
+    let mut result = create_item(deps, &args, &message);
+    if let (Err(error), Some(dir)) = (&mut result, draft_dir) {
+        let path = dir.keep().join(DRAFT_FILE);
+        let body = match error {
+            CommandError::Failure { body, .. } | CommandError::Usage { body } => body,
+        };
+        let _ = write!(
+            body,
+            "\nEditor draft kept at {}\nFix the error and retry with -F using that path and your other options.",
+            path.display()
+        );
+    }
+    result
+}
 
-    let parsed = message::read_input(input, deps.cwd, deps.stdin)
-        .map_err(|err| message::read_error(&err))?;
-
+/// Create the Item and release the Store lock before the confirmation can block on stdout.
+fn create_item(
+    deps: &mut Deps<'_>,
+    args: &Args,
+    message: &message::ParsedMessage,
+) -> Result<Exit, CommandError> {
     let mut store = resolver::open_for_command(deps)?;
 
-    let parent_ref = match args.parent.as_deref() {
+    let parent_id = match args.parent.as_deref() {
         Some(arg) => match resolver::resolve(&store, arg) {
-            Ok(r) => Some(r),
+            Ok(parent) => Some(parent.id),
             Err(resolver::ResolveError::NotFound) => {
                 return Err(CommandError::failure(format!(
                     "parent '{arg}' is not a known Display ID or Alias"
@@ -84,11 +101,12 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
             deps.clock,
             deps.rng,
             CreateLocalEpicInput {
-                title: &parsed.title,
-                body: &parsed.body,
+                title: &message.title,
+                body: &message.body,
             },
         )
         .map_err(|err| create_error(&err))?;
+        drop(store);
         let _ = writeln!(
             deps.stdout,
             "Created Epic: {} - {}",
@@ -108,8 +126,6 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     } else {
         NewTicketSelection::Accepted
     };
-    let parent_id = parent_ref.as_ref().map(|r| r.id.as_str());
-
     let ticket = create::create_local_ticket(
         &mut store,
         deps.clock,
@@ -119,12 +135,13 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
             selection,
             priority: args.priority,
             effort: args.effort,
-            parent_id,
-            title: &parsed.title,
-            body: &parsed.body,
+            parent_id: parent_id.as_deref(),
+            title: &message.title,
+            body: &message.body,
         },
     )
     .map_err(|err| create_error(&err))?;
+    drop(store);
 
     let _ = writeln!(
         deps.stdout,
@@ -144,20 +161,94 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         let _ = writeln!(deps.stdout, "Effort: {effort}");
     }
     let _ = writeln!(deps.stdout, "Status: {}", ticket.status);
-    if let Some(parent) = parent_ref.as_ref() {
-        let _ = writeln!(deps.stdout, "Parent: {}", parent.display_id);
+    if let Some(display_id) = ticket.parent_display_id {
+        let _ = writeln!(deps.stdout, "Parent: {display_id}");
     }
     Ok(Exit::Ok)
 }
 
-fn select_input(args: &Args) -> Result<MessageInput<'_>, &'static str> {
-    if !args.message.is_empty() {
-        return Ok(MessageInput::Paragraphs(&args.message));
+fn read_message(
+    deps: &mut Deps<'_>,
+    args: &Args,
+) -> Result<(message::ParsedMessage, Option<TempDir>), CommandError> {
+    let (text, draft_dir) = match (args.message.as_slice(), args.file.as_deref()) {
+        ([], Some(path)) => (input::read_file_or_stdin(deps, path, "message")?, None),
+        ([], None) if deps.stdout_is_terminal && (deps.stdin_is_terminal)() => {
+            let (text, dir) = read_editor_draft(deps.cwd)?;
+            (text, Some(dir))
+        }
+        ([], None) => {
+            return Err(CommandError::usage(
+                "a message is required without terminal input and output (use -m, -F <path>, or -F -)",
+            ));
+        }
+        (paragraphs, _) => (paragraphs.join("\n\n"), None),
+    };
+    let message = message::parse(&text).map_err(CommandError::failure)?;
+    Ok((message, draft_dir))
+}
+
+/// The returned directory owns the draft and any backups the editor leaves beside it.
+fn read_editor_draft(cwd: &Path) -> Result<(String, TempDir), CommandError> {
+    let mut command = editor_command()?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("tk-add-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    if let Some(path) = args.file.as_deref() {
-        return Ok(MessageInput::File(path));
+    let dir = builder
+        .tempdir()
+        .map_err(|err| CommandError::failure(format!("failed to create editor draft: {err}")))?;
+    let draft_path = dir.path().join(DRAFT_FILE);
+    fs::write(&draft_path, [])
+        .map_err(|err| CommandError::failure(format!("failed to create editor draft: {err}")))?;
+    let status = command
+        .arg(draft_path.as_os_str())
+        .current_dir(cwd)
+        .status()
+        .map_err(|err| {
+            let editor = command.get_program().to_string_lossy();
+            CommandError::failure(format!("failed to start editor '{editor}': {err}"))
+        })?;
+    if !status.success() {
+        let editor = command.get_program().to_string_lossy();
+        return Err(CommandError::failure(format!(
+            "editor '{editor}' failed ({status})"
+        )));
     }
-    Err("a message is required (use -m or -F)")
+    let text = fs::read_to_string(&draft_path)
+        .map_err(|err| CommandError::failure(format!("failed to read editor draft: {err}")))?;
+    Ok((text, dir))
+}
+
+fn editor_command() -> Result<Command, CommandError> {
+    for name in ["VISUAL", "EDITOR"] {
+        let value = match env::var(name) {
+            Ok(value) if !value.trim().is_empty() => value,
+            Ok(_) | Err(env::VarError::NotPresent) => continue,
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err(CommandError::failure(format!("{name} must be UTF-8")));
+            }
+        };
+        let words = shlex::split(&value)
+            .ok_or_else(|| CommandError::failure(format!("invalid quoting in {name}")))?;
+        let Some((program, args)) = words
+            .split_first()
+            .filter(|(program, _)| !program.is_empty())
+        else {
+            return Err(CommandError::failure(format!("{name} must name an editor")));
+        };
+        let mut command = Command::new(program);
+        command.args(args);
+        return Ok(command);
+    }
+    Ok(Command::new(if cfg!(windows) {
+        "notepad.exe"
+    } else {
+        "vi"
+    }))
 }
 
 fn create_error(err: &CreateError) -> CommandError {
@@ -302,6 +393,68 @@ mod tests {
     }
 
     #[test]
+    fn parent_confirmation_uses_the_display_id_after_detach() {
+        use std::cell::Cell;
+
+        use crate::clock::{Clock, format_iso};
+        use crate::commands::testing::CLOCK_MS;
+        use crate::store::repository::{Store, detach};
+        use crate::store::testing::{FixtureItem, insert_fixture_item};
+
+        struct DetachBeforeWrite(Cell<Option<Store>>);
+
+        impl Clock for DetachBeforeWrite {
+            fn now_ms(&self) -> i64 {
+                // Detach between lookup and creation to catch a stale Display ID
+                // in the confirmation.
+                if let Some(mut store) = self.0.take() {
+                    detach::detach(&mut store, "gh-42", None, &format_iso(CLOCK_MS)).unwrap();
+                }
+                CLOCK_MS
+            }
+        }
+
+        let store = TmpStore::new("repo");
+        let conn = seed_store(&store);
+        insert_fixture_item(
+            &conn,
+            FixtureItem {
+                id: "parent",
+                display: "gh-42",
+                title: "Parent",
+                origin: "backend",
+                backend_kind: Some("github"),
+                backend_key: Some("https://github.com/o/r/issues/42"),
+                created_seq: 10,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        let clock = DetachBeforeWrite(Cell::new(Some(Store::for_test(conn))));
+        let cwd_path = cwd();
+        let mut h = Harness::new(&cwd_path, &store);
+        expect_git(&h, &store);
+        let mut deps = h.deps();
+        deps.clock = &clock;
+        let args = ["add", "--parent", "gh-42", "-m", "Child"].map(str::to_owned);
+        assert_eq!(crate::cli::run_argv(deps, &args).unwrap(), Exit::Ok);
+        let receipt = h.out();
+        assert!(
+            receipt.lines().any(|line| line == "Parent: tk-1"),
+            "{receipt}"
+        );
+        let db = rusqlite::Connection::open(store.db_path()).unwrap();
+        let parent: String = db
+            .query_row(
+                "select container_id from items where display_value = 'tk-2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(parent, "parent");
+    }
+
+    #[test]
     fn unknown_parent_reports_typed_error() {
         let store = TmpStore::new("repo");
         seed_store(&store);
@@ -365,6 +518,28 @@ mod tests {
         assert_eq!(code, Exit::Usage);
         let stderr = String::from_utf8(h.stderr).unwrap();
         assert!(stderr.contains("tk add: a message is required"));
+    }
+
+    #[test]
+    fn repeated_message_flags_preserve_body_paragraphs() {
+        let cwd_path = cwd();
+        let mut h = Harness::without_store(&cwd_path);
+        let args = args_with(vec!["Title".into(), "Body p1".into(), "Body p2".into()]);
+        let (message, _) = read_message(&mut h.deps(), &args).unwrap();
+        assert_eq!(message.title, "Title");
+        assert_eq!(message.body, "Body p1\n\nBody p2");
+    }
+
+    #[test]
+    fn parses_stdin_for_dash_path() {
+        let cwd_path = cwd();
+        let mut h = Harness::without_store(&cwd_path);
+        h.stdin = std::io::Cursor::new(b"From stdin\n\nBody".to_vec());
+        let mut args = args_with(vec![]);
+        args.file = Some("-".into());
+        let (message, _) = read_message(&mut h.deps(), &args).unwrap();
+        assert_eq!(message.title, "From stdin");
+        assert_eq!(message.body, "Body");
     }
 
     #[test]

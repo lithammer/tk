@@ -22,7 +22,7 @@ use crate::domain::work_state::WorkState;
 use crate::store::sequences;
 
 use super::containment::{self, ContainmentError};
-use super::{Store, insert_display_resolver, next_display_id};
+use super::{Store, current_display_id, insert_display_resolver, next_display_id};
 
 /// `tk add` creates triage or accepted work; parking is a later choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,9 @@ pub struct CreateLocalEpicInput<'a> {
 pub struct CreatedTicket {
     pub id: String,
     pub display_id: String,
+    /// The Container's Display ID at creation. Detach can change it after
+    /// argument lookup.
+    pub parent_display_id: Option<String>,
     pub kind: TicketKind,
     pub priority: Option<Priority>,
     pub effort: Option<Effort>,
@@ -94,10 +97,9 @@ pub enum CreateError {
     DisplayPrefixMissing,
 }
 
-/// Create a local Ticket and its current Display ID resolver row.
+/// Create a local Ticket and claim its Display ID in one transaction.
 ///
-/// `rng` supplies the 128-bit internal stable ID; production code threads
-/// `Deps::rng`, and tests inject a seeded `StdRng` for reproducible IDs.
+/// Use `rng` for the Ticket's stable 128-bit ID.
 pub fn create_local_ticket<C, R>(
     store: &mut Store,
     clock: &C,
@@ -109,8 +111,7 @@ where
     R: Rng + ?Sized,
 {
     let now_iso = clock.now_iso();
-    // Bound once so the row written below and the snapshot returned at the end
-    // agree by construction, not by calling `default()` twice.
+    // Use the same initial Lifecycle and Work State for the row and the confirmation (ADR-0043).
     let lifecycle = Lifecycle::default();
     let work_state = WorkState::default();
     let tx = crate::store::write_transaction(&mut store.conn)?;
@@ -125,12 +126,12 @@ where
     };
     let priority = input.priority;
 
-    if let Some(container_id) = input.parent_id {
+    let parent_display_id = if let Some(container_id) = input.parent_id {
         containment::check(&tx, None, container_id)?;
-    }
-    // Both axes are bound side by side, rather than letting the `work_state`
-    // DDL default supply one, so "a newly created Item is open and idle"
-    // (ADR-0043) is visible where it is decided.
+        Some(current_display_id(&tx, container_id)?)
+    } else {
+        None
+    };
     tx.execute(
         "insert into items(\
             id, display_value, item_class, ticket_kind, priority, title, body, \
@@ -163,6 +164,7 @@ where
     Ok(CreatedTicket {
         id,
         display_id,
+        parent_display_id,
         kind: input.kind,
         priority,
         effort: input.effort,

@@ -98,6 +98,7 @@ impl<'a> Harness<'a> {
             stdout_is_terminal: false,
             stderr: &mut self.stderr,
             stdin: &mut self.stdin,
+            stdin_is_terminal: || false,
             runner: &self.runner,
             clock: &self.clock,
             rng: &mut self.rng,

@@ -5,16 +5,44 @@ without Priority. Ranked triage work remains excluded from
 .B tk next
 and cannot be started or promoted until accepted.
 .PP
-Supply a message with
+For non-interactive use, supply a message with
 .B \-m
 or
-.BR \-F ;
-bare
-.B tk add
-does not open an editor.
+.BR \-F .
+Use
+.B \-F \-
+to read from stdin.
 .PP
-The first paragraph becomes the title. Later paragraphs become the body. An
-empty message aborts creation.
+In editor mode, tk opens a blank Markdown draft and reads it after the editor
+command exits.
+It checks
+.B VISUAL
+first, then
+.BR EDITOR .
+It skips blank settings and defaults to
+.B vi
+on Unix or
+.B notepad.exe
+on Windows. Choose an editor command that waits until you close the draft.
+For VS Code, use
+.B "code \-\-wait"
+on Unix or
+.B "code.cmd \-\-wait"
+with the Windows VS Code shim. tk splits the setting into a program and
+arguments using POSIX shell quoting. Within the setting, put single quotes
+around paths with spaces or backslashes.
+.PP
+The first nonblank paragraph becomes the title. Later paragraphs become the
+body. tk stops if the editor fails or the message is blank or invalid.
+.PP
+If tk cannot create the Item from a valid draft, it prints
+.B "Editor draft kept at"
+followed by the saved path. Fix the error and pass that path to
+.B "tk add \-F PATH"
+with your other options. A successful add in editor mode removes the draft
+directory and any backups inside it. After a successful retry with
+.BR \-F ,
+you can remove the retained directory.
 .PP
 On successful Ticket creation,
 .B tk add
@@ -37,12 +65,11 @@ The
 .B Effort:
 line is printed only when
 .B \-\-effort
-is supplied. The
+is supplied. With
+.BR \-\-parent ,
+tk prints
 .B Parent:
-line is printed only when
-.B \-\-parent
-is supplied, and it uses the Container's current Display ID even when the
-argument was an Alias.
+with the Container's Display ID at creation. The argument can be an Alias.
 .PP
 On successful Epic creation,
 .B tk add

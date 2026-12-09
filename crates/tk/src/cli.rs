@@ -146,9 +146,10 @@ pub struct Deps<'a> {
     pub stdout: &'a mut dyn Write,
     pub stdout_is_terminal: bool,
     pub stderr: &'a mut dyn Write,
-    /// Stdin reader; consumed only by write commands that accept
-    /// `-F -` to read a Ticket message from a pipe.
+    /// Reads content supplied on stdin, for example with `tk add -F -`.
     pub stdin: &'a mut dyn Read,
+    /// Check whether `stdin` is a terminal. The editor inherits that stream.
+    pub stdin_is_terminal: fn() -> bool,
     pub runner: &'a dyn ProcRunner,
     pub clock: &'a dyn Clock,
     pub rng: &'a mut dyn Rng,
@@ -196,6 +197,8 @@ pub fn command() -> clap::Command {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Create a local Ticket or Epic.
+    ///
+    /// If stdin and stdout are terminals, omit -m and -F to open an editor.
     Add(commands::add::Args),
     /// Accept a triage Ticket into ranked, selectable work.
     Accept(commands::accept::Args),
