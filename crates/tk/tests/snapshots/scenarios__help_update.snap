@@ -10,7 +10,7 @@ Arguments:
   <ID>  Display ID or Alias of the Ticket or Epic to update
 
 Options:
-  -t, --title <TITLE>        Replace the title with one nonblank line; trim outer spaces and tabs
+  -t, --title <TITLE>        Set a nonblank, single-line title (up to 256 characters after trimming outer spaces and tabs)
   -b, --body <BODY>          Replace the body with literal text; an empty value clears it
       --body-file <PATH>     Replace the body from a UTF-8 file, or '-' for stdin; empty input clears it
   -p, --priority <PRIORITY>  Set Priority (P0..P3). Tickets only

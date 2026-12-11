@@ -78,6 +78,8 @@ fn create_item(
     args: &Args,
     message: &message::ParsedMessage,
 ) -> Result<Exit, CommandError> {
+    // Check here so a long title leaves the editor draft intact.
+    input::check_title_length(&message.title)?;
     let mut store = resolver::open_for_command(deps)?;
 
     let parent_id = match args.parent.as_deref() {

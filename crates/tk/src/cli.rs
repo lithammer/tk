@@ -198,6 +198,9 @@ pub fn command() -> clap::Command {
 enum Command {
     /// Create a local Ticket or Epic.
     ///
+    /// The first nonblank paragraph becomes the title. Its 256-character limit
+    /// includes the spaces tk inserts between lines.
+    ///
     /// If stdin and stdout are terminals, omit -m and -F to open an editor.
     Add(commands::add::Args),
     /// Accept a triage Ticket into ranked, selectable work.

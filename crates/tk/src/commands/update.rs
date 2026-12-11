@@ -22,7 +22,7 @@ pub struct Args {
     /// Display ID or Alias of the Ticket or Epic to update.
     #[arg(value_name = "ID")]
     pub id: String,
-    /// Replace the title with one nonblank line; trim outer spaces and tabs.
+    /// Set a nonblank, single-line title (up to 256 characters after trimming outer spaces and tabs).
     #[arg(short = 't', long)]
     pub title: Option<String>,
     /// Replace the body with literal text; an empty value clears it.
@@ -210,6 +210,7 @@ fn validate_title(title: &str) -> Result<&str, CommandError> {
             "title must contain a non-whitespace character",
         ));
     }
+    input::check_title_length(title)?;
     Ok(title)
 }
 
