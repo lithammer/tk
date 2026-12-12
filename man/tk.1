@@ -79,7 +79,7 @@ use
 .B \-F \-
 to read from standard input. If both input and output are terminals, omit
 these options to open a Markdown draft. The first nonblank paragraph becomes
-the title; later paragraphs become the body.
+the title (up to 256 characters). Later paragraphs become the body.
 .PP
 tk uses the first nonblank setting in
 .B VISUAL
@@ -842,7 +842,7 @@ failed Mutation with
 \fBArguments and options\fR
 .TP
 \fB\-t\fR, \fB\-\-title\fR \fI<TITLE>\fR
-Replace the title with one nonblank line; trim outer spaces and tabs
+Set a nonblank, single\-line title (up to 256 characters after trimming outer spaces and tabs)
 .TP
 \fB\-b\fR, \fB\-\-body\fR \fI<BODY>\fR
 Replace the body with literal text; an empty value clears it
