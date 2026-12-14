@@ -57,6 +57,7 @@ pub enum ListView {
     #[default]
     Default,
     /// Open, idle, accepted Tickets with no unresolved blockers.
+    /// Every Ticket they hold must be done.
     Ready,
     /// Open or active Tickets with unresolved blockers, excluding triage.
     Blocked,
@@ -69,14 +70,38 @@ pub enum ListView {
 }
 
 impl ListView {
-    fn sql_text(self) -> &'static str {
+    fn predicate_sql(self) -> &'static str {
         match self {
-            Self::Default => "default",
-            Self::Ready => "ready",
-            Self::Blocked => "blocked",
-            Self::Active => "active",
-            Self::Triage => "triage",
-            Self::Parked => "parked",
+            Self::Default => "status = 'open'",
+            Self::Ready => {
+                "item_class = 'ticket' \
+                and status = 'open' \
+                and work_state = 'idle' \
+                and selection_state = 'accepted' \
+                and not has_unresolved_dependency \
+                and not has_unfinished_held_ticket \
+                and not has_unresolved_external_blocker"
+            }
+            Self::Blocked => {
+                "item_class = 'ticket' \
+                and status = 'open' \
+                and selection_state <> 'triage' \
+                and ( \
+                    has_unresolved_dependency \
+                    or has_unresolved_external_blocker \
+                )"
+            }
+            Self::Active => "status = 'open' and work_state = 'active'",
+            Self::Triage => {
+                "item_class = 'ticket' \
+                and status = 'open' \
+                and selection_state = 'triage'"
+            }
+            Self::Parked => {
+                "item_class = 'ticket' \
+                and status = 'open' \
+                and selection_state = 'parked'"
+            }
         }
     }
 }
@@ -135,20 +160,29 @@ pub struct ListOptions<'a> {
     pub scope: Option<&'a str>,
 }
 
-/// SQL for the List Tree read. Bound with four text parameters:
-///   `?1` — [`ListView::sql_text`] selecting which items match.
-///   `?2` — [`ListOriginFilter::sql_text`] filtering stored Origin.
-///   `?3` — [`ListClassFilter::sql_text`] narrowing to a single Item class.
-///   `?4` — Scope (ADR-0022, ADR-0055): the stable `items.id` of a Container,
-///          or `''` for no Scope. When set, rows are confined to that
-///          Container and every Ticket it holds, directly or through a
-///          Ticket it holds.
-///
-/// The `case ?1 when '<tag>' then ...` arms cover every [`ListView`]
-/// variant; the per-view tests below cover the arms.
-const LIST_ROWS_SQL: &str = concat!(
-    "\
-with recursive annotated as ( \
+/// Return matches and their Container context in creation order.
+pub fn list_rows(store: &Store, options: ListOptions<'_>) -> Result<Vec<ListRow>, rusqlite::Error> {
+    let mut stmt = store.conn.prepare(&list_rows_sql(options.view))?;
+    let rows = stmt
+        .query_map(
+            params![
+                options.origin.sql_text(),
+                options.class.sql_text(),
+                options.scope.unwrap_or(""),
+            ],
+            row_from_sql,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Apply the class filter after finding context so a matching Ticket
+/// can bring a done Epic into `--epic`.
+fn list_rows_sql(view: ListView) -> String {
+    format!(
+        "\
+with recursive {scoped}, \
+annotated as ( \
     select i.id, i.display_value, i.item_class, i.ticket_kind, \
            i.priority, i.title, i.status, i.work_state, i.origin, \
            i.container_id, i.selection_state, i.created_seq, i.effort, \
@@ -159,9 +193,7 @@ with recursive annotated as ( \
                 where d.blocked_id = i.id \
                   and blocking.status <> 'done' \
            ) as has_unresolved_dependency, \
-           ",
-    has_unfinished_held_ticket_sql!("i"),
-    " as has_unfinished_held_ticket, \
+           {unfinished} as has_unfinished_held_ticket, \
            exists ( \
                select 1 \
                  from external_blockers eb \
@@ -172,30 +204,7 @@ with recursive annotated as ( \
 ), \
 matching as ( \
     select *, \
-           case ?1 \
-             when 'default' then status = 'open' \
-             when 'ready' then item_class = 'ticket' \
-                               and status = 'open' \
-                               and work_state = 'idle' \
-                               and selection_state = 'accepted' \
-                               and not has_unresolved_dependency \
-                               and not has_unfinished_held_ticket \
-                               and not has_unresolved_external_blocker \
-             when 'blocked' then item_class = 'ticket' \
-                                 and status = 'open' \
-                                 and selection_state <> 'triage' \
-                                 and ( \
-                                     has_unresolved_dependency \
-                                     or has_unresolved_external_blocker \
-                                 ) \
-             when 'active' then status = 'open' and work_state = 'active' \
-             when 'triage' then item_class = 'ticket' \
-                                and status = 'open' \
-                                and selection_state = 'triage' \
-             when 'parked' then item_class = 'ticket' \
-                                and status = 'open' \
-                                and selection_state = 'parked' \
-           end as self_matches \
+           ({predicate}) as self_matches \
       from annotated \
 ), \
 context(id) as ( \
@@ -203,51 +212,31 @@ context(id) as ( \
       from matching \
      where self_matches \
        and container_id is not null \
-       and (?2 = 'any' or origin = ?2) \
+       and (?1 = 'any' or origin = ?1) \
     union \
     select m.container_id \
       from matching m \
       join context c on m.id = c.id \
      where m.container_id is not null \
-       and (?2 = 'any' or m.origin = ?2) \
+       and (?1 = 'any' or m.origin = ?1) \
 ) \
 select id, display_value, item_class, ticket_kind, priority, title, \
        status, container_id, selection_state, \
        (has_unresolved_dependency or has_unresolved_external_blocker) as has_unresolved_blocker, \
-       ",
-    non_promotion_mutation_flags_sql!("parent"),
-    ", \
-       work_state, ",
-    pending_promotion_sql!("parent"),
-    " as has_pending_promotion, effort \
+       {mutation_flags}, \
+       work_state, {pending_promotion} as has_pending_promotion, effort \
   from matching parent \
- where (?2 = 'any' or parent.origin = ?2) \
-   and (?3 = 'any' or parent.item_class = ?3) \
-   and ( \
-       ?4 = '' \
-       or parent.id = ?4 \
-       or parent.container_id = ?4 \
-       or parent.container_id in (select id from items where container_id = ?4) \
-   ) \
+ where (?1 = 'any' or parent.origin = ?1) \
+   and (?2 = 'any' or parent.item_class = ?2) \
+   and (?3 = '' or parent.id in (select id from scoped)) \
    and (parent.self_matches or parent.id in (select id from context)) \
- order by created_seq asc"
-);
-
-/// Read current-state rows for the List Tree.
-pub fn list_rows(store: &Store, options: ListOptions<'_>) -> Result<Vec<ListRow>, rusqlite::Error> {
-    let mut stmt = store.conn.prepare(LIST_ROWS_SQL)?;
-    let rows = stmt
-        .query_map(
-            params![
-                options.view.sql_text(),
-                options.origin.sql_text(),
-                options.class.sql_text(),
-                options.scope.unwrap_or(""),
-            ],
-            row_from_sql,
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+ order by created_seq asc",
+        scoped = scoped_ids_sql!("?3"),
+        unfinished = has_unfinished_held_ticket_sql!("i"),
+        predicate = view.predicate_sql(),
+        mutation_flags = non_promotion_mutation_flags_sql!("parent"),
+        pending_promotion = pending_promotion_sql!("parent"),
+    )
 }
 
 pub(super) fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<ListRow> {
@@ -668,8 +657,6 @@ mod tests {
 
     #[test]
     fn epic_class_filter_keeps_done_parent_context() {
-        // Apply the Epic class filter to output rows, not to children used
-        // to qualify context.
         let store = open_seeded();
         seed_epic(&store, "epic", "tk-1", "done", 1);
         insert_fixture_item(
@@ -847,7 +834,7 @@ mod tests {
             )
             .unwrap()
         };
-        // A parked Ticket is not ready, yet it still holds the Container.
+        // The Container still waits for the parked Ticket.
         store
             .conn
             .execute(
