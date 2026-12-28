@@ -1555,8 +1555,9 @@ mod tests {
     use crate::store::migrations;
     use crate::store::repository::resolve_item_ref;
     use crate::store::testing::{
-        FixtureItem, FixtureMutation, TmpStore, apply_promotion_receipt, insert_dependency,
-        insert_fixture_item, insert_fixture_mutation, mutation_count, seed_store, state_of,
+        FixtureItem, FixtureMutation, TmpStore, allows_edit, allows_promotion,
+        apply_promotion_receipt, insert_dependency, insert_fixture_item, insert_fixture_mutation,
+        mutation_count, promotion_states, seed_mutation, seed_store, state_of,
     };
     use rand::SeedableRng;
     use rand::rngs::StdRng;
@@ -2202,6 +2203,11 @@ mod tests {
     }
 
     fn seed_update_mutation(conn: &Connection, state: MutationState) {
+        seed_backend_ticket(conn, 1);
+        seed_ticket_edit(conn, 1, "backend", state, None);
+    }
+
+    fn seed_backend_ticket(conn: &Connection, created_seq: i64) {
         insert_fixture_item(
             conn,
             FixtureItem {
@@ -2211,12 +2217,11 @@ mod tests {
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/1"),
                 title: "Backend",
-                created_seq: 1,
+                created_seq,
                 ..FixtureItem::default()
             },
         )
         .unwrap();
-        seed_mutation(conn, 1, "backend", state, None);
     }
 
     #[test]
@@ -2334,13 +2339,9 @@ mod tests {
     }
 
     #[test]
-    fn recoverable_promotion_loads_each_nonterminal_state() {
-        for state in [
-            MutationState::Pending,
-            MutationState::Failed,
-            MutationState::Applying,
-        ] {
-            let conn = open_seeded();
+    fn only_unresolved_promotions_are_recovery_targets() {
+        for state in promotion_states() {
+            let mut conn = open_seeded();
             seed_recovery(
                 &conn,
                 "t1",
@@ -2350,7 +2351,33 @@ mod tests {
                 ItemClass::Ticket,
                 Some("op-1"),
             );
-            let target = recoverable_promotion(&conn, "t1").unwrap();
+            let tx = conn.transaction().unwrap();
+            assert_eq!(
+                capture_recovery_mappings(&tx).unwrap().len(),
+                usize::from(state.is_unresolved()),
+                "recovery mappings: {state}"
+            );
+            assert_eq!(
+                unresolved_promotion_in_operation(&tx, "op-1")
+                    .unwrap()
+                    .is_some(),
+                state.is_unresolved(),
+                "operation Promotion: {state}"
+            );
+            let result = recoverable_promotion(&tx, "t1");
+            if !state.is_unresolved() {
+                assert!(
+                    matches!(
+                        result,
+                        Err(RecoveryPromotionError::TerminalPromotion {
+                            sequence: 4, state: actual, ..
+                        }) if actual == state
+                    ),
+                    "{state}: {result:?}"
+                );
+                continue;
+            }
+            let target = result.unwrap();
             assert_eq!(target.sequence, 4);
             assert_eq!(target.state, state);
             assert_eq!(target.outgoing_display_id, "tk-1");
@@ -2494,22 +2521,22 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_refuses_an_earlier_nonterminal_but_allows_terminal_history() {
-        for state in [
-            MutationState::Pending,
-            MutationState::Failed,
-            MutationState::Applying,
-        ] {
+    fn reconcile_waits_for_every_earlier_unresolved_mutation() {
+        for state in MutationState::ALL {
             let mut conn = open_seeded();
-            seed_recovery(
-                &conn,
-                "earlier",
-                "tk-1",
-                1,
-                state,
-                ItemClass::Ticket,
-                Some("old"),
-            );
+            if allows_promotion(state) {
+                seed_recovery(
+                    &conn,
+                    "earlier",
+                    "tk-1",
+                    1,
+                    state,
+                    ItemClass::Ticket,
+                    Some("old"),
+                );
+            } else {
+                seed_update_mutation(&conn, state);
+            }
             seed_recovery(
                 &conn,
                 "target",
@@ -2521,51 +2548,27 @@ mod tests {
             );
             let target = recoverable_promotion(&conn, "target").unwrap();
             let workflow = RemoteWorkflowGuard::for_test();
-            assert!(matches!(
-                reconcile_promotion(
-                    &mut conn,
-                    &workflow,
-                    &target,
-                    &candidate("42", "gh-42"),
-                    false,
-                    NOW
-                ),
-                Err(RecoveryPromotionError::EarlierNonterminal { sequence: 1, .. })
-            ));
-        }
-        // `skipped` is absent because the `mutations` CHECK forbids it for a
-        // Promotion; cancellation is a Promotion's terminal omission.
-        for state in [MutationState::Applied, MutationState::Cancelled] {
-            let mut conn = open_seeded();
-            seed_recovery(
-                &conn,
-                "earlier",
-                "tk-1",
-                1,
-                state,
-                ItemClass::Ticket,
-                Some("old"),
-            );
-            seed_recovery(
-                &conn,
-                "target",
-                "tk-2",
-                4,
-                MutationState::Applying,
-                ItemClass::Ticket,
-                Some("op-1"),
-            );
-            let target = recoverable_promotion(&conn, "target").unwrap();
-            let workflow = RemoteWorkflowGuard::for_test();
-            reconcile_promotion(
+            let result = reconcile_promotion(
                 &mut conn,
                 &workflow,
                 &target,
                 &candidate("42", "gh-42"),
                 false,
                 NOW,
-            )
-            .unwrap();
+            );
+            if state.is_unresolved() {
+                assert!(
+                    matches!(
+                        result,
+                        Err(RecoveryPromotionError::EarlierNonterminal {
+                            sequence: 1, state: actual
+                        }) if actual == state
+                    ),
+                    "{state}: {result:?}"
+                );
+            } else {
+                result.unwrap();
+            }
         }
     }
 
@@ -2681,12 +2684,8 @@ mod tests {
     }
 
     #[test]
-    fn retry_refuses_every_earlier_nonterminal_state() {
-        for state in [
-            MutationState::Pending,
-            MutationState::Failed,
-            MutationState::Applying,
-        ] {
+    fn retry_waits_for_every_earlier_unresolved_promotion() {
+        for state in promotion_states().filter(|state| state.is_unresolved()) {
             let mut conn = open_seeded();
             seed_recovery(
                 &conn,
@@ -3367,35 +3366,81 @@ mod tests {
 
     // ── Post-sync operation state ─────────────────────────────────────────
 
-    /// Seed one Mutation Log row directly, so a test can place states and
-    /// Promotion Operations the outbox writer alone could not produce.
-    fn seed_mutation(
+    fn seed_ticket_edit(
         conn: &Connection,
         sequence: i64,
         item_id: &str,
         state: MutationState,
-        op: Option<&str>,
+        operation_id: Option<&str>,
     ) {
-        insert_fixture_mutation(
+        seed_mutation(
             conn,
+            sequence,
+            state,
             FixtureMutation {
-                sequence,
                 payload_json: r#"{"title":"T","body":""}"#,
-                state,
-                failure_json: (state == MutationState::Failed).then_some(r#"{"detail":"boom"}"#),
-                promotion_operation_id: op,
+                promotion_operation_id: operation_id,
                 ..FixtureMutation::new(MutationType::UpdateTicket, item_id)
             },
-        )
-        .unwrap();
+        );
+    }
+
+    #[test]
+    fn operation_summary_and_cancellation_checks_only_include_unresolved_mutations() {
+        for state in MutationState::ALL {
+            let conn = open_seeded();
+            seed_backend_ticket(&conn, 3);
+            if allows_edit(state) {
+                seed_ticket_edit(&conn, 2, "backend", state, Some("op"));
+            } else {
+                seed_recovery(
+                    &conn,
+                    "other",
+                    "tk-2",
+                    2,
+                    state,
+                    ItemClass::Ticket,
+                    Some("op"),
+                );
+            }
+
+            assert_eq!(
+                unresolved_in_operation(&conn, "op").unwrap().len(),
+                usize::from(state.is_unresolved()),
+                "operation summary: {state}"
+            );
+
+            seed_recovery(
+                &conn,
+                "blocker",
+                "tk-1",
+                1,
+                MutationState::Pending,
+                ItemClass::Ticket,
+                Some("op"),
+            );
+            insert_dependency(&conn, "blocker", "backend").unwrap();
+            let check = CancellationDependencies::for_mutation(&conn, 2);
+            if state.is_unresolved() {
+                assert!(
+                    matches!(check, CancellationDependencies::Blocked(_)),
+                    "{state}: {check:?}"
+                );
+            } else {
+                assert!(
+                    matches!(check, CancellationDependencies::NoKnownBlockers),
+                    "{state}: {check:?}"
+                );
+            }
+        }
     }
 
     #[test]
     fn a_fully_applied_operation_has_no_unresolved_mutations() {
         let conn = open_seeded();
         seed_ticket(&conn, "t1", "tk-1", 1);
-        seed_mutation(&conn, 1, "t1", MutationState::Applied, Some("op-1"));
-        seed_mutation(&conn, 2, "t1", MutationState::Applied, Some("op-1"));
+        seed_ticket_edit(&conn, 1, "t1", MutationState::Applied, Some("op-1"));
+        seed_ticket_edit(&conn, 2, "t1", MutationState::Applied, Some("op-1"));
 
         assert!(
             unresolved_in_operation(&conn, "op-1").unwrap().is_empty(),
@@ -3408,10 +3453,10 @@ mod tests {
         let conn = open_seeded();
         seed_ticket(&conn, "t1", "tk-1", 1);
         seed_ticket(&conn, "t2", "tk-2", 2);
-        seed_mutation(&conn, 1, "t1", MutationState::Pending, None);
-        seed_mutation(&conn, 2, "t2", MutationState::Failed, Some("other"));
-        seed_mutation(&conn, 3, "t1", MutationState::Failed, Some("op-1"));
-        seed_mutation(&conn, 4, "t1", MutationState::Pending, Some("op-1"));
+        seed_ticket_edit(&conn, 1, "t1", MutationState::Pending, None);
+        seed_ticket_edit(&conn, 2, "t2", MutationState::Failed, Some("other"));
+        seed_ticket_edit(&conn, 3, "t1", MutationState::Failed, Some("op-1"));
+        seed_ticket_edit(&conn, 4, "t1", MutationState::Pending, Some("op-1"));
 
         assert_eq!(
             unresolved_in_operation(&conn, "op-1").unwrap(),
@@ -3680,7 +3725,7 @@ mod tests {
             ItemClass::Ticket,
             Some("op-1"),
         );
-        seed_mutation(&conn, 2, "t1", MutationState::Pending, Some("op-1"));
+        seed_ticket_edit(&conn, 2, "t1", MutationState::Pending, Some("op-1"));
 
         let report = cancel(&mut conn, "t1").unwrap();
 
@@ -3857,7 +3902,7 @@ mod tests {
             ItemClass::Ticket,
             Some("op-1"),
         );
-        seed_mutation(&conn, 2, "t1", MutationState::Pending, Some("op-1"));
+        seed_ticket_edit(&conn, 2, "t1", MutationState::Pending, Some("op-1"));
 
         let report = cancel(&mut conn, "t1").unwrap();
 
@@ -4125,7 +4170,7 @@ mod tests {
         for state in [MutationState::Skipped, MutationState::Cancelled] {
             let conn = open_seeded();
             seed_ticket(&conn, "t1", "tk-1", 1);
-            seed_mutation(&conn, 1, "t1", state, Some("op-1"));
+            seed_ticket_edit(&conn, 1, "t1", state, Some("op-1"));
 
             assert!(
                 unresolved_in_operation(&conn, "op-1").unwrap().is_empty(),

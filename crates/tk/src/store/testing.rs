@@ -441,6 +441,43 @@ pub fn commit_promotion(conn: &mut Connection, id: &str) {
     .expect("commit the Promotion outbox");
 }
 
+enum FixtureKinds {
+    EditOnly,
+    PromotionOnly,
+    Both,
+}
+
+fn fixture_kinds(state: MutationState) -> FixtureKinds {
+    match state {
+        MutationState::Skipped => FixtureKinds::EditOnly,
+        MutationState::Applying | MutationState::Abandoned => FixtureKinds::PromotionOnly,
+        MutationState::Pending
+        | MutationState::Failed
+        | MutationState::Cancelled
+        | MutationState::Applied => FixtureKinds::Both,
+    }
+}
+
+pub(crate) fn allows_promotion(state: MutationState) -> bool {
+    !matches!(fixture_kinds(state), FixtureKinds::EditOnly)
+}
+
+pub(crate) fn allows_edit(state: MutationState) -> bool {
+    !matches!(fixture_kinds(state), FixtureKinds::PromotionOnly)
+}
+
+pub(crate) fn promotion_states() -> impl Iterator<Item = MutationState> {
+    MutationState::ALL
+        .into_iter()
+        .filter(|&state| allows_promotion(state))
+}
+
+pub(crate) fn edit_states() -> impl Iterator<Item = MutationState> {
+    MutationState::ALL
+        .into_iter()
+        .filter(|&state| allows_edit(state))
+}
+
 /// Raw Mutation Log fixture for sync engine and read-side outbox tests.
 ///
 /// Bypasses production `mutations::append`, which cannot seed what these

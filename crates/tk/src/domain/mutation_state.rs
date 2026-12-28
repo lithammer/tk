@@ -102,6 +102,43 @@ impl MutationState {
             Self::Applied => "applied",
         }
     }
+
+    pub(crate) fn can_be_cancelled(self) -> bool {
+        match self {
+            Self::Pending | Self::Failed => true,
+            Self::Applying | Self::Skipped | Self::Cancelled | Self::Abandoned | Self::Applied => {
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl MutationState {
+    pub(crate) fn is_unresolved(self) -> bool {
+        match self {
+            Self::Pending | Self::Failed | Self::Applying => true,
+            Self::Skipped | Self::Cancelled | Self::Abandoned | Self::Applied => false,
+        }
+    }
+
+    pub(crate) fn belongs_in_apply_batch(self) -> bool {
+        match self {
+            Self::Pending | Self::Failed => true,
+            Self::Applying | Self::Skipped | Self::Cancelled | Self::Abandoned | Self::Applied => {
+                false
+            }
+        }
+    }
+
+    pub(crate) fn can_shield_local_changes_from_pull(self) -> bool {
+        match self {
+            Self::Pending | Self::Failed => true,
+            Self::Applying | Self::Skipped | Self::Cancelled | Self::Abandoned | Self::Applied => {
+                false
+            }
+        }
+    }
 }
 
 impl fmt::Display for MutationState {
