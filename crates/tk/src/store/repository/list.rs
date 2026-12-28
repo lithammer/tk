@@ -268,7 +268,7 @@ mod tests {
     use crate::store::migrations;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, insert_dependency, insert_external_blocker,
-        insert_fixture_item, insert_fixture_mutation, seed_mutation,
+        insert_fixture_item, promotion_states, seed_mutation,
     };
     use rusqlite::Connection;
 
@@ -319,49 +319,43 @@ mod tests {
     #[test]
     fn pending_promotion_reads_agree_with_binding_and_preserve_origin_filters() {
         use crate::domain::backend_binding::BackendBinding;
+        use crate::domain::origin::Origin;
         use crate::store::mutations::resolve_backend_binding;
         use crate::store::repository::{grep, next, plan, search, show};
 
-        for (state, expected) in [
-            (MutationState::Pending, true),
-            (MutationState::Failed, true),
-            (MutationState::Applying, true),
-            (MutationState::Applied, false),
-            (MutationState::Cancelled, false),
-            (MutationState::Abandoned, false),
-        ] {
-            for backend in [false, true] {
+        for state in promotion_states() {
+            for origin in [Origin::Local, Origin::Backend] {
+                let is_backend_item = origin == Origin::Backend;
                 let store = open_seeded();
                 insert_fixture_item(
                     &store.conn,
                     FixtureItem {
                         id: "work",
-                        display: if backend { "gh-1" } else { "tk-1" },
+                        display: if is_backend_item { "gh-1" } else { "tk-1" },
                         title: "Work",
                         created_seq: 1,
-                        origin: if backend { "backend" } else { "local" },
-                        backend_kind: backend.then_some("github"),
-                        backend_key: backend.then_some("https://github.com/test/repo/issues/1"),
+                        origin: origin.text(),
+                        backend_kind: is_backend_item.then_some("github"),
+                        backend_key: is_backend_item
+                            .then_some("https://github.com/test/repo/issues/1"),
                         ..FixtureItem::default()
                     },
                 )
                 .unwrap();
-                insert_fixture_mutation(
+                seed_mutation(
                     &store.conn,
+                    1,
+                    state,
                     FixtureMutation {
-                        state,
                         payload_json: r#"{"backend_kind":"github","title":"Work","body":""}"#,
-                        failure_json: (state == MutationState::Failed)
-                            .then_some(r#"{"detail":"rejected"}"#),
                         ..FixtureMutation::new(MutationType::PromoteTicket, "work")
                     },
-                )
-                .unwrap();
+                );
                 store
                     .conn
                     .execute("insert into plan_members(item_id) values ('work')", [])
                     .unwrap();
-                let expected = expected && !backend;
+                let expected = state.is_unresolved() && origin == Origin::Local;
                 assert_eq!(
                     matches!(
                         resolve_backend_binding(&store.conn, "work").unwrap(),
@@ -372,7 +366,7 @@ mod tests {
                 let list = list_rows(&store, ListOptions::default()).unwrap();
                 assert_eq!(
                     list[0].has_pending_promotion, expected,
-                    "{state}, backend={backend}"
+                    "{state}, origin={origin:?}"
                 );
                 assert_eq!(
                     search::search_rows(&store, "Work").unwrap()[0].has_pending_promotion,
@@ -413,7 +407,7 @@ mod tests {
                     )
                     .unwrap()
                     .len(),
-                    usize::from(!backend)
+                    usize::from(origin == Origin::Local)
                 );
                 assert_eq!(
                     list_rows(
@@ -425,7 +419,7 @@ mod tests {
                     )
                     .unwrap()
                     .len(),
-                    usize::from(backend)
+                    usize::from(is_backend_item)
                 );
             }
         }

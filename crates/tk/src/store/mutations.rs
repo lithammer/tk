@@ -346,14 +346,12 @@ pub(crate) fn transition(
         },
         // Withdrawing an unobserved creation lands in `abandoned` instead, so
         // `cancelled` keeps meaning that nothing was created (ADR-0039).
-        MutationState::Cancelled => match req.from {
-            MutationState::Pending | MutationState::Failed => TransitionWrite::Withdraw,
-            MutationState::Applying
-            | MutationState::Skipped
-            | MutationState::Cancelled
-            | MutationState::Abandoned
-            | MutationState::Applied => return Err(illegal()),
-        },
+        MutationState::Cancelled => {
+            if !req.from.can_be_cancelled() {
+                return Err(illegal());
+            }
+            TransitionWrite::Withdraw
+        }
         MutationState::Abandoned => match req.from {
             MutationState::Applying => TransitionWrite::Withdraw,
             MutationState::Pending
@@ -508,8 +506,8 @@ mod tests {
     use crate::domain::mutation_payload::ContentEdit;
     use crate::store::migrations;
     use crate::store::testing::{
-        FixtureItem, FixtureMutation, FixtureRemote, insert_fixture_item, insert_fixture_mutation,
-        insert_fixture_remote,
+        FixtureItem, FixtureMutation, FixtureRemote, edit_states, insert_fixture_item,
+        insert_fixture_mutation, insert_fixture_remote, promotion_states, seed_mutation,
     };
     use regex::Regex;
     use rusqlite::Connection;
@@ -747,26 +745,6 @@ mod tests {
         .unwrap();
     }
 
-    fn seed_promotion(conn: &Connection, item_id: &str, state: MutationState, backend_kind: &str) {
-        let payload = MutationPayload::Promotion(Promotion {
-            title: "Local".into(),
-            body: String::new(),
-            backend_kind: backend_kind.into(),
-        })
-        .to_json_string();
-        insert_fixture_mutation(
-            conn,
-            FixtureMutation {
-                payload_json: &payload,
-                state,
-                failure_json: (state == MutationState::Failed).then_some(r#"{"detail":"boom"}"#),
-                promotion_operation_id: Some("promo-1"),
-                ..FixtureMutation::new(MutationType::PromoteTicket, item_id)
-            },
-        )
-        .unwrap();
-    }
-
     #[test]
     fn a_backend_item_carries_the_backend_it_already_belongs_to() {
         let conn = open_seeded();
@@ -792,13 +770,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_promotion_takes_its_backend_from_the_payload_not_the_remote() {
-        for state in [
-            MutationState::Pending,
-            MutationState::Failed,
-            MutationState::Applying,
-        ] {
-            // Frozen Promotion intent owns its Backend even if the Remote changes.
+    fn only_unresolved_promotions_bind_local_items_to_the_payload_backend() {
+        let payload = MutationPayload::Promotion(Promotion {
+            title: "Local".into(),
+            body: String::new(),
+            backend_kind: "github".into(),
+        })
+        .to_json_string();
+        for state in promotion_states() {
             let conn = open_seeded();
             seed_local_ticket(&conn, "t1", "tk-1");
             insert_fixture_remote(
@@ -809,32 +788,27 @@ mod tests {
                 },
             )
             .unwrap();
-            seed_promotion(&conn, "t1", state, "github");
-
-            assert_eq!(
-                resolve_backend_binding(&conn, "t1").unwrap(),
-                BackendBinding::PendingPromotion {
-                    backend_kind: "github".into()
-                }
+            seed_mutation(
+                &conn,
+                1,
+                state,
+                FixtureMutation {
+                    payload_json: &payload,
+                    promotion_operation_id: Some("promo-1"),
+                    ..FixtureMutation::new(MutationType::PromoteTicket, "t1")
+                },
             );
-        }
-    }
-
-    #[test]
-    fn a_resolved_promotion_does_not_make_a_local_item_pending() {
-        // `applied` has already moved its Item to Backend Origin and
-        // `cancelled` is withdrawn intent; a Local Item behind either is plain
-        // Local. A Promotion never reaches `skipped` — the `mutations` CHECK
-        // forbids it (ADR-0039).
-        for state in [MutationState::Applied, MutationState::Cancelled] {
-            let conn = open_seeded();
-            seed_local_ticket(&conn, "t1", "tk-1");
-            seed_promotion(&conn, "t1", state, "github");
 
             assert_eq!(
                 resolve_backend_binding(&conn, "t1").unwrap(),
-                BackendBinding::Local,
-                "a {state} Promotion is resolved intent"
+                if state.is_unresolved() {
+                    BackendBinding::PendingPromotion {
+                        backend_kind: "github".into(),
+                    }
+                } else {
+                    BackendBinding::Local
+                },
+                "{state}"
             );
         }
     }
@@ -933,6 +907,28 @@ mod tests {
             matches!(err, BackendBindingError::PayloadJson(_)),
             "a promote_* row without a Backend is store corruption, got {err:?}"
         );
+    }
+
+    #[test]
+    fn only_cancellable_edits_are_withdrawal_candidates() {
+        for state in edit_states() {
+            let conn = open_seeded();
+            seed_local_ticket(&conn, "t1", "tk-1");
+            seed_mutation(
+                &conn,
+                1,
+                state,
+                FixtureMutation {
+                    payload_json: r#"{"title":"Local","body":""}"#,
+                    ..FixtureMutation::new(MutationType::UpdateTicket, "t1")
+                },
+            );
+            assert_eq!(
+                withdrawal_candidates(&conn).unwrap().len(),
+                usize::from(state.can_be_cancelled()),
+                "{state}"
+            );
+        }
     }
 
     // ---- transition ------------------------------------------------------

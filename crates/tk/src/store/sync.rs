@@ -2596,9 +2596,10 @@ mod tests {
     use crate::domain::work_state::WorkState;
     use crate::store::migrations;
     use crate::store::testing::{
-        FixtureFormerIdentity, FixtureItem, FixtureMutation, FixtureRemote, insert_dependency,
-        insert_fixture_former_identity, insert_fixture_item, insert_fixture_mutation,
-        insert_fixture_remote, item_axes, item_count, state_of,
+        FixtureFormerIdentity, FixtureItem, FixtureMutation, FixtureRemote, allows_edit,
+        edit_states, insert_dependency, insert_fixture_former_identity, insert_fixture_item,
+        insert_fixture_mutation, insert_fixture_remote, item_axes, item_count, promotion_states,
+        seed_mutation, state_of,
     };
     use rand::SeedableRng;
     use rand::rngs::StdRng;
@@ -3127,40 +3128,29 @@ mod tests {
         )
         .unwrap();
 
-        for (sequence, state) in states {
-            // Exhaustive so a state added later has to say which shape holds
-            // it, rather than defaulting into the edit branch.
-            let (mutation_type, item_id, payload_json) = match state {
-                MutationState::Applying | MutationState::Abandoned => (
-                    MutationType::PromoteTicket,
-                    "t2",
-                    r#"{"title":"Local work","body":"","backend_kind":"github"}"#,
-                ),
-                MutationState::Pending
-                | MutationState::Failed
-                | MutationState::Skipped
-                | MutationState::Cancelled
-                | MutationState::Applied => (
+        for &(sequence, state) in states {
+            let (mutation_type, item_id, payload_json) = if allows_edit(state) {
+                (
                     MutationType::UpdateTicket,
                     "t1",
                     r#"{"title":"X","body":""}"#,
-                ),
+                )
+            } else {
+                (
+                    MutationType::PromoteTicket,
+                    "t2",
+                    r#"{"title":"Local work","body":"","backend_kind":"github"}"#,
+                )
             };
-            insert_fixture_mutation(
+            seed_mutation(
                 conn,
+                sequence,
+                state,
                 FixtureMutation {
-                    sequence: *sequence,
                     payload_json,
-                    state: *state,
-                    failure_json: if *state == MutationState::Failed {
-                        Some(r#"{"detail":"x"}"#)
-                    } else {
-                        None
-                    },
                     ..FixtureMutation::new(mutation_type, item_id)
                 },
-            )
-            .unwrap();
+            );
         }
     }
 
@@ -3216,8 +3206,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_preserves_content_for_pending_and_failed_content_mutations() {
-        for state in [MutationState::Pending, MutationState::Failed] {
+    fn content_edits_shield_title_and_body_from_pull_until_resolved() {
+        for state in edit_states() {
             let mut conn = open_seeded();
             seed_remote(&conn);
             backend_ticket(&conn, "t1", "gh-1", "1", 1);
@@ -3227,18 +3217,15 @@ mod tests {
                 [],
             )
             .unwrap();
-            insert_fixture_mutation(
+            seed_mutation(
                 &conn,
+                1,
+                state,
                 FixtureMutation {
-                    sequence: 1,
                     payload_json: r#"{"title":"Local title","body":"Local body"}"#,
-                    state,
-                    failure_json: (state == MutationState::Failed)
-                        .then_some(r#"{"detail":"prior"}"#),
                     ..FixtureMutation::new(MutationType::UpdateTicket, "t1")
                 },
-            )
-            .unwrap();
+            );
             conn.execute(
                 "update items set title = 'Local title', body = 'Local body' where id = 't1'",
                 [],
@@ -3268,7 +3255,12 @@ mod tests {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .unwrap();
-            assert_eq!((title, body), ("Local title".into(), "Local body".into()));
+            let expected = if state.can_shield_local_changes_from_pull() {
+                ("Local title", "Local body")
+            } else {
+                ("Stale Backend title", "Stale Backend body")
+            };
+            assert_eq!((title.as_str(), body.as_str()), expected, "{state}");
             assert_eq!(kind.as_deref(), Some("task"));
             assert_eq!(updated, "2026-05-20T00:00:00Z");
             assert_eq!(
@@ -3765,45 +3757,6 @@ mod tests {
                 .unwrap();
             assert_eq!(title, "Backend title", "{mutation_type}");
             assert_eq!(body, "Body", "{mutation_type}");
-        }
-    }
-
-    #[test]
-    fn refresh_admits_content_after_content_mutation_is_terminal() {
-        for state in [MutationState::Applied, MutationState::Skipped] {
-            let mut conn = open_seeded();
-            seed_remote(&conn);
-            backend_ticket(&conn, "t1", "gh-1", "1", 1);
-            conn.execute(
-                "update items set title = 'Local title', body = 'Local body' where id = 't1'",
-                [],
-            )
-            .unwrap();
-            insert_fixture_mutation(
-                &conn,
-                FixtureMutation {
-                    sequence: 1,
-                    payload_json: r#"{"title":"Local title","body":"Local body"}"#,
-                    state,
-                    ..FixtureMutation::new(MutationType::UpdateTicket, "t1")
-                },
-            )
-            .unwrap();
-
-            merge_full_pull(
-                &mut conn,
-                BackendKind::Github,
-                &[("1".into(), refresh("Backend title", Lifecycle::Open))],
-                "2026-05-20T00:00:00Z",
-            )
-            .unwrap();
-
-            let (title, body): (String, String) = conn
-                .query_row("select title, body from items where id = 't1'", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .unwrap();
-            assert_eq!((title, body), ("Backend title".into(), "Body".into()));
         }
     }
 
@@ -4374,31 +4327,42 @@ mod tests {
     // ---- load_applicable_mutations --------------------------------------
 
     #[test]
+    fn applying_can_head_the_unresolved_queue_but_stays_out_of_the_apply_batch() {
+        for state in MutationState::ALL {
+            let conn = open_seeded();
+            seed_states(&conn, &[(1, state)]);
+            assert_eq!(
+                unresolved_mutation_counts(&conn).unwrap().total(),
+                i64::from(state.is_unresolved()),
+                "unresolved count: {state}"
+            );
+            assert_eq!(
+                earliest_applicable_mutation(&conn)
+                    .unwrap()
+                    .map(|row| row.state),
+                state.is_unresolved().then_some(state),
+                "queue head: {state}"
+            );
+            assert_eq!(
+                load_applicable_mutations(&conn).unwrap().len(),
+                usize::from(state.belongs_in_apply_batch()),
+                "Apply batch: {state}"
+            );
+        }
+    }
+
+    #[test]
     fn load_applicable_returns_pending_and_failed_in_sequence_order() {
         let conn = open_seeded();
-        backend_ticket(&conn, "t1", "gh-1", "1", 1);
-        for (seq, state) in [
-            (3, MutationState::Pending),
-            (1, MutationState::Failed),
-            (2, MutationState::Applied),
-            (4, MutationState::Skipped),
-        ] {
-            insert_fixture_mutation(
-                &conn,
-                FixtureMutation {
-                    sequence: seq,
-                    payload_json: r#"{"title":"X","body":""}"#,
-                    state,
-                    failure_json: if state == MutationState::Failed {
-                        Some(r#"{"detail":"prior"}"#)
-                    } else {
-                        None
-                    },
-                    ..FixtureMutation::new(MutationType::UpdateTicket, "t1")
-                },
-            )
-            .unwrap();
-        }
+        seed_states(
+            &conn,
+            &[
+                (3, MutationState::Pending),
+                (1, MutationState::Failed),
+                (2, MutationState::Applied),
+                (4, MutationState::Skipped),
+            ],
+        );
 
         let views = load_applicable_mutations(&conn).unwrap();
         let seqs: Vec<i64> = views.iter().map(|v| v.sequence).collect();
@@ -4913,9 +4877,7 @@ mod tests {
         }
     }
 
-    /// Seed a Local Ticket with a pending `promote_ticket` Mutation — the
-    /// Pending Promotion shape a receipt resolves (ADR-0036).
-    fn seed_pending_promotion(conn: &Connection, sequence: i64) {
+    fn seed_promotion(conn: &Connection, state: MutationState) {
         insert_fixture_item(
             conn,
             FixtureItem {
@@ -4927,24 +4889,23 @@ mod tests {
             },
         )
         .unwrap();
-        insert_fixture_mutation(
+        seed_mutation(
             conn,
+            4,
+            state,
             FixtureMutation {
-                sequence,
                 payload_json: r#"{"title":"Local work","body":"","backend_kind":"github"}"#,
-                state: MutationState::Pending,
                 promotion_operation_id: Some("op-1"),
                 ..FixtureMutation::new(MutationType::PromoteTicket, "t1")
             },
-        )
-        .unwrap();
+        );
     }
 
     #[test]
     fn create_outcome_identity_lands_with_the_state_transition() {
         let mut conn = open_seeded();
         seed_remote(&conn);
-        seed_pending_promotion(&conn, 4);
+        seed_promotion(&conn, MutationState::Pending);
         begin_create(&mut conn, 4, "2026-05-19T00:00:00Z").unwrap();
 
         persist_create_outcome(
@@ -4987,7 +4948,7 @@ mod tests {
     fn failed_creation_retried_as_created_clears_failure_and_applies_identity() {
         let mut conn = open_seeded();
         seed_remote(&conn);
-        seed_pending_promotion(&conn, 4);
+        seed_promotion(&conn, MutationState::Pending);
         conn.execute(
             "update mutations set state = 'failed', failure_json = \
              '{\"detail\":\"prior failure\"}' where sequence = 4",
@@ -5059,7 +5020,7 @@ mod tests {
         // preserving `applying`; automatic replay must not risk a second object.
         let mut conn = open_seeded();
         seed_remote(&conn);
-        seed_pending_promotion(&conn, 4);
+        seed_promotion(&conn, MutationState::Pending);
         insert_fixture_item(
             &conn,
             FixtureItem {
@@ -5120,7 +5081,7 @@ mod tests {
     fn create_receipt_refuses_a_promotion_whose_item_became_backend_bound() {
         let mut conn = open_seeded();
         seed_remote(&conn);
-        seed_pending_promotion(&conn, 4);
+        seed_promotion(&conn, MutationState::Pending);
         begin_create(&mut conn, 4, "2026-05-19T00:00:00Z").unwrap();
         conn.execute(
             "update items set origin = 'backend', backend_kind = 'github', \
@@ -5154,7 +5115,7 @@ mod tests {
         // Promotion — the state the typed Receipt exists to prevent.
         let mut conn = open_seeded();
         seed_remote(&conn);
-        seed_pending_promotion(&conn, 4);
+        seed_promotion(&conn, MutationState::Pending);
 
         match persist_edit_outcome(
             &mut conn,
@@ -5987,22 +5948,39 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_promotions_retain_the_backend_but_applying_gets_no_clear_hint() {
+        for state in promotion_states() {
+            let conn = open_seeded();
+            seed_promotion(&conn, state);
+            assert_eq!(
+                retained_backend_kind(&conn).unwrap(),
+                state.is_unresolved().then_some(BackendKind::Github),
+                "retained Backend: {state}"
+            );
+            let gets_clear_hint = state.is_unresolved() && state != MutationState::Applying;
+            assert_eq!(
+                earliest_in_flight_promotion(&conn).unwrap(),
+                gets_clear_hint.then_some(4),
+                "clear hint: {state}"
+            );
+        }
+    }
+
+    #[test]
     fn clear_remote_refuses_when_pending_or_failed_would_orphan() {
-        for state in [MutationState::Pending, MutationState::Failed] {
+        for state in edit_states().filter(|state| state.is_unresolved()) {
             let mut conn = open_seeded();
             set_remote(&mut conn, &RemoteConfig::Github, "2026-06-17T00:00:00Z").unwrap();
             backend_ticket(&conn, "t1", "gh-1", "1", 1);
-            insert_fixture_mutation(
+            seed_mutation(
                 &conn,
+                1,
+                state,
                 FixtureMutation {
-                    sequence: 1,
                     payload_json: r#"{"title":"A","body":""}"#,
-                    state,
-                    failure_json: (state == MutationState::Failed).then_some(r#"{"detail":"x"}"#),
                     ..FixtureMutation::new(MutationType::UpdateTicket, "t1")
                 },
-            )
-            .unwrap();
+            );
 
             match clear_remote(&mut conn).unwrap_err() {
                 ClearRemoteError::WouldOrphan(1) => {}
@@ -6237,7 +6215,7 @@ mod tests {
     fn begin_create_refuses_a_promotion_whose_item_is_already_backend_bound() {
         let mut conn = open_seeded();
         seed_remote(&conn);
-        seed_pending_promotion(&conn, 4);
+        seed_promotion(&conn, MutationState::Pending);
         conn.execute(
             "update items set origin = 'backend', backend_kind = 'github', backend_key = '42' where id = 't1'",
             [],
