@@ -317,6 +317,13 @@ pub const MIGRATION_27: Migration = Migration {
     foreign_keys: ForeignKeys::Off,
 };
 
+/// Require the Container's class so SQLite checks the composite foreign key.
+pub const MIGRATION_28: Migration = Migration {
+    version: 28,
+    sql: include_str!("migrations/028_require_container_class.sql"),
+    foreign_keys: ForeignKeys::Off,
+};
+
 /// Ordered migration list applied by [`apply_all`].
 pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_1,
@@ -346,13 +353,14 @@ pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_25,
     MIGRATION_26,
     MIGRATION_27,
+    MIGRATION_28,
 ];
 
 /// Highest schema version this binary can apply. Named so future migrations
 /// surface the threshold to `grep` instead of hiding it behind `.last()`.
 /// Adding a migration is a two-line patch: append to `ALL_MIGRATIONS`, bump
 /// this constant, with a debug_assert below catching the drift.
-pub const MAX_KNOWN_VERSION: u32 = MIGRATION_27.version;
+pub const MAX_KNOWN_VERSION: u32 = MIGRATION_28.version;
 
 /// Errors returned while applying migrations.
 #[derive(Debug, Error)]
@@ -1554,35 +1562,83 @@ mod tests {
     }
 
     #[test]
-    fn selection_state_null_on_a_ticket_is_rejected_after_rebuild() {
-        // SQLite accepts a NULL CHECK result. The rebuilt table must reject
-        // a Ticket whose Selection State is NULL.
-        use crate::store::testing::{FixtureItem, insert_fixture_item};
-
+    fn item_checks_reject_missing_required_values() {
         let mut conn = open_memory();
         apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
-        insert_fixture_item(
-            &conn,
-            FixtureItem {
-                id: "t1",
-                display: "tk-1",
-                title: "Ticket",
-                created_seq: 1,
-                ..FixtureItem::default()
-            },
-        )
-        .unwrap();
+        // A missing item_ids row would fail at commit. The CHECK must fail on insert.
+        let tx = conn.transaction().unwrap();
+        for (missing, values_sql) in [
+            ("ticket_kind", "null, 'accepted', null, 'local', null, null"),
+            ("selection_state", "'task', null, null, 'local', null, null"),
+            (
+                "backend_kind",
+                "'task', 'accepted', null, 'backend', null, '42'",
+            ),
+            (
+                "backend_key",
+                "'task', 'accepted', null, 'backend', 'github', null",
+            ),
+            (
+                "container_class",
+                "'task', 'accepted', 'parent', 'local', null, null",
+            ),
+        ] {
+            let err = tx
+                .execute(
+                    &format!(
+                        "insert into items (id, display_value, item_class, title, status,
+                         created_seq, created_at, updated_at, ticket_kind, selection_state,
+                         container_id, origin, backend_kind, backend_key)
+                     values ('t1', 'tk-1', 'ticket', 'Ticket', 'open', 1, 'a', 'b', {values_sql})"
+                    ),
+                    [],
+                )
+                .expect_err(missing);
+            assert_eq!(
+                err.sqlite_error().unwrap().extended_code,
+                rusqlite::ffi::SQLITE_CONSTRAINT_CHECK,
+                "missing {missing}: {err}"
+            );
+        }
+    }
 
-        let err = conn
-            .execute(
-                "update items set selection_state = null where id = 't1'",
-                [],
-            )
-            .unwrap_err();
-        assert!(
-            format!("{err}").contains("CHECK"),
-            "a NULL Selection State on a Ticket must violate the rebuilt CHECK: {err}"
-        );
+    #[test]
+    fn containment_check_covers_all_id_and_class_pairs() {
+        let mut conn = open_memory();
+        apply_all(&mut conn, SEEDED_AT).unwrap();
+        for (item, kind, selection) in [
+            ("epic", None, None),
+            ("ticket", Some("task"), Some("accepted")),
+        ] {
+            for id in [None, Some("parent")] {
+                for class in [None, Some("epic"), Some("ticket"), Some("unknown")] {
+                    // Even valid pairs would fail at commit without matching item_ids rows.
+                    let tx = conn.transaction().unwrap();
+                    let result = tx.execute(
+                        "insert into items (id, display_value, item_class, ticket_kind,
+                             selection_state, container_id, container_class, title, origin,
+                             status, created_seq, created_at, updated_at)
+                         values ('i', 'tk-1', ?1, ?2, ?3, ?4, ?5, 'Item', 'local',
+                             'open', 1, ?6, ?6)",
+                        params![item, kind, selection, id, class, SEEDED_AT],
+                    );
+                    let case = format!("{item}, container_id={id:?}, container_class={class:?}");
+                    match (item, id, class) {
+                        (_, None, None) | ("ticket", Some(_), Some("epic" | "ticket")) => {
+                            result.expect(&case);
+                        }
+                        _ => {
+                            let err = result.expect_err(&case);
+                            assert_eq!(
+                                err.sqlite_error().unwrap().extended_code,
+                                rusqlite::ffi::SQLITE_CONSTRAINT_CHECK,
+                                "{case}: {err}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2827,6 +2883,79 @@ mod tests {
             select raise(abort, 'cannot leave done state');
         end
         ");
+    }
+
+    #[test]
+    fn container_class_rebuild_preserves_rows_and_inventory() {
+        let mut conn = open_memory();
+        apply_through(&mut conn, 27, "2026-05-09T00:00:00.000Z").unwrap();
+        for item in [
+            FixtureItem {
+                id: "epic",
+                display: "tk-1",
+                item_class: "epic",
+                ticket_kind: None,
+                priority: None,
+                title: "Epic",
+                created_seq: 1,
+                created_at: "2026-05-08T00:00:00.000Z",
+                ..FixtureItem::default()
+            },
+            FixtureItem {
+                id: "parent",
+                display: "tk-2",
+                title: "Parent",
+                container_id: Some("epic"),
+                status: "active",
+                created_seq: 2,
+                ..FixtureItem::default()
+            },
+            FixtureItem {
+                id: "child",
+                display: "gh-42",
+                title: "Child",
+                body: "Details",
+                ticket_kind: Some("bug"),
+                priority: Some("P1"),
+                container_id: Some("parent"),
+                container_class: "ticket",
+                origin: "backend",
+                backend_kind: Some("github"),
+                backend_key: Some("42"),
+                status: "done",
+                selection_state: Some("parked"),
+                closing_reason: Some("Fixed"),
+                created_seq: 3,
+                created_at: "2026-05-09T12:00:00.000Z",
+                updated_at: "2026-05-10T00:00:00.000Z",
+                ..FixtureItem::default()
+            },
+        ] {
+            insert_fixture_item(&conn, item).unwrap();
+        }
+        conn.execute(
+            "update items set binding_local_display_value = 'tk-3',
+                binding_display_provenance = 'known', effort = 'high', content_refresh_pending = 1
+              where id = 'child'",
+            [],
+        )
+        .unwrap();
+        let rows = item_rows(&conn);
+        let inventory = items_rebuild_inventory(&conn);
+
+        apply_through(&mut conn, 28, "2026-05-11T00:00:00.000Z").unwrap();
+
+        assert_eq!(item_rows(&conn), rows);
+        assert_eq!(items_rebuild_inventory(&conn), inventory);
+    }
+
+    fn item_rows(conn: &Connection) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut stmt = conn.prepare("select * from items order by id").unwrap();
+        let columns = stmt.column_count();
+        stmt.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
     }
 
     #[test]
