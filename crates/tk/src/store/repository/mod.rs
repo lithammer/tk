@@ -131,15 +131,23 @@ pub struct Store {
 /// tk opens it in place and never deletes, truncates, or replaces it.
 #[must_use]
 pub struct RemoteWorkflowGuard {
-    _file: File,
+    _lock: RemoteWorkflowLock,
+}
+
+enum RemoteWorkflowLock {
+    Held {
+        _file: File,
+    },
+    #[cfg(test)]
+    InMemory,
 }
 
 #[cfg(test)]
 impl RemoteWorkflowGuard {
     pub(crate) fn for_test() -> Self {
-        let file = tempfile::tempfile().expect("create test Remote workflow lock");
-        file.lock().expect("lock test Remote workflow file");
-        Self { _file: file }
+        Self {
+            _lock: RemoteWorkflowLock::InMemory,
+        }
     }
 }
 
@@ -208,7 +216,9 @@ impl Store {
                 return Err(RemoteWorkflowLockError::Lock { path, source });
             }
         }
-        Ok(RemoteWorkflowGuard { _file: file })
+        Ok(RemoteWorkflowGuard {
+            _lock: RemoteWorkflowLock::Held { _file: file },
+        })
     }
 }
 
