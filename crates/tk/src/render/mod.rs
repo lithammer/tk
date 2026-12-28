@@ -1,18 +1,6 @@
-//! Terminal rendering for styled output and text with control bytes escaped.
-//!
-//! Layout:
-//!
-//! - [`palette`]: named [`anstyle::Style`] constants the rest of `tk`
-//!   reaches for. One file owns every colour decision so retheming is a
-//!   single diff. Call sites use a palette name and let the resolved
-//!   [`styler::Styler`] gate emission.
-//! - [`styler`]: the policy-aware emitter. Holds per-stream
-//!   [`styler::ColorChoice`] values resolved once from `NO_COLOR` /
-//!   `CLICOLOR_FORCE` / TTY detection and carried on `Deps`.
-//! - [`sanitize`]: write user/Remote-controlled text with terminal
-//!   control bytes rendered inert.
-//! - [`highlight`]: write one sanitised line with each `tk grep` regex
-//!   match wrapped in [`palette::MATCH`] (ADR-0026).
+//! [`palette`] defines each entry's style and nesting role. [`styler`] decides
+//! whether to emit those styles on each stream. [`highlight`] calls
+//! [`sanitize::write_sanitized_line`] on both matched and unmatched text.
 
 pub mod highlight;
 pub mod palette;

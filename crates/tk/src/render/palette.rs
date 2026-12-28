@@ -1,24 +1,6 @@
-//! Named semantic [`Style`] constants the rest of `tk` reaches for.
-//!
-//! One file owns every colour decision so retheming or auditing is a
-//! single diff. Entries set to `Style::new()` are intentional placeholders
-//! whose colour choice has been deferred (the consumer that wires them in
-//! may keep them uncoloured or pick a colour then).
-//!
-//! ## Nesting constraint
-//!
-//! When an entry appears as an outer span (`open` / `close` bracketing
-//! several writes) and another wraps a span inside it, the two must touch
-//! disjoint SGR families (foreground colour vs. bold/dim vs. underline vs.
-//! background). The inner span's close resets its family to default but
-//! does *not* restore a previously-set outer value. Nested entries keep
-//! foreground-colour families separate from bold/dim. `ERROR_LABEL` uses
-//! both families and must never nest.
-//!
-//! The crate-level `Styler` honours the invariant by hand-deriving each
-//! palette entry's close from the [`Style`] value rather than reaching
-//! for [`anstyle::Reset`] (the universal `\x1b[0m`, which would clobber
-//! the outer span).
+//! A nested span's close resets its SGR families to their defaults.
+//! Outer and inner entries must use disjoint families so closing an
+//! inner span leaves the outer style in place.
 
 use anstyle::{AnsiColor, Color, Style};
 
@@ -27,221 +9,143 @@ use crate::domain::mutation_state::MutationState;
 use crate::domain::priority::Priority;
 use crate::domain::status::ItemStatus;
 
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NestingRole {
+    Outer,
+    Inner,
+    Standalone,
+}
+
+// Generate ALL alongside the variants so the byte and nesting checks
+// visit every entry, including entries that share a style.
+macro_rules! palette {
+    ($($entry:ident: $role:ident => $style:expr,)+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum PaletteEntry {
+            $($entry,)+
+        }
+
+        impl PaletteEntry {
+            pub(super) fn style(self) -> Style {
+                match self {
+                    $(Self::$entry => $style,)+
+                }
+            }
+
+            #[cfg(test)]
+            pub(super) const ALL: &[Self] = &[$(Self::$entry,)+];
+
+            #[cfg(test)]
+            pub(super) fn nesting_role(self) -> NestingRole {
+                match self {
+                    $(Self::$entry => NestingRole::$role,)+
+                }
+            }
+        }
+    };
+}
+
+palette! {
+    Header: Outer => Style::new().bold(),
+    BlockedRow: Outer => Style::new().dimmed(),
+
+    Separator: Standalone => Style::new().dimmed(),
+    ErrorLabel: Standalone => fg(AnsiColor::Red).bold(),
+
+    IdEpic: Inner => fg(AnsiColor::Cyan),
+    IdTicket: Inner => fg(AnsiColor::Cyan),
+    KindBug: Inner => fg(AnsiColor::Red),
+    KindEpic: Inner => fg(AnsiColor::Magenta),
+
+    SelectionBadge: Inner => fg(AnsiColor::BrightBlack),
+
+    MutationFailed: Inner => fg(AnsiColor::BrightRed),
+    MutationPending: Inner => fg(AnsiColor::BrightBlack),
+    // An Indeterminate creation may already have succeeded. Keep it
+    // distinct from MutationFailed.
+    MutationApplying: Inner => fg(AnsiColor::Yellow),
+    MutationAbandoned: Inner => fg(AnsiColor::Magenta),
+    MutationSkipped: Inner => fg(AnsiColor::BrightBlack),
+    MutationCancelled: Inner => fg(AnsiColor::BrightBlack),
+    MutationApplied: Inner => fg(AnsiColor::Green),
+
+    StatusOpen: Inner => Style::new(),
+    StatusActive: Inner => fg(AnsiColor::Yellow),
+    StatusDone: Inner => fg(AnsiColor::Green),
+
+    PriorityP0: Inner => fg(AnsiColor::Red),
+    PriorityP1: Inner => fg(AnsiColor::Yellow),
+    PriorityP2: Inner => Style::new(),
+    PriorityP3: Inner => Style::new(),
+
+    // Match spans several writes but never contains another palette entry.
+    Match: Inner => fg(AnsiColor::BrightYellow),
+    HunkSeparator: Inner => fg(AnsiColor::Blue),
+}
+
+pub use PaletteEntry::*;
+
+#[must_use]
+pub fn status_entry(status: ItemStatus) -> PaletteEntry {
+    match status {
+        ItemStatus::Open => StatusOpen,
+        ItemStatus::Active => StatusActive,
+        ItemStatus::Done => StatusDone,
+    }
+}
+
+#[must_use]
+pub fn priority_entry(priority: Priority) -> PaletteEntry {
+    match priority {
+        Priority::P0 => PriorityP0,
+        Priority::P1 => PriorityP1,
+        Priority::P2 => PriorityP2,
+        Priority::P3 => PriorityP3,
+    }
+}
+
+#[must_use]
+pub fn id_entry(class: ItemClass) -> PaletteEntry {
+    match class {
+        ItemClass::Epic => IdEpic,
+        ItemClass::Ticket => IdTicket,
+    }
+}
+
+#[must_use]
+pub fn mutation_state_entry(state: MutationState) -> PaletteEntry {
+    match state {
+        MutationState::Pending => MutationPending,
+        MutationState::Failed => MutationFailed,
+        MutationState::Applying => MutationApplying,
+        MutationState::Skipped => MutationSkipped,
+        MutationState::Cancelled => MutationCancelled,
+        MutationState::Abandoned => MutationAbandoned,
+        MutationState::Applied => MutationApplied,
+    }
+}
+
 const fn fg(color: AnsiColor) -> Style {
     Style::new().fg_color(Some(Color::Ansi(color)))
-}
-
-/// Bold heading text used for section labels in `tk show` and `tk list`.
-pub const HEADER: Style = Style::new().bold();
-
-/// Command-error prefix. Never nested: its close resets both bold and foreground.
-pub const ERROR_LABEL: Style = fg(AnsiColor::Red).bold();
-
-/// Display ID for Epics. Cyan — the Display ID is the per-item anchor that
-/// lets a reader pick one item out of a wall of text (`tk grep`, ADR-0026);
-/// cyan is the palette's most eye-catching free colour. Shared with the
-/// `item_header` (show/grep) and the list rows.
-pub const ID_EPIC: Style = fg(AnsiColor::Cyan);
-
-/// Display ID for Tickets. Cyan anchor; see [`ID_EPIC`].
-pub const ID_TICKET: Style = fg(AnsiColor::Cyan);
-
-/// Bug-Ticket-kind badge in lists / detail views.
-pub const KIND_BUG: Style = fg(AnsiColor::Red);
-
-/// Epic-Ticket-kind badge in lists / detail views.
-pub const KIND_EPIC: Style = fg(AnsiColor::Magenta);
-
-/// Muted badge for a non-default Selection State (`[triage]` and `[parked]`).
-/// Held/unaccepted work is marked without drawing the eye (ADR-0027).
-/// A bright-black foreground, not `dimmed()`: the badge renders inside the
-/// dimmed `BLOCKED_ROW` span on a blocked row, so it must touch a disjoint SGR
-/// family — its close (`39`) must not reset the outer dim.
-pub const SELECTION_BADGE: Style = fg(AnsiColor::BrightBlack);
-
-/// `⚑` marks a failed Mutation. Bright red distinguishes it from
-/// `[bug]` and `[P0]` on the same row. The foreground reset (`39`)
-/// leaves `BLOCKED_ROW` dimming in place.
-pub const MUTATION_FAILED: Style = fg(AnsiColor::BrightRed);
-
-/// A Mutation still queued for the Backend, rendered as `~` beside a list
-/// row's title. Bright black, the same SGR `SELECTION_BADGE` uses — one
-/// muted class, one SGR, as this palette already pairs Red across
-/// `KIND_BUG` / `PRIORITY_P0` and Yellow across `PRIORITY_P1` /
-/// `STATUS_ACTIVE` — kept as its own constant so a recolour is one edit. A
-/// foreground colour, not `dimmed()`, so its close (`39`) cannot reset the
-/// dimmed `BLOCKED_ROW` span it renders inside.
-pub const MUTATION_PENDING: Style = fg(AnsiColor::BrightBlack);
-
-// One entry per Mutation state, not one per colour, on the same footing as
-// `MUTATION_PENDING` above: states that share an SGR today keep their own
-// name so recolouring one cannot drag the others with it.
-
-/// A Mutation whose Backend creation began with no confirmed identity or
-/// no-effect verdict. Yellow, the SGR `STATUS_ACTIVE` uses, because both
-/// mean work in flight. Not `MUTATION_FAILED`'s red, which says the Backend
-/// refused the Mutation — false of an Indeterminate creation, where tk never
-/// learned what happened (ADR-0039).
-pub const MUTATION_APPLYING: Style = fg(AnsiColor::Yellow);
-
-/// An Abandoned Mutation — a Promotion withdrawn before tk recorded a
-/// Backend identity, so a Backend object may exist that tk cannot address.
-/// Magenta, because GLOSSARY.md singles it out as the one Withdrawn Mutation
-/// that still asks something of the reader. Not red: nothing was refused
-/// here either.
-pub const MUTATION_ABANDONED: Style = fg(AnsiColor::Magenta);
-
-/// A Skipped Mutation — Backend intent relinquished by Sync Skip. Bright
-/// black, a resolved outcome that asks nothing of the reader.
-///
-/// A foreground colour, not `dimmed()`, so its close (`39`) cannot reset a
-/// `dimmed()` outer span it renders inside.
-pub const MUTATION_SKIPPED: Style = fg(AnsiColor::BrightBlack);
-
-/// A Cancelled Mutation — unapplied Backend intent withdrawn by Promotion
-/// Cancellation, Detach, or a Store migration. Muted like
-/// [`MUTATION_SKIPPED`], and resolved for the same reason.
-pub const MUTATION_CANCELLED: Style = fg(AnsiColor::BrightBlack);
-
-/// A Mutation the Backend applied. Green, as `STATUS_DONE` is for a done
-/// Item. Only `tk sync log <sequence>` renders it: the log's default filter
-/// excludes `applied`, no flag selects it, and `tk show` drops it from both
-/// Mutation sections.
-pub const MUTATION_APPLIED: Style = fg(AnsiColor::Green);
-
-/// Open Item status (placeholder — uncoloured).
-pub const STATUS_OPEN: Style = Style::new();
-
-/// Active Item status — items currently being worked.
-pub const STATUS_ACTIVE: Style = fg(AnsiColor::Yellow);
-
-/// Done Item status — terminal state per ADR-0006.
-pub const STATUS_DONE: Style = fg(AnsiColor::Green);
-
-/// Dim rows for open or active Items with an unresolved blocker.
-/// Inner styles must leave the dimming in place.
-pub const BLOCKED_ROW: Style = Style::new().dimmed();
-
-/// Dim chrome: list dividers, summary parentheticals, and the pointers that
-/// send a reader to another command.
-///
-/// Not tree glyphs, despite the name. `tk list` writes its own `└── ` row
-/// prefix plain, and `tk sync log`'s `└─` failure continuation matches it, so
-/// dimming either would leave one styled tree glyph in a codebase whose
-/// others are plain.
-pub const SEPARATOR: Style = Style::new().dimmed();
-
-/// Priority P0 — highest. Mirrors `KIND_BUG`'s SGR so urgent rows draw the
-/// eye through colour rather than weight.
-pub const PRIORITY_P0: Style = fg(AnsiColor::Red);
-
-/// Priority P1.
-pub const PRIORITY_P1: Style = fg(AnsiColor::Yellow);
-
-/// Priority P2 (placeholder — uncoloured).
-pub const PRIORITY_P2: Style = Style::new();
-
-/// Priority P3 — lowest (placeholder — uncoloured).
-pub const PRIORITY_P3: Style = Style::new();
-
-/// `tk grep` matched-text highlight (ADR-0026). Bright yellow — the one vivid
-/// colour the palette does not otherwise spend, so a highlighted word can never
-/// be mistaken for a `KIND_BUG` / `PRIORITY_P0` badge (red), a `PRIORITY_P1` /
-/// `STATUS_ACTIVE` marker (normal yellow), an Epic (magenta), or a Display ID
-/// (cyan). It is a disjoint SGR family from the bold title, so a match inside
-/// the title closes (`39`) without disturbing the outer bold.
-/// Because grep matches per line and closes the span before every newline, with
-/// the indent written plain before it opens, the colour never bleeds across
-/// lines or tints the indent.
-pub const MATCH: Style = fg(AnsiColor::BrightYellow);
-
-/// `tk grep` `--` separator between non-contiguous hunks (ADR-0026). Blue —
-/// structural chrome that should read as secondary to the cyan Display ID
-/// anchor and the bright-yellow `MATCH` highlight; not cyan, which the Display
-/// ID anchor needs more than the separator does.
-pub const HUNK_SEPARATOR: Style = fg(AnsiColor::Blue);
-
-// Domain-enum → palette `Style` mappers. The single source of truth for these
-// mappings, shared by every renderer (`item_row` for list/search, `item_header`
-// for show/grep, show's relationship sub-rows, and the Mutation surfaces —
-// `tk sync log`, show's Mutation sections, and the list banner) so a recolour
-// is one edit.
-
-/// Style for an Item's status glyph.
-#[must_use]
-pub fn status_style(status: ItemStatus) -> Style {
-    match status {
-        ItemStatus::Open => STATUS_OPEN,
-        ItemStatus::Active => STATUS_ACTIVE,
-        ItemStatus::Done => STATUS_DONE,
-    }
-}
-
-/// Style for a Ticket's Priority marker.
-#[must_use]
-pub fn priority_style(priority: Priority) -> Style {
-    match priority {
-        Priority::P0 => PRIORITY_P0,
-        Priority::P1 => PRIORITY_P1,
-        Priority::P2 => PRIORITY_P2,
-        Priority::P3 => PRIORITY_P3,
-    }
-}
-
-/// Style for an Item's Display ID, by class.
-#[must_use]
-pub fn id_style(class: ItemClass) -> Style {
-    match class {
-        ItemClass::Epic => ID_EPIC,
-        ItemClass::Ticket => ID_TICKET,
-    }
-}
-
-/// Style for a Mutation's state token.
-///
-/// Every surface that names a Mutation state renders through here, so the
-/// same Mutation cannot read as one thing in `tk sync log` and another in
-/// `tk show` or the `tk list` banner. Matched exhaustively: a state added to
-/// [`MutationState`] fails to compile here rather than defaulting into
-/// whichever arm a predicate happened to pick.
-///
-/// [`MutationState`]: crate::domain::mutation_state::MutationState
-#[must_use]
-pub fn mutation_state_style(state: MutationState) -> Style {
-    match state {
-        MutationState::Pending => MUTATION_PENDING,
-        MutationState::Failed => MUTATION_FAILED,
-        MutationState::Applying => MUTATION_APPLYING,
-        MutationState::Skipped => MUTATION_SKIPPED,
-        MutationState::Cancelled => MUTATION_CANCELLED,
-        MutationState::Abandoned => MUTATION_ABANDONED,
-        MutationState::Applied => MUTATION_APPLIED,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Pins every Mutation state to its palette entry. This table is the
-    /// contract `tk sync log`, `tk show`'s Mutation sections, and the
-    /// `tk list` banner all render through, so a state that would look one
-    /// way on one surface and another way elsewhere fails here first.
     #[test]
-    fn mutation_state_style_maps_every_state() {
+    fn mutation_state_entry_maps_every_state() {
         let expected = [
-            (MutationState::Pending, MUTATION_PENDING),
-            (MutationState::Failed, MUTATION_FAILED),
-            (MutationState::Applying, MUTATION_APPLYING),
-            (MutationState::Skipped, MUTATION_SKIPPED),
-            (MutationState::Cancelled, MUTATION_CANCELLED),
-            (MutationState::Abandoned, MUTATION_ABANDONED),
-            (MutationState::Applied, MUTATION_APPLIED),
+            (MutationState::Pending, MutationPending),
+            (MutationState::Failed, MutationFailed),
+            (MutationState::Applying, MutationApplying),
+            (MutationState::Skipped, MutationSkipped),
+            (MutationState::Cancelled, MutationCancelled),
+            (MutationState::Abandoned, MutationAbandoned),
+            (MutationState::Applied, MutationApplied),
         ];
 
-        // The loop below is driven by `ALL`, so a state this table forgets
-        // fails rather than going untested. Counting catches the other
-        // direction: a duplicated row hiding a missing one.
         assert_eq!(
             expected.len(),
             MutationState::ALL.len(),
@@ -253,7 +157,7 @@ mod tests {
                 panic!("no row in this table for {state}");
             };
             assert_eq!(
-                mutation_state_style(state),
+                mutation_state_entry(state),
                 *want,
                 "wrong palette entry for {state}"
             );

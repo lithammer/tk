@@ -117,7 +117,7 @@ pub(crate) fn render_selection<W: Write + ?Sized>(
     write!(
         stdout,
         "{}: ",
-        styler.wrap(palette::id_style(ItemClass::Ticket), &ticket.display_id)
+        styler.wrap(palette::id_entry(ItemClass::Ticket), &ticket.display_id)
     )?;
     item_row::render_pending_promotion(stdout, ticket.has_pending_promotion)?;
     sanitize::write_sanitized_line(stdout, ticket.title.as_bytes())?;

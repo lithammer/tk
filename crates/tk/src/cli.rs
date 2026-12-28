@@ -115,8 +115,7 @@ impl CommandError {
     /// Style only the `tk <command>:` prefix with the stderr policy.
     /// The body (including newlines) and subprocess tail pass through unchanged.
     pub fn render<W: Write + ?Sized>(&self, stderr: &mut W, command: &str, styler: SubStyler) {
-        let open = styler.open(palette::ERROR_LABEL);
-        let close = styler.close(palette::ERROR_LABEL);
+        let (open, close) = styler.delimiters(palette::ErrorLabel);
         match self {
             Self::Failure { body, tail } => {
                 let _ = writeln!(stderr, "{open}tk {command}:{close} {body}");

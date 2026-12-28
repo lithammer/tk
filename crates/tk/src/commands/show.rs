@@ -90,11 +90,6 @@ fn render<W: Write + ?Sized>(
     detail: &ItemDetail,
     styler: SubStyler,
 ) -> std::io::Result<()> {
-    // Label line + facet bar, shared verbatim with `tk grep` (ADR-0026). The
-    // Updated facet is dropped when the Item has never been modified
-    // (`updated_at == created_at`, the at-insert default); the labelled
-    // `Created:` / `Updated:` form forecloses reading a bare `→` as a
-    // start→end due window tk has no concept of.
     item_header::render_header(
         stdout,
         &Header {
@@ -215,7 +210,7 @@ fn render<W: Write + ?Sized>(
         writeln!(
             stdout,
             "  {}",
-            styler.wrap(palette::SEPARATOR, "Inspect with 'tk sync log <sequence>'.")
+            styler.wrap(palette::Separator, "Inspect with 'tk sync log <sequence>'.")
         )?;
     }
 
@@ -228,7 +223,7 @@ fn begin_section<W: Write + ?Sized>(
     styler: SubStyler,
     label: &str,
 ) -> std::io::Result<()> {
-    writeln!(stdout, "\n{}", styler.wrap(palette::HEADER, label))
+    writeln!(stdout, "\n{}", styler.wrap(palette::Header, label))
 }
 
 fn render_sub_row<W: Write + ?Sized>(
@@ -241,11 +236,11 @@ fn render_sub_row<W: Write + ?Sized>(
     write!(
         stdout,
         "{} {}",
-        styler.wrap(palette::status_style(item.status), item.status.glyph()),
-        styler.wrap(palette::id_style(item.item_class), &item.display_id)
+        styler.wrap(palette::status_entry(item.status), item.status.glyph()),
+        styler.wrap(palette::id_entry(item.item_class), &item.display_id)
     )?;
     match item.item_class {
-        ItemClass::Epic => write!(stdout, " {}", styler.wrap(palette::KIND_EPIC, "(Epic)"))?,
+        ItemClass::Epic => write!(stdout, " {}", styler.wrap(palette::KindEpic, "(Epic)"))?,
         ItemClass::Ticket => {
             item_row::render_ticket_badges(stdout, item.priority, item.effort, None, styler)?;
         }
@@ -268,14 +263,6 @@ fn render_external_blocker<W: Write + ?Sized>(
     stdout.write_all(b"\n")
 }
 
-/// Render one Mutation sub-row inside an UNRESOLVED or WITHDRAWN section.
-///
-/// The state token carries `palette::mutation_state_style`, the same entry
-/// the row glyphs in `tk list`, the `tk list` banner, and `tk sync log` use
-/// for that state — so one Mutation cannot read as two different things
-/// depending on which command the reader ran. The row renders after the
-/// section header's bold span has closed, so its foreground colour nests
-/// inside nothing.
 fn render_item_mutation<W: Write + ?Sized>(
     stdout: &mut W,
     mutation: &ItemMutation,
@@ -287,7 +274,7 @@ fn render_item_mutation<W: Write + ?Sized>(
         "{} {} {}",
         mutation.sequence,
         styler.wrap(
-            palette::mutation_state_style(mutation.state),
+            palette::mutation_state_entry(mutation.state),
             mutation.state.text()
         ),
         mutation.mutation_type

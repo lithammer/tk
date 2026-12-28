@@ -13,7 +13,7 @@ use crate::domain::status::ItemStatus;
 use crate::domain::ticket_kind::TicketKind;
 use crate::render::palette;
 use crate::render::sanitize;
-use crate::render::styler::SubStyler;
+use crate::render::styler::{Styled, SubStyler};
 use crate::store::repository::list::ListRow;
 
 const DEFAULT_TITLE_SEPARATOR: &str = "●";
@@ -41,12 +41,15 @@ pub(crate) fn render_ticket_badges<W: Write + ?Sized>(
     styler: SubStyler,
 ) -> std::io::Result<()> {
     if let Some(badge) = priority_effort_badge(priority, effort) {
-        let style = priority.map_or_else(Default::default, palette::priority_style);
-        write!(out, " {}", styler.wrap(style, &badge))?;
+        let badge = match priority {
+            Some(priority) => styler.wrap(palette::priority_entry(priority), &badge),
+            None => Styled::plain(&badge),
+        };
+        write!(out, " {badge}")?;
     }
 
     if kind == Some(TicketKind::Bug) {
-        write!(out, " {}", styler.wrap(palette::KIND_BUG, "[bug]"))?;
+        write!(out, " {}", styler.wrap(palette::KindBug, "[bug]"))?;
     }
     Ok(())
 }
@@ -97,30 +100,31 @@ pub(crate) fn render_row<W: Write + ?Sized>(
 
     let show_blocked = row.has_unresolved_blocker && row.status != ItemStatus::Done;
 
-    if show_blocked {
-        write!(stdout, "{}", styler.open(palette::BLOCKED_ROW))?;
+    let dim = show_blocked.then(|| styler.delimiters(palette::BlockedRow));
+    if let Some((open, _)) = dim {
+        write!(stdout, "{open}")?;
     }
 
     write!(
         stdout,
         "{} ",
-        styler.wrap(palette::status_style(row.status), row.status.glyph())
+        styler.wrap(palette::status_entry(row.status), row.status.glyph())
     )?;
     write!(
         stdout,
         "{}",
-        styler.wrap(palette::id_style(row.item_class), &row.display_id)
+        styler.wrap(palette::id_entry(row.item_class), &row.display_id)
     )?;
 
     match row.item_class {
         ItemClass::Ticket => {
             render_ticket_badges(stdout, row.priority, row.effort, row.ticket_kind, styler)?;
             if let Some(badge) = selection_badge(row.selection_state) {
-                write!(stdout, " {}", styler.wrap(palette::SELECTION_BADGE, badge))?;
+                write!(stdout, " {}", styler.wrap(palette::SelectionBadge, badge))?;
             }
         }
         ItemClass::Epic => {
-            write!(stdout, " {}", styler.wrap(palette::KIND_EPIC, "[epic]"))?;
+            write!(stdout, " {}", styler.wrap(palette::KindEpic, "[epic]"))?;
         }
     }
 
@@ -129,14 +133,14 @@ pub(crate) fn render_row<W: Write + ?Sized>(
             write!(
                 out,
                 "{}",
-                styler.wrap(palette::MUTATION_FAILED, FAILED_MARKER)
+                styler.wrap(palette::MutationFailed, FAILED_MARKER)
             )?;
         }
         if row.has_pending_mutation {
             write!(
                 out,
                 "{}",
-                styler.wrap(palette::MUTATION_PENDING, PENDING_MARKER)
+                styler.wrap(palette::MutationPending, PENDING_MARKER)
             )?;
         }
         if show_blocked {
@@ -147,8 +151,8 @@ pub(crate) fn render_row<W: Write + ?Sized>(
         Ok(())
     })?;
 
-    if show_blocked {
-        write!(stdout, "{}", styler.close(palette::BLOCKED_ROW))?;
+    if let Some((_, close)) = dim {
+        write!(stdout, "{close}")?;
     }
     stdout.write_all(b"\n")
 }
@@ -165,7 +169,7 @@ pub(crate) fn render_summary<W: Write + ?Sized>(
         stdout,
         "{}",
         styler.wrap(
-            palette::SEPARATOR,
+            palette::Separator,
             "--------------------------------------------------------------------------------"
         )
     )?;
@@ -177,17 +181,17 @@ pub(crate) fn render_summary<W: Write + ?Sized>(
     write!(
         stdout,
         "{} open  ",
-        styler.wrap(palette::STATUS_OPEN, ItemStatus::Open.glyph())
+        styler.wrap(palette::StatusOpen, ItemStatus::Open.glyph())
     )?;
     write!(
         stdout,
         "{} active  ",
-        styler.wrap(palette::STATUS_ACTIVE, ItemStatus::Active.glyph())
+        styler.wrap(palette::StatusActive, ItemStatus::Active.glyph())
     )?;
     writeln!(
         stdout,
         "{} done",
-        styler.wrap(palette::STATUS_DONE, ItemStatus::Done.glyph())
+        styler.wrap(palette::StatusDone, ItemStatus::Done.glyph())
     )?;
     writeln!(stdout, "Blocked: {BLOCKED_MARKER} blocked")?;
 
@@ -216,13 +220,13 @@ fn render_mutation_legend<W: Write + ?Sized>(
     if summary.has_failed_mutation {
         entries.push(format!(
             "{} failed",
-            styler.wrap(palette::MUTATION_FAILED, FAILED_MARKER)
+            styler.wrap(palette::MutationFailed, FAILED_MARKER)
         ));
     }
     if summary.has_pending_mutation {
         entries.push(format!(
             "{} pending",
-            styler.wrap(palette::MUTATION_PENDING, PENDING_MARKER)
+            styler.wrap(palette::MutationPending, PENDING_MARKER)
         ));
     }
     if entries.is_empty() {

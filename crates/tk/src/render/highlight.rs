@@ -1,12 +1,5 @@
-//! Match highlighting for `tk grep` (ADR-0026).
-//!
-//! Writes one sanitized line with every non-overlapping regex match wrapped in
-//! the [`palette::MATCH`] style. Highlighting and sanitisation are *interleaved*
-//! rather than sequential: the matched text is user/Remote-controlled, so it is
-//! sanitised like every other span — the SGR open/close only bracket the
-//! already-inert bytes. Under [`ColorChoice::Never`](super::styler::ColorChoice)
-//! the open/close render empty, so the output is byte-identical to a plain
-//! [`sanitize::write_sanitized_line`].
+//! Find `tk grep` matches before sanitizing the line. Escaping a control
+//! byte can change both the text that matches and the offsets of later matches.
 
 use std::io::Write;
 
@@ -16,18 +9,13 @@ use crate::render::palette;
 use crate::render::sanitize;
 use crate::render::styler::SubStyler;
 
-/// Write `text` as a single sanitized line, wrapping each non-overlapping match
-/// of `re` in [`palette::MATCH`]. Zero-width matches are not highlighted (a
-/// `MATCH` span around no bytes would be noise) but still split the surrounding
-/// spans correctly.
+/// Write one sanitized line with each nonempty match in [`palette::Match`].
 pub fn write_highlighted_line<W: Write + ?Sized>(
     stdout: &mut W,
     text: &str,
     re: &Regex,
     styler: SubStyler,
 ) -> std::io::Result<()> {
-    // Regex match offsets are valid byte offsets into `text`, so slice the byte
-    // view directly (avoids clippy's str-slice-then-as_bytes panic concern).
     let bytes = text.as_bytes();
     let mut last = 0;
     for m in re.find_iter(text) {
@@ -35,9 +23,10 @@ pub fn write_highlighted_line<W: Write + ?Sized>(
             continue;
         }
         sanitize::write_sanitized_line(stdout, &bytes[last..m.start()])?;
-        write!(stdout, "{}", styler.open(palette::MATCH))?;
+        let (open, close) = styler.delimiters(palette::Match);
+        write!(stdout, "{open}")?;
         sanitize::write_sanitized_line(stdout, &bytes[m.start()..m.end()])?;
-        write!(stdout, "{}", styler.close(palette::MATCH))?;
+        write!(stdout, "{close}")?;
         last = m.end();
     }
     sanitize::write_sanitized_line(stdout, &bytes[last..])
@@ -84,8 +73,6 @@ mod tests {
 
     #[test]
     fn zero_width_match_is_not_highlighted() {
-        // `x*` matches empty positions; none should emit a MATCH span, and the
-        // text passes through plain.
         let out = highlight("abc", "x*", Styler::always());
         assert_eq!(out, "abc");
     }
