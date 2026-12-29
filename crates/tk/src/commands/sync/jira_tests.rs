@@ -890,7 +890,6 @@ fn run(h: &mut Harness<'_>, args: &[&str]) -> Exit {
         h.deps(),
         &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
     )
-    .unwrap()
 }
 
 fn sync_fails(h: &mut Harness<'_>, diagnostic: &str) {

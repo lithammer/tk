@@ -8,14 +8,14 @@ use std::ops::ControlFlow;
 use clap::Args as ClapArgs;
 use regex::{Regex, RegexBuilder};
 
-use crate::cli::{self, CommandError, Deps, Exit};
+use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::item_header::{self, Header};
 use crate::commands::resolver;
 use crate::render::highlight;
 use crate::render::palette;
 use crate::render::sanitize;
 use crate::render::styler::SubStyler;
-use crate::store::repository::grep::{self, GrepItem, ScanError};
+use crate::store::repository::grep::{self, GrepItem};
 
 /// Flags for `tk grep`.
 ///
@@ -80,27 +80,18 @@ fn build_matcher(pattern: &str, ignore_case: bool, fixed: bool) -> Result<Regex,
         .build()
 }
 
-/// Run `tk grep <pattern>`. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk grep:`; a clean run returns
-/// [`Exit::Ok`] / [`Exit::NoMatch`] per the grep 0/1 overload (ADR-0026).
+/// A match sets the exit status even if the reader closes the pipe.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    // Reject only a truly empty pattern before any store work, mirroring
-    // `tk search` (ADR-0026, amended): an empty regex matches every line and
-    // would dump the whole store. A whitespace pattern is a valid (if unusual)
-    // needle — `grep`/`ripgrep` match it — so it is not rejected. An empty or
-    // malformed pattern is a usage error (exit 2), surfaced fail-fast.
+    // An empty pattern matches every line. Spaces are literal.
     if args.pattern.is_empty() {
         return Err(CommandError::usage("pattern must not be empty"));
     }
 
-    // Compile (and so validate) the pattern before opening the store.
     let re = build_matcher(&args.pattern, args.ignore_case, args.fixed)
         .map_err(|err| CommandError::usage(format!("invalid pattern: {err}")))?;
 
     let store = resolver::open_for_command(deps)?;
 
-    // Resolve the per-side context window: `-A`/`-B` override their side of
-    // `-C`, which in turn overrides the default-3 (ADR-0026).
     let before = args
         .before_context
         .or(args.context)
@@ -110,69 +101,36 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         .or(args.context)
         .unwrap_or(DEFAULT_CONTEXT);
 
-    // Stream Items in creation order, rendering each match straight to stdout
-    // (one Item in memory). `matched` drives the grep-style 0/1 exit overload;
-    // `count` accumulates the matching-item total for `-c`.
     let styler = deps.styler.for_stdout();
     let stdout = &mut *deps.stdout;
-    let mut matched = false;
-    let mut count: usize = 0;
-    let scan = grep::scan(&store, |item| {
-        // `-q` suppresses output and stops at the first match: the 0/1 exit
-        // overload still carries the answer, so no block is rendered (ADR-0026).
-        if args.quiet {
-            if item_matches(&item, &re) {
-                matched = true;
-                return Ok(ControlFlow::Break(()));
-            }
-            return Ok(ControlFlow::Continue(()));
+    let mut count = 0_u64;
+    grep::scan(&store, |item| {
+        let result = if args.quiet || args.count {
+            Ok(item_matches(&item, &re))
+        } else if args.list {
+            render_list_match(stdout, &item, &re)
+        } else {
+            render_match(stdout, &item, &re, count != 0, before, after, styler)
+        };
+        if matches!(result, Ok(false)) {
+            return ControlFlow::Continue(());
         }
-        // `-c` tallies matching items rather than rendering them; an item that
-        // matches on several lines still counts once (the unit is the item).
-        if args.count {
-            if item_matches(&item, &re) {
-                matched = true;
-                count += 1;
-            }
-            return Ok(ControlFlow::Continue(()));
+        // Both renderers write only after a match, so a failed write counts too.
+        count += 1;
+        if args.quiet || result.is_err() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-        if args.list {
-            if item_matches(&item, &re) {
-                matched = true;
-                sanitize::write_sanitized_line(stdout, item.display_id.as_bytes())?;
-                stdout.write_all(b": ")?;
-                sanitize::write_sanitized_line(stdout, item.title.as_bytes())?;
-                stdout.write_all(b"\n")?;
-            }
-            return Ok(ControlFlow::Continue(()));
-        }
-        if render_match(stdout, &item, &re, matched, before, after, styler)? {
-            matched = true;
-        }
-        Ok(ControlFlow::Continue(()))
-    });
-    match scan {
-        Ok(()) => {}
-        Err(ScanError::Sql(err)) => return Err(resolver::storage_error(&err)),
-        // Both output forms write only after finding a match. A broken pipe
-        // therefore reports Ok; any other write error is a diagnosed Failure,
-        // whose exit `1` cannot be mistaken for a no-match.
-        Err(ScanError::Write(err)) => return cli::write_error(&err),
-    }
+    })
+    .map_err(|err| resolver::storage_error(&err))?;
 
-    // `-c` always prints a number (even `0`, like `grep -c`); the 0/1 exit
-    // overload below still reports whether anything matched.
     if args.count {
-        if let Err(err) = writeln!(stdout, "{count}") {
-            return cli::write_error(&err);
-        }
+        let _ = writeln!(stdout, "{count}");
     }
-
-    Ok(if matched { Exit::Ok } else { Exit::NoMatch })
+    Ok(if count == 0 { Exit::NoMatch } else { Exit::Ok })
 }
 
-/// Default `grep -C` context window, in lines each side of a match (matching
-/// `git diff -U3`, ADR-0026), used when neither `-C` nor `-A`/`-B` is given.
 const DEFAULT_CONTEXT: usize = 3;
 
 /// Body lines the pattern is matched against, in document order. An empty body
@@ -191,6 +149,17 @@ fn body_lines(body: &str) -> impl Iterator<Item = &str> {
 /// materialising any hunk.
 fn item_matches(item: &GrepItem, re: &Regex) -> bool {
     re.is_match(&item.title) || body_lines(&item.body).any(|line| re.is_match(line))
+}
+
+fn render_list_match(stdout: &mut dyn Write, item: &GrepItem, re: &Regex) -> std::io::Result<bool> {
+    if !item_matches(item, re) {
+        return Ok(false);
+    }
+    sanitize::write_sanitized_line(stdout, item.display_id.as_bytes())?;
+    stdout.write_all(b": ")?;
+    sanitize::write_sanitized_line(stdout, item.title.as_bytes())?;
+    stdout.write_all(b"\n")?;
+    Ok(true)
 }
 
 /// Render one Item's matches as a `tk show`-style block, or nothing when the
@@ -228,6 +197,7 @@ fn render_match<W: Write + ?Sized>(
         stdout.write_all(b"\n")?;
     }
 
+    // Omit the DESCRIPTION heading because hunks can leave out body lines.
     item_header::render_header(
         stdout,
         &Header {
@@ -292,29 +262,21 @@ fn context_hunks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::FakeClock;
-    use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::commands::testing::{Harness, cwd, expect_git, run_with_failing_stdout, seed_store};
     use crate::domain::item_class::ItemClass;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
     use crate::domain::status::ItemStatus;
-    use crate::proc::{FakeRunner, RunOutput};
     use crate::render::Styler;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, TmpStore, insert_dependency, insert_fixture_item,
         insert_fixture_mutation,
     };
-    use rand::SeedableRng;
-    use rand::rngs::StdRng;
 
-    /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (`tk grep: <body>`).
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         run_rendered_with(h, Styler::plain(), args)
     }
 
-    /// [`run_rendered`] with an explicit `Styler` so the colour-output tests can
-    /// exercise `Styler::always()`.
     fn run_rendered_with(h: &mut Harness<'_>, styler: Styler, args: Args) -> Exit {
         let mut deps = h.deps_with(styler);
         match run(&mut deps, args) {
@@ -540,8 +502,6 @@ mod tests {
 
     #[test]
     fn matching_is_case_sensitive_by_default() {
-        // ADR-0026: case-sensitive by default (deliberate divergence from
-        // `tk search`); `-i` flips it. `Auth` must not match `auth`.
         let (code, out) = grep_one("Subject", "the auth token", "Auth");
         assert_eq!(code, Exit::NoMatch);
         assert!(out.is_empty(), "out={out:?}");
@@ -550,9 +510,6 @@ mod tests {
     #[test]
     fn ignore_case_folds_beyond_ascii() {
         for (body, pattern) in [("the auth token", "Auth"), ("the CAFÉ menu", "café")] {
-            // ADR-0026: `-i` compiles case-insensitively rather than lowercasing,
-            // so it inherits the regex engine's full Unicode case folding — strictly
-            // stronger than `tk search`'s ASCII-only `lower()`. `é` folds to `É`.
             let (code, out) = grep_one_args(
                 "Subject",
                 body,
@@ -982,8 +939,6 @@ mod tests {
 
     #[test]
     fn multiple_matches_render_in_creation_order_separated_by_a_blank_line() {
-        // ADR-0026: matches stream in `created_seq` order (never ranked), one
-        // `tk show`-style block per Item, blocks separated by a blank line.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         for (id, display, title, body, seq) in [
@@ -1033,9 +988,7 @@ mod tests {
 
     #[test]
     fn invalid_pattern_is_a_usage_error_before_opening_the_store() {
-        // ADR-0026: a malformed regex is a usage error (exit 2), surfaced
-        // fail-fast — the pattern is compiled before the store is opened, so no
-        // git discovery runs (no expect_git below: an unexpected run would panic).
+        // Git discovery here would mean validation ran too late.
         let cwd_path = cwd();
         let store = TmpStore::new("repo");
         let mut h = Harness::new(&cwd_path, &store);
@@ -1058,9 +1011,7 @@ mod tests {
 
     #[test]
     fn empty_pattern_is_a_usage_error() {
-        // ADR-0026 (amended): only a truly-empty pattern is rejected — it would
-        // match every line and dump the whole store. Usage error, exit 2, before
-        // the store is opened (no expect_git: an unexpected run would panic).
+        // Git discovery here would mean validation ran too late.
         let cwd_path = cwd();
         let store = TmpStore::new("repo");
         let mut h = Harness::new(&cwd_path, &store);
@@ -1083,9 +1034,6 @@ mod tests {
 
     #[test]
     fn whitespace_pattern_is_a_valid_needle() {
-        // ADR-0026 (amended): a whitespace pattern is a normal needle (matched
-        // like grep/ripgrep), not rejected as empty. The two-space pattern hits
-        // the double space in the body.
         let (code, out) = grep_one("Subject", "the  gap here", "  ");
         assert_eq!(code, Exit::Ok);
         assert!(out.contains("the  gap here"), "out={out:?}");
@@ -1142,7 +1090,6 @@ mod tests {
 
     #[test]
     fn matches_a_done_item() {
-        // ADR-0026: grep covers every Item Status, including done.
         let (code, out) = {
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
@@ -1281,21 +1228,6 @@ mod tests {
         assert!(out.is_empty(), "out={out:?}");
     }
 
-    /// A stdout that fails every write with a chosen `ErrorKind`, modelling a
-    /// pipe closed by `| head` (`BrokenPipe`) or a full disk on a redirect
-    /// (`StorageFull` / other).
-    struct FailingWriter(std::io::ErrorKind);
-    impl Write for FailingWriter {
-        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::new(self.0, "write failed"))
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Drive `tk grep PIPEWORD` against one matching Ticket with default or
-    /// list output and a stdout whose first write fails with `kind`.
     fn grep_with_failing_stdout(kind: std::io::ErrorKind, list: bool) -> (Exit, String) {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
@@ -1313,61 +1245,32 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let cwd_path = cwd();
-        let runner = FakeRunner::new();
-        runner.expect(
-            &["git", "rev-parse"],
-            RunOutput {
-                exit_code: 0,
-                stdout: store.git_rev_parse_stdout(),
-                stderr: Vec::new(),
-            },
+        let args: &[&str] = if list {
+            &["grep", "-l", "PIPEWORD"]
+        } else {
+            &["grep", "PIPEWORD"]
+        };
+        run_with_failing_stdout(&store, kind, args)
+    }
+
+    #[test]
+    fn broken_pipe_preserves_no_match_when_writing_the_count() {
+        let store = TmpStore::new("repo");
+        seed_store(&store);
+        let (exit, stderr) = run_with_failing_stdout(
+            &store,
+            std::io::ErrorKind::BrokenPipe,
+            &["grep", "-c", "absent"],
         );
-        crate::store::testing::expect_pointer(&runner);
-        let clock = FakeClock::new(1_778_284_800_000);
-        let mut rng = StdRng::seed_from_u64(0);
-        let mut stdout = FailingWriter(kind);
-        let mut stderr: Vec<u8> = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let mut deps = Deps {
-            data_root: Some(&store.data_root),
-            migration_boundary: |_| Ok(()),
-            stdout: &mut stdout,
-            stdout_is_terminal: false,
-            stdin_is_terminal: || false,
-            stderr: &mut stderr,
-            stdin: &mut stdin,
-            runner: &runner,
-            clock: &clock,
-            rng: &mut rng,
-            cwd: &cwd_path,
-            styler: Styler::plain(),
-        };
-        let exit = match run(
-            &mut deps,
-            Args {
-                pattern: "PIPEWORD".to_owned(),
-                list,
-                ..Args::default()
-            },
-        ) {
-            Ok(exit) => exit,
-            Err(err) => {
-                let exit = err.exit();
-                err.render(deps.stderr, "grep", deps.styler.for_stderr());
-                exit
-            }
-        };
-        (exit, String::from_utf8(stderr).unwrap())
+        assert_eq!(exit, Exit::NoMatch);
+        assert!(stderr.is_empty(), "{stderr}");
     }
 
     #[test]
     fn broken_pipe_after_a_match_is_success_for_default_and_list_output() {
-        // Both renderers test the Item before their first write. A BrokenPipe
-        // therefore means a match was found even when no bytes reached stdout.
         for list in [false, true] {
-            let (code, stderr) = grep_with_failing_stdout(std::io::ErrorKind::BrokenPipe, list);
-            assert_eq!(code, Exit::Ok, "list={list}");
+            let (exit, stderr) = grep_with_failing_stdout(std::io::ErrorKind::BrokenPipe, list);
+            assert_eq!(exit, Exit::Ok, "list={list}");
             assert!(stderr.is_empty(), "list={list}, stderr={stderr:?}");
         }
     }
@@ -1377,8 +1280,8 @@ mod tests {
         // A full disk needs a write diagnostic because grep can also exit 1
         // when no Ticket matches.
         for list in [false, true] {
-            let (code, stderr) = grep_with_failing_stdout(std::io::ErrorKind::StorageFull, list);
-            assert_eq!(code, Exit::Failure, "list={list}");
+            let (exit, stderr) = grep_with_failing_stdout(std::io::ErrorKind::StorageFull, list);
+            assert_eq!(exit, Exit::Failure, "list={list}");
             assert!(
                 stderr.contains("tk grep: failed to write output"),
                 "list={list}, stderr={stderr:?}"

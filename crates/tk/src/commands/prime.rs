@@ -5,7 +5,7 @@ use std::io::Write;
 
 use clap::Args as ClapArgs;
 
-use crate::cli::{self, CommandError, Deps, Exit};
+use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::{item_row, next as next_command, plan as plan_command, resolver, scope};
 use crate::domain::mutation_state::MutationState;
 use crate::domain::status::ItemStatus;
@@ -46,13 +46,7 @@ pub fn run(deps: &mut Deps<'_>, _args: Args) -> Result<Exit, CommandError> {
         return Ok(Exit::Ok);
     };
     let briefing = Briefing::read(&store)?;
-    let mut output = Vec::new();
-    if let Err(err) = briefing.render(&mut output, deps.styler.for_stdout()) {
-        return cli::write_error(&err);
-    }
-    if let Err(err) = deps.stdout.write_all(&output) {
-        return cli::write_error(&err);
-    }
+    let _ = briefing.render(deps.stdout, deps.styler.for_stdout());
     Ok(Exit::Ok)
 }
 

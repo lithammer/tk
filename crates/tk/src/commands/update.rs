@@ -241,7 +241,7 @@ mod tests {
                 .chain(options)
                 .map(String::from)
                 .collect();
-            assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Usage);
+            assert_eq!(crate::cli::run_argv(h.deps(), &argv), Exit::Usage);
             assert_eq!(h.out(), "");
             assert_eq!(h.stdin.position(), 0);
         }
@@ -297,10 +297,7 @@ mod tests {
                 "update", "gh-1", "-t", "Changed", "-p", "P0", input[0], input[1],
             ]
             .map(String::from);
-            assert_eq!(
-                crate::cli::run_argv(h.deps(), &argv).unwrap(),
-                Exit::Failure
-            );
+            assert_eq!(crate::cli::run_argv(h.deps(), &argv), Exit::Failure);
             assert!(
                 h.err().starts_with(&format!("tk update: {error}")),
                 "{}",
@@ -361,7 +358,7 @@ mod tests {
             ]
             .map(String::from);
             assert_eq!(
-                crate::cli::run_argv(h.deps(), &argv).unwrap(),
+                crate::cli::run_argv(h.deps(), &argv),
                 Exit::Failure,
                 "{title:?}"
             );
@@ -384,7 +381,7 @@ mod tests {
         let mut h = Harness::new(&fixture.toplevel, &fixture);
         expect_git(&h, &fixture);
         let argv = ["update", "tk-1", "--title", " \tA\t\u{a0}B\u{a0} \t"].map(String::from);
-        assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
+        assert_eq!(crate::cli::run_argv(h.deps(), &argv), Exit::Ok);
         expect_git(&h, &fixture);
         let store = crate::store::repository::open_existing(
             &h.runner,
@@ -434,7 +431,7 @@ mod tests {
                     };
                     let argv = ["update", "tk-1", input[0], input[1]].map(String::from);
                     expect_git(&h, &fixture);
-                    assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
+                    assert_eq!(crate::cli::run_argv(h.deps(), &argv), Exit::Ok);
                     expect_git(&h, &fixture);
                     let store = crate::store::repository::open_existing(
                         &h.runner,
@@ -477,7 +474,7 @@ mod tests {
         let mut h = Harness::new(&fixture.toplevel, &fixture);
         expect_git(&h, &fixture);
         let argv = ["update", "gh-1", "-t", "Corrected title"].map(String::from);
-        assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
+        assert_eq!(crate::cli::run_argv(h.deps(), &argv), Exit::Ok);
         expect_git(&h, &fixture);
         let store = crate::store::repository::open_existing(
             &h.runner,
@@ -622,7 +619,7 @@ mod tests {
             "tk-2",
         ]
         .map(String::from);
-        assert_eq!(crate::cli::run_argv(h.deps(), &argv).unwrap(), Exit::Ok);
+        assert_eq!(crate::cli::run_argv(h.deps(), &argv), Exit::Ok);
         assert_eq!(h.out(), "Updated Ticket: tk-1 - New title\n");
         expect_git(&h, &fixture);
         let store = crate::store::repository::open_existing(

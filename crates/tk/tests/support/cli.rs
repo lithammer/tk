@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         styler: tk::render::resolve_styler_from_env(stdout_is_terminal),
     };
 
-    let exit = tk::cli::run_argv(deps, &args).unwrap();
+    let exit = tk::cli::run_argv(deps, &args);
 
     ExitCode::from(exit.code())
 }

@@ -8,7 +8,7 @@ use std::io::Write;
 
 use clap::Args as ClapArgs;
 
-use crate::cli::{self, CommandError, Deps, Exit};
+use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::{item_row, resolver, scope};
 use crate::domain::item_class::ItemClass;
 use crate::render::palette;
@@ -32,8 +32,7 @@ pub struct Args {
     pub plan: bool,
 }
 
-/// Write the rationale to stderr even if stdout fails. A closed pipe
-/// still counts as a successful selection.
+/// Write the Effective Priority rationale to stderr even if stdout fails.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let store = resolver::open_for_command(deps)?;
 
@@ -49,24 +48,13 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
     match next::next_ready_ticket(&store, NextOptions { scope: next_scope }) {
         Ok(Some(ticket)) => {
-            let written = if args.quiet {
+            let _ = if args.quiet {
                 writeln!(deps.stdout, "{}", ticket.display_id)
             } else {
                 render_selection(deps.stdout, &ticket, deps.styler.for_stdout())
             };
-            // The rationale is written before the selection's write error is
-            // raised, for both failure kinds. On a broken pipe — which
-            // `write_error` reports as success — returning first would cost
-            // the explanation of a run that succeeded. On any other write
-            // error the cost is inverted but far smaller: one rationale line
-            // above a diagnostic on the same stream, naming a pick stdout
-            // never delivered. Losing an explanation on success is worse than
-            // a redundant line on a failure that already announces itself.
             if let Some(rationale) = ticket.rationale.as_ref() {
                 let _ = render_rationale(deps.stderr, &ticket.display_id, rationale);
-            }
-            if let Err(err) = written {
-                return cli::write_error(&err);
             }
             Ok(Exit::Ok)
         }
@@ -123,16 +111,11 @@ fn render_rationale<W: Write + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::FakeClock;
-    use crate::commands::testing::{Harness, cwd, seed_store};
+    use crate::commands::testing::{Harness, cwd, run_with_failing_stdout, seed_store};
     use crate::domain::priority::Priority;
-    use crate::proc::{FakeRunner, RunOutput};
     use crate::render::Styler;
     use crate::store::testing::{FixtureItem, TmpStore, insert_dependency, insert_fixture_item};
-    use rand::SeedableRng;
-    use rand::rngs::StdRng;
     use rusqlite::Connection;
-    use std::path::Path;
 
     fn seed_ticket(
         conn: &Connection,
@@ -394,130 +377,51 @@ mod tests {
         assert_eq!(stdout, "tk-2: bell\\x07ring\n");
     }
 
-    /// A stdout writer that always fails with a chosen [`std::io::ErrorKind`],
-    /// standing in for a pipe closed by `| head` (`BrokenPipe`) or a full disk
-    /// on a redirect (`StorageFull`).
-    struct FailingWriter(std::io::ErrorKind);
-    impl Write for FailingWriter {
-        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::new(self.0, "write failed"))
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+    const NEXT_MODES: [&[&str]; 2] = [&["next"], &["next", "-q"]];
+    const RATIONALE: &str = "tk-1: Effective Priority P0 via tk-2: The P0";
 
-    /// Drive `run` against a stdout that fails with `kind`, returning the
-    /// framed exit and whatever reached stderr.
-    fn run_with_failing_stdout(
-        store: &TmpStore,
-        cwd_path: &Path,
-        kind: std::io::ErrorKind,
-        quiet: bool,
-    ) -> (Exit, String) {
-        let runner = FakeRunner::new();
-        runner.expect(
-            &["git", "rev-parse"],
-            RunOutput {
-                exit_code: 0,
-                stdout: store.git_rev_parse_stdout(),
-                stderr: Vec::new(),
-            },
-        );
-        crate::store::testing::expect_pointer(&runner);
-        let clock = FakeClock::new(1_778_284_800_000);
-        let mut rng = StdRng::seed_from_u64(0);
-        let mut stdout = FailingWriter(kind);
-        let mut stderr: Vec<u8> = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let mut deps = Deps {
-            data_root: Some(&store.data_root),
-            migration_boundary: |_| Ok(()),
-            stdout: &mut stdout,
-            stdout_is_terminal: false,
-            stdin_is_terminal: || false,
-            stderr: &mut stderr,
-            stdin: &mut stdin,
-            runner: &runner,
-            clock: &clock,
-            rng: &mut rng,
-            cwd: cwd_path,
-            styler: Styler::plain(),
-        };
-        let exit = match run(
-            &mut deps,
-            Args {
-                epic: None,
-                quiet,
-                plan: false,
-            },
-        ) {
-            Ok(exit) => exit,
-            Err(err) => {
-                let exit = err.exit();
-                err.render(deps.stderr, "next", deps.styler.for_stderr());
-                exit
-            }
-        };
-        (exit, String::from_utf8(stderr).unwrap())
-    }
-
-    /// A full disk on `tk next > file` must not report success having written
-    /// nothing — the shared `cli::write_error` policy turns it into
-    /// `Exit::Failure` with a diagnostic, as the sibling read commands do.
-    #[test]
-    fn non_broken_pipe_write_error_fails_with_a_stderr_diagnostic() {
+    fn store_with_inherited_priority() -> TmpStore {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
-        // An inherited Priority makes `tk next` print the rationale before the
-        // write error on stderr.
         seed_ticket_titled(&conn, "blocker", "tk-1", "Unblock the P0", Priority::P3, 1);
         seed_ticket_titled(&conn, "blocked-high", "tk-2", "The P0", Priority::P0, 2);
         insert_dependency(&conn, "blocker", "blocked-high").unwrap();
-        drop(conn);
+        store
+    }
 
-        let cwd_path = cwd();
-        for quiet in [false, true] {
+    #[test]
+    fn non_broken_pipe_write_error_fails_with_a_stderr_diagnostic() {
+        let store = store_with_inherited_priority();
+
+        for args in NEXT_MODES {
             let (exit, stderr) =
-                run_with_failing_stdout(&store, &cwd_path, std::io::ErrorKind::StorageFull, quiet);
-            assert_eq!(exit, Exit::Failure, "quiet={quiet}");
-            let rationale = "tk-1: Effective Priority P0 via tk-2: The P0";
+                run_with_failing_stdout(&store, std::io::ErrorKind::StorageFull, args);
+            assert_eq!(exit, Exit::Failure, "args={args:?}");
             let diagnostic = "tk next: failed to write output";
             let rationale_offset = stderr
-                .find(rationale)
+                .find(RATIONALE)
                 .expect("write failure must retain the rationale");
             let diagnostic_offset = stderr
                 .find(diagnostic)
                 .expect("write failure must emit a diagnostic");
             assert!(
                 rationale_offset < diagnostic_offset,
-                "the rationale precedes the diagnostic: quiet={quiet}, stderr={stderr:?}"
+                "the rationale precedes the diagnostic: args={args:?}, stderr={stderr:?}"
             );
         }
     }
 
-    /// `tk next | head` closes stdout early. That is success (ADR: a consumer
-    /// that stopped reading is not a `tk next` failure), and the Effective
-    /// Priority rationale must still reach stderr — it is written before the
-    /// selection's write error is raised, so a broken pipe cannot cost the
-    /// explanation of a non-obvious pick.
     #[test]
     fn broken_pipe_is_success_and_still_writes_the_rationale() {
-        let store = TmpStore::new("repo");
-        let conn = seed_store(&store);
-        seed_ticket_titled(&conn, "blocker", "tk-1", "Unblock the P0", Priority::P3, 1);
-        seed_ticket_titled(&conn, "blocked-high", "tk-2", "The P0", Priority::P0, 2);
-        insert_dependency(&conn, "blocker", "blocked-high").unwrap();
-        drop(conn);
+        let store = store_with_inherited_priority();
 
-        let cwd_path = cwd();
-        for quiet in [false, true] {
+        for args in NEXT_MODES {
             let (exit, stderr) =
-                run_with_failing_stdout(&store, &cwd_path, std::io::ErrorKind::BrokenPipe, quiet);
-            assert_eq!(exit, Exit::Ok, "quiet={quiet}");
+                run_with_failing_stdout(&store, std::io::ErrorKind::BrokenPipe, args);
+            assert_eq!(exit, Exit::Ok, "args={args:?}");
             assert!(
-                stderr.contains("tk-1: Effective Priority P0 via tk-2: The P0"),
-                "quiet={quiet}, stderr={stderr:?}"
+                stderr.contains(RATIONALE),
+                "args={args:?}, stderr={stderr:?}"
             );
         }
     }

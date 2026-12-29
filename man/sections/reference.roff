@@ -4,13 +4,30 @@
 Success.
 .TP
 .B 1
-Logical failure, such as missing Repository Store or invalid message input.
+Command failed, or
+.B tk grep
+found no match.
 .TP
 .B 2
 Usage error.
 .TP
 .B 3
-Unexpected internal error.
+Startup failed before the command ran.
+.PP
+If the reader closes a pipe, tk keeps the command's exit status.
+For example,
+.B tk grep \-c
+still exits 1 when nothing matches.
+For other write errors on standard output, tk prints a diagnostic on
+standard error. It changes exit status 0 to 1 and leaves other statuses alone.
+.PP
+A write error does not undo changes.
+If
+.B tk add
+cannot print the new Ticket's ID, check for the Ticket before retrying.
+Run
+.B tk search
+with part of the title, keeping the original capitalization.
 .SH ENVIRONMENT
 .TP
 .BR VISUAL ", " EDITOR

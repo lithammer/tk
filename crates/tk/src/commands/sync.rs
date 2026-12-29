@@ -82,11 +82,10 @@ pub struct LogArgs {
     pub id: Option<i64>,
 }
 
-/// The failure chooses the frame: even with --skip, storage errors use sync.
 #[derive(Debug)]
-pub struct Error {
-    pub command: &'static str,
-    pub error: CommandError,
+struct Error {
+    command: &'static str,
+    error: CommandError,
 }
 
 impl From<CommandError> for Error {
@@ -98,13 +97,15 @@ impl From<CommandError> for Error {
     }
 }
 
-pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, Error> {
+/// Use `sync --skip` for skip errors and `sync` for storage errors during a skip.
+/// `sync log` keeps its own prefix even on storage errors.
+pub fn run(deps: &mut Deps<'_>, args: Args) -> (&'static str, Result<Exit, CommandError>) {
     match args.subcommand {
-        Some(Sub::Log(log_args)) => run_log(deps, log_args).map_err(|error| Error {
-            command: LOG_COMMAND,
-            error,
-        }),
-        None => run_sync(deps, args.skip),
+        Some(Sub::Log(log_args)) => (LOG_COMMAND, run_log(deps, log_args)),
+        None => match run_sync(deps, args.skip) {
+            Ok(exit) => (COMMAND, Ok(exit)),
+            Err(err) => (err.command, Err(err.error)),
+        },
     }
 }
 
@@ -208,7 +209,9 @@ fn run_log(deps: &mut Deps<'_>, args: LogArgs) -> Result<Exit, CommandError> {
         return Ok(Exit::Ok);
     }
     for row in &rows {
-        render_log_row(deps.stdout, row, styler);
+        if render_log_row(deps.stdout, row, styler).is_err() {
+            break;
+        }
     }
     Ok(Exit::Ok)
 }
@@ -375,10 +378,12 @@ fn run_sync_error(err: &RunSyncError) -> CommandError {
 }
 
 /// Keep the continuation marker plain to match the `tk list` tree.
-///
-/// Like `tk sync`, this view discards write errors (gh-95).
-fn render_log_row<W: Write + ?Sized>(stdout: &mut W, row: &LogListRow, styler: SubStyler) {
-    let _ = writeln!(
+fn render_log_row<W: Write + ?Sized>(
+    stdout: &mut W,
+    row: &LogListRow,
+    styler: SubStyler,
+) -> std::io::Result<()> {
+    writeln!(
         stdout,
         "{} {} {} {} {}",
         row.sequence,
@@ -386,24 +391,23 @@ fn render_log_row<W: Write + ?Sized>(stdout: &mut W, row: &LogListRow, styler: S
         row.mutation_type,
         style_log_target(styler, row.item_class, row.target_display_id.as_deref()),
         row.created_at.strftime("%Y-%m-%dT%H:%M:%S.%3fZ")
-    );
+    )?;
     if let Some(detail) = &row.failure_detail {
-        let _ = write!(stdout, "  └─ ");
+        write!(stdout, "  └─ ")?;
         if let Some(class) = row.failure_class.filter(|c| *c != FailureClass::Unknown) {
-            let _ = write!(stdout, "[{class}] ");
+            write!(stdout, "[{class}] ")?;
         }
         // Backend-controlled text: `failure_detail` decodes from
         // `failure_json`, which an Adapter fills from the Remote's own error
         // output. Sanitised as a line, so CR / LF fold to spaces and a
         // multi-line Remote error cannot rewrite the row layout below it.
-        let _ = sanitize::write_sanitized_line(stdout, detail.as_bytes());
-        let _ = stdout.write_all(b"\n");
+        sanitize::write_sanitized_line(stdout, detail.as_bytes())?;
+        stdout.write_all(b"\n")?;
     }
+    Ok(())
 }
 
 /// Use the list view's styles and keep the aligned labels plain.
-///
-/// See [`render_log_row`] for write errors.
 fn render_log_detail<W: Write + ?Sized>(stdout: &mut W, detail: &LogDetailRow, styler: SubStyler) {
     let _ = writeln!(
         stdout,
@@ -585,7 +589,7 @@ mod tests {
 
     fn run(deps: Deps<'_>, args: &[&str]) -> Exit {
         let argv = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        crate::cli::run_argv(deps, &argv).unwrap()
+        crate::cli::run_argv(deps, &argv)
     }
 
     #[test]
@@ -743,8 +747,7 @@ mod tests {
         assert_eq!(state, MutationState::Applied);
     }
 
-    #[test]
-    fn sync_skip_commits_before_adapter_open() {
+    fn failed_update() -> TmpStore {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         backend_ticket(&conn, "t1", "tk-1", "1", 1);
@@ -759,8 +762,30 @@ mod tests {
             },
         )
         .unwrap();
-        drop(conn);
+        store
+    }
 
+    #[test]
+    fn sync_reports_both_the_command_failure_and_the_lost_skip_receipt() {
+        let store = failed_update();
+        let (exit, stderr) = crate::commands::testing::run_with_failing_stdout(
+            &store,
+            std::io::ErrorKind::StorageFull,
+            &["sync", "--skip", "1"],
+        );
+
+        assert_eq!(exit, Exit::Failure);
+        let (command, _) = stderr
+            .split_once("tk sync: failed to write output")
+            .expect(&stderr);
+        assert!(command.contains("no Remote configured"), "{stderr}");
+        let conn = Connection::open(store.db_path()).unwrap();
+        assert_eq!(state_of(&conn, 1).unwrap(), MutationState::Skipped);
+    }
+
+    #[test]
+    fn sync_skip_commits_before_adapter_open() {
+        let store = failed_update();
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
         expect_git(&h, &store);
