@@ -1505,19 +1505,9 @@ pub fn abandoned_promotions(
     Ok(out)
 }
 
-/// The Mutations of `operation_id` still awaiting an outcome, in Mutation
-/// Sequence order.
-///
-/// An empty result is the success condition for one `tk promote`: overall
-/// success requires every Mutation in the requested Promotion Operation to
-/// resolve (GLOSSARY.md Promotion Operation). Comparing a non-empty result
-/// against [`crate::store::sync::earliest_applicable_mutation`] separates a
-/// Promotion queued behind an older Mutation from one of the operation's own
-/// Mutations being rejected.
-///
-/// The question is the nonterminal set, not "not applied": a human-curated
-/// terminal omission — Skipped or Cancelled — is a resolved outcome, not a
-/// waiting one (ADR-0039).
+/// Return this Promotion Operation's Unresolved Mutations in Mutation
+/// Sequence order. An older Mutation outside the operation can still
+/// [head the queue](crate::store::sync::earliest_unresolved_mutation).
 pub fn unresolved_in_operation(
     conn: &Connection,
     operation_id: &str,

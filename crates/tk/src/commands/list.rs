@@ -25,7 +25,7 @@ use crate::store::repository::list::{
     self, ListClassFilter, ListOptions, ListOriginFilter, ListRow, ListView,
 };
 use crate::store::sync::{
-    MutationSummary, UnresolvedMutationCounts, earliest_applicable_mutation,
+    MutationSummary, UnresolvedMutationCounts, earliest_unresolved_mutation,
     unresolved_mutation_counts,
 };
 
@@ -85,7 +85,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
     let rows = list::list_rows(&store, options).map_err(|err| resolver::storage_error(&err))?;
 
-    let banner_head = earliest_applicable_mutation(&tx)
+    let banner_head = earliest_unresolved_mutation(&tx)
         .map_err(|err| resolver::storage_error(&err))?
         .filter(banner_worthy);
     let unresolved =
