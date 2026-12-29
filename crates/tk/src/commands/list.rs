@@ -5,7 +5,7 @@ use std::io::Write;
 use clap::Args as ClapArgs;
 
 use crate::cli::{CommandError, Deps, Exit};
-use crate::commands::item_row::{render_row, render_summary};
+use crate::commands::item_row::{render_row, render_summary, render_unresolved_counts};
 use crate::commands::{resolver, scope};
 use crate::domain::mutation_state::MutationState;
 use crate::render::palette;
@@ -127,7 +127,7 @@ fn render<W: Write + ?Sized>(
         render_summary(stdout, rows, styler)?;
     }
 
-    render_unresolved_counts(stdout, unresolved, styler)?;
+    render_unresolved_counts(stdout, "Mutation Log", unresolved, styler)?;
     // Long lists can scroll the first `tk sync log` hint off screen.
     if !rows.is_empty()
         && let Some(head) = banner_head
@@ -206,37 +206,6 @@ fn select_class(args: &Args) -> ListClassFilter {
     } else {
         ListClassFilter::Any
     }
-}
-
-/// Write the Repository Store's Mutation Log counts, including Promotions.
-fn render_unresolved_counts<W: Write + ?Sized>(
-    stdout: &mut W,
-    unresolved: UnresolvedMutationCounts,
-    styler: SubStyler,
-) -> std::io::Result<()> {
-    if unresolved.total() == 0 {
-        return Ok(());
-    }
-
-    // Ordered as `MutationState::ALL` and GLOSSARY.md's Unresolved Mutation
-    // definition are, not failed-first like the row markers.
-    let by_state = [
-        (unresolved.pending, MutationState::Pending),
-        (unresolved.failed, MutationState::Failed),
-        (unresolved.applying, MutationState::Applying),
-    ];
-    let parts: Vec<String> = by_state
-        .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, state)| {
-            format!(
-                "{count} {}",
-                styler.wrap(palette::mutation_state_entry(state), state.text())
-            )
-        })
-        .collect();
-
-    writeln!(stdout, "\nMutation Log: {}", parts.join(", "))
 }
 
 /// Render the rows `parent` holds, then the rows each of those holds. `indent`
@@ -915,10 +884,6 @@ mod tests {
 
     #[test]
     fn pending_promotion_label_stays_distinct_from_queued_edit_markers() {
-        // `has_pending_mutation` excludes the Promotion's own Mutation type;
-        // this drives a real Promotion through `commit_promotion` rather
-        // than fixturing a `promote_ticket` row by hand, so the exclusion
-        // is proven against the outbox `tk promote` actually writes.
         let store = TmpStore::new("repo");
         let mut conn = seed_store(&store);
         insert_fixture_item(

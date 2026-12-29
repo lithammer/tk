@@ -11,6 +11,7 @@ use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::{item_row, resolver};
 use crate::domain::status::ItemStatus;
 use crate::render::{palette, sanitize, styler::SubStyler};
+use crate::store::repository::MutationFlags;
 use crate::store::repository::plan::{
     self, MembershipEdit, PlanBlockerItem, PlanBlockers, PlanError, PlanSection, PlanTicket,
 };
@@ -56,8 +57,16 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
             let _ = writeln!(deps.stdout, "Cleared Plan ({count} removed)");
         }
         None => {
-            let tickets = plan::read(&store).map_err(plan_error)?;
-            let _ = render(deps.stdout, &tickets, deps.styler.for_stdout());
+            let plan = plan::read(&store).map_err(plan_error)?;
+            let styler = deps.styler.for_stdout();
+            let _ = render(deps.stdout, &plan.tickets, styler).and_then(|()| {
+                item_row::render_unresolved_counts(
+                    deps.stdout,
+                    "Plan mutations",
+                    plan.unresolved,
+                    styler,
+                )
+            });
         }
     }
     Ok(Exit::Ok)
@@ -101,6 +110,7 @@ pub(crate) fn render(
     if tickets.is_empty() {
         writeln!(out, "No Tickets in Plan.\n")?;
     }
+    let mut mutations = MutationFlags::default();
     for (section, heading) in [
         (PlanSection::Ready, "Ready"),
         (PlanSection::InProgress, "In progress"),
@@ -132,7 +142,15 @@ pub(crate) fn render(
                 Some(ticket.ticket_kind),
                 styler,
             )?;
-            item_row::render_title(out, &ticket.title, ticket.has_pending_promotion)?;
+            item_row::render_title(
+                out,
+                &ticket.title,
+                ticket.has_pending_promotion,
+                ticket.mutations,
+                false,
+                styler,
+            )?;
+            mutations.include(ticket.mutations);
             if ticket.status != ItemStatus::Done {
                 if let Some(badge) = item_row::selection_badge(Some(ticket.selection)) {
                     write!(out, " {}", styler.wrap(palette::SelectionBadge, badge))?;
@@ -155,7 +173,8 @@ pub(crate) fn render(
         "{} remaining · {done}/{} done",
         tickets.len() - done,
         tickets.len()
-    )
+    )?;
+    item_row::render_mutation_legend(out, mutations, styler)
 }
 
 fn render_blockers(out: &mut dyn Write, blockers: &PlanBlockers) -> std::io::Result<()> {
@@ -255,6 +274,74 @@ mod tests {
     }
 
     #[test]
+    fn plan_marks_edits_but_counts_every_unresolved_mutation_on_members() {
+        use crate::domain::mutation_state::MutationState::{Failed, Pending};
+        use crate::domain::mutation_type::MutationType::{
+            PromoteTicket, SetItemStatus, UpdateTicket,
+        };
+        use crate::store::testing::{FixtureMutation, seed_mutation};
+
+        let tmp = TmpStore::new("tk");
+        let conn = seed_store(&tmp);
+        for (created_seq, id, display, status) in [
+            (1, "edits", "tk-1", ItemStatus::Open),
+            (2, "promotion", "tk-2", ItemStatus::Open),
+            (3, "closed", "tk-3", ItemStatus::Done),
+            (4, "outside", "tk-4", ItemStatus::Open),
+        ] {
+            insert_fixture_item(
+                &conn,
+                FixtureItem {
+                    id,
+                    display,
+                    title: id,
+                    status,
+                    created_seq,
+                    priority: None,
+                    ..FixtureItem::default()
+                },
+            )
+            .unwrap();
+        }
+        for (seq, state, kind, id) in [
+            (1, Failed, UpdateTicket, "outside"),
+            (2, Pending, UpdateTicket, "edits"),
+            (3, Pending, UpdateTicket, "edits"),
+            (4, Pending, PromoteTicket, "promotion"),
+            (5, Failed, SetItemStatus, "closed"),
+        ] {
+            seed_mutation(&conn, seq, state, FixtureMutation::new(kind, id));
+        }
+        let mut store = crate::store::repository::Store::for_test(conn);
+        plan::edit_membership(
+            &mut store,
+            &["tk-1".into(), "tk-2".into(), "tk-3".into()],
+            MembershipEdit::Add,
+        )
+        .unwrap();
+
+        let path = cwd();
+        let mut h = Harness::new(&path, &tmp);
+        expect_git(&h, &tmp);
+        run(&mut h.deps(), Args { command: None }).unwrap();
+        let output = h.out();
+        assert!(output.contains("tk-1 ~ edits"), "{output}");
+        assert!(
+            output.contains("tk-2 [pending promotion] ● promotion"),
+            "{output}"
+        );
+        assert!(output.contains("tk-3 ⚑ closed"), "{output}");
+        assert!(
+            output.contains("Mutations: ⚑ failed  ~ pending"),
+            "{output}"
+        );
+        assert!(
+            output.contains("Plan mutations: 3 pending, 1 failed"),
+            "{output}"
+        );
+    }
+
+    #[test]
     fn plan_uses_ticket_colors_and_keeps_done_rows_undimmed() {
         use crate::render::styler::{ColorChoice, Styler};
 
@@ -262,6 +349,7 @@ mod tests {
             for priority in [Some(Priority::P1), None] {
                 let ticket = PlanTicket {
                     has_pending_promotion: false,
+                    mutations: MutationFlags::default(),
                     display_id: "tk-1".into(),
                     title: "Fix crash".into(),
                     ticket_kind: TicketKind::Bug,

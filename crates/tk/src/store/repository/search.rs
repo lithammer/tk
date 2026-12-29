@@ -278,8 +278,8 @@ mod tests {
         .unwrap();
         let rows = search_rows(&store, "auth").unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].has_pending_mutation);
-        assert!(!rows[0].has_failed_mutation);
+        assert!(rows[0].mutations.pending);
+        assert!(!rows[0].mutations.failed);
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
 
         let flags = |rows: &[ListRow], id: &str| {
             let row = rows.iter().find(|r| r.id == id).unwrap();
-            (row.has_pending_mutation, row.has_failed_mutation)
+            (row.mutations.pending, row.mutations.failed)
         };
         assert_eq!(flags(&search, "pending-edit"), (true, false));
         assert_eq!(flags(&search, "failed-edit"), (false, true));

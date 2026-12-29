@@ -45,6 +45,7 @@ use crate::domain::mutation_state::MutationState;
 use crate::render::palette;
 use crate::render::sanitize;
 use crate::render::styler::SubStyler;
+use crate::store::repository::MutationFlags;
 use crate::store::repository::show::{
     self, ExternalBlockerSummary, ItemDetail, ItemMutation, ItemSummary,
 };
@@ -238,7 +239,14 @@ fn render_sub_row<W: Write + ?Sized>(
             item_row::render_ticket_badges(stdout, item.priority, item.effort, None, styler)?;
         }
     }
-    item_row::render_title(stdout, &item.title, item.has_pending_promotion)?;
+    item_row::render_title(
+        stdout,
+        &item.title,
+        item.has_pending_promotion,
+        MutationFlags::default(),
+        false,
+        styler,
+    )?;
     stdout.write_all(b"\n")
 }
 

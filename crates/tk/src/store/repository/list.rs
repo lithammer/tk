@@ -17,14 +17,10 @@ use crate::domain::selection_state::SelectionState;
 use crate::domain::status::ItemStatus;
 use crate::domain::ticket_kind::TicketKind;
 
-use super::Store;
+use super::{MutationFlags, Store};
 
 /// One current-state row for a List Tree entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Independent Item and Mutation indicators, not a state machine (ADR-0041)."
-)]
 pub struct ListRow {
     /// Pending Promotion Binding, derived with this Item row (ADR-0041).
     pub has_pending_promotion: bool,
@@ -41,12 +37,7 @@ pub struct ListRow {
     /// Ticket-only Selection State; `None` for Epics (ADR-0027).
     pub selection_state: Option<SelectionState>,
     pub has_unresolved_blocker: bool,
-    /// Pending non-Promotion Mutations, including edits queued behind a
-    /// Pending Promotion. Their glyph stays distinct from the Binding label
-    /// (ADR-0041); Origin does not filter these Mutations.
-    pub has_pending_mutation: bool,
-    /// Same contract as `has_pending_mutation`, for the `failed` state.
-    pub has_failed_mutation: bool,
+    pub mutations: MutationFlags,
 }
 
 /// Item-selection mode for `tk list`. Every view retains Containers as context
@@ -255,8 +246,10 @@ pub(super) fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<ListRow>
         container_id: row.get(7)?,
         selection_state: row.get(8)?,
         has_unresolved_blocker: row.get(9)?,
-        has_pending_mutation: row.get(10)?,
-        has_failed_mutation: row.get(11)?,
+        mutations: MutationFlags {
+            pending: row.get(10)?,
+            failed: row.get(11)?,
+        },
     })
 }
 
@@ -385,7 +378,7 @@ mod tests {
                     expected
                 );
                 assert_eq!(
-                    plan::read(&store).unwrap()[0].has_pending_promotion,
+                    plan::read(&store).unwrap().tickets[0].has_pending_promotion,
                     expected
                 );
                 let mut grep_flags = Vec::new();
@@ -1080,11 +1073,11 @@ mod tests {
         for (state, mutation_type, expect_pending, expect_failed) in expected {
             let row = rows.iter().find(|r| r.id == state.text()).unwrap();
             assert_eq!(
-                row.has_pending_mutation, expect_pending,
+                row.mutations.pending, expect_pending,
                 "state={state} type={mutation_type}"
             );
             assert_eq!(
-                row.has_failed_mutation, expect_failed,
+                row.mutations.failed, expect_failed,
                 "state={state} type={mutation_type}"
             );
         }
@@ -1132,7 +1125,7 @@ mod tests {
         assert_eq!(display_ids(&rows), ["tk-1", "tk-2"]);
         for row in &rows {
             assert!(
-                !row.has_pending_mutation && !row.has_failed_mutation,
+                !row.mutations.pending && !row.mutations.failed,
                 "{} lit a marker from a Promotion alone",
                 row.display_id
             );
@@ -1159,8 +1152,8 @@ mod tests {
         );
         let rows = list_rows(&store, ListOptions::default()).unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].has_pending_mutation);
-        assert!(!rows[0].has_failed_mutation);
+        assert!(rows[0].mutations.pending);
+        assert!(!rows[0].mutations.failed);
     }
 
     #[test]
@@ -1178,8 +1171,8 @@ mod tests {
         );
         let rows = list_rows(&store, ListOptions::default()).unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].has_failed_mutation);
-        assert!(!rows[0].has_pending_mutation);
+        assert!(rows[0].mutations.failed);
+        assert!(!rows[0].mutations.pending);
     }
 
     #[test]
@@ -1208,7 +1201,7 @@ mod tests {
         );
         let rows = list_rows(&store, ListOptions::default()).unwrap();
         let epic_row = rows.iter().find(|r| r.id == "epic").unwrap();
-        assert!(!epic_row.has_pending_mutation);
-        assert!(!epic_row.has_failed_mutation);
+        assert!(!epic_row.mutations.pending);
+        assert!(!epic_row.mutations.failed);
     }
 }

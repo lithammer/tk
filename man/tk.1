@@ -518,6 +518,18 @@ are omitted. Waiting explains triage, parking, Dependencies and External
 Blockers; Dependencies outside the Plan are marked. Counts show remaining
 and done/total Tickets. Rows within each section follow creation order.
 .PP
+A flag before the title marks a failed edit and a tilde marks a pending
+edit. Both can appear on one Ticket, even after you close it.
+The
+.B [pending promotion]
+label can appear alongside markers for edits queued behind the Promotion.
+.PP
+The
+.B Plan mutations:
+line counts pending, failed and applying Mutations on Plan members,
+including Promotions. Two pending edits on one Ticket show one tilde
+and count twice. If no member has unresolved Mutations, tk omits the line.
+.PP
 One current Plan belongs to the Repository Store. It can span Epics and hold
 Local or Backend Tickets in any state. Membership is local, works offline,
 and creates no Mutation. Promotion, Detach and Re-Adopt preserve membership.
@@ -1103,8 +1115,11 @@ Print the agent workflow briefing
 Print current work and a condensed command reference to standard output.
 Show Scope, the next Ticket, active Items, and the whole Plan. A populated Plan
 narrows selection like \fBtk next \-\-plan\fR, intersecting any
-\fBTK_SCOPE\fR. With a configured Remote, also show Mutation counts and
-Remote commands. No Backend access occurs.
+\fBTK_SCOPE\fR. Plan rows use the same Mutation markers as
+.BR "tk plan" .
+.B tk prime
+reads only local data. With a configured Remote, it shows Mutation counts
+for the whole Repository Store and includes Remote commands.
 .PP
 .B tk prime
 exits successfully with no output when the Repository Store cannot be opened,
