@@ -84,6 +84,9 @@ pub enum NextError {
     Storage(#[from] rusqlite::Error),
 }
 
+/// Keep only `(start_id, node_id)` in `reachable`. UNION must see the same
+/// pair on each visit to stop cycles through Dependencies and Containment.
+///
 /// SQL ordering already guarantees `eff.ep <= ann.priority`, so a
 /// difference between the two Priority columns means Effective
 /// Priority came from a Blocked Item and a rationale is owed. The
@@ -153,18 +156,16 @@ const NEXT_READY_TICKET_SQL: &str = concat!(
        where held.container_class = 'ticket' \
          and c.status <> 'done' \
   ), \
-  reachable(start_id, node_id, path, depth) as ( \
-      select id, id, ',' || id || ',', 0 \
+  reachable(start_id, node_id) as ( \
+      select id, id \
         from selected \
        where item_class = 'ticket' \
          and status = 'open' \
          and work_state = 'idle' \
-      union all \
-      select r.start_id, e.dst, r.path || e.dst || ',', r.depth + 1 \
+      union \
+      select r.start_id, e.dst \
         from reachable r \
         join prop_edge e on e.src = r.node_id \
-       where r.depth < 1024 \
-         and instr(r.path, ',' || e.dst || ',') = 0 \
   ), \
   eff(start_id, ep) as ( \
       select r.start_id, min(coalesce(i.priority, 'P2')) \
@@ -655,6 +656,44 @@ mod tests {
             .expect("a ready ticket");
         assert_eq!(ticket.display_id, "tk-1");
         assert!(ticket.rationale.is_none());
+    }
+
+    #[test]
+    fn effective_priority_reaches_beyond_1024_dependencies() {
+        let store = open_seeded();
+        seed(&store, "gate", "tk-1", "P3", 1);
+        seed(&store, "release", "tk-2", "P0", 2);
+        seed(&store, "other", "tk-3", "P1", 3);
+        let mut previous = String::from("gate");
+        for seq in 4..4 + 1024 {
+            let epic = format!("epic-{seq}");
+            seed_epic(&store, &epic, &format!("tk-{seq}"), seq);
+            insert_dependency(&store.conn, &previous, &epic).unwrap();
+            previous = epic;
+        }
+        insert_dependency(&store.conn, &previous, "release").unwrap();
+
+        let ticket = pick(&store, NextScope::None).unwrap();
+        assert_eq!(ticket.display_id, "tk-1");
+        assert_eq!(ticket.rationale.unwrap().blocked_display_id, "tk-2");
+    }
+
+    #[test]
+    fn effective_priority_crosses_an_epic_whose_child_blocks_it() {
+        let store = open_seeded();
+        seed(&store, "gate", "tk-1", "P2", 1);
+        seed_epic(&store, "epic", "tk-2", 2);
+        seed_child(&store, "child", "tk-3", "P3", "epic", 3);
+        seed(&store, "release", "tk-4", "P0", 4);
+        insert_dependency(&store.conn, "gate", "epic").unwrap();
+        insert_dependency(&store.conn, "child", "epic").unwrap();
+        insert_dependency(&store.conn, "child", "release").unwrap();
+
+        // Bound the walk so a cycle fails the test instead of hanging it.
+        store.conn.progress_handler(1_000_000, Some(|| true));
+        let ticket = pick(&store, NextScope::None).unwrap();
+        assert_eq!(ticket.display_id, "tk-1");
+        assert_eq!(ticket.rationale.unwrap().blocked_display_id, "tk-4");
     }
 
     #[test]
