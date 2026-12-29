@@ -458,7 +458,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(selected.display_id, "tk-2");
-        assert_eq!(selected.rationale.unwrap().blocked_display_id, "tk-4");
+        assert_eq!(selected.rationale.unwrap().contributor_display_id, "tk-4");
         edit_membership(&mut store, &["tk-4".into()], MembershipEdit::Remove).unwrap();
         let selected = next::next_ready_ticket(
             &store,

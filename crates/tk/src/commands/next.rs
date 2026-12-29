@@ -1,17 +1,8 @@
 //! `tk next` — select the next ready Ticket.
 //!
-//! Ranks ready Tickets by Effective Priority (lowest first), then own
-//! Priority, then created_seq, within the active Scope (per ADR-0015).
-//! Prints `<display-id>: <title>`, with `[pending promotion]` before the title
-//! when applicable (ADR-0041). `-q`/`--quiet`
-//! prints the bare Display ID instead, for `id="$(tk next -q)"` scripting.
-//! When the pick's Effective Priority is lower than its own Priority, also
-//! writes a rationale line to stderr (`<display>: Effective Priority <ep>
-//! (via <contributor>)`) in both modes.
-//!
-//! Scope is the optional `<epic-id>` argument or `TK_SCOPE` (ADR-0022),
-//! resolved as a Container here before selection runs.
-//! Plan membership intersects that Scope when `--plan` is supplied (ADR-0050).
+//! Quiet mode limits stdout to the unstyled Display ID. In both modes,
+//! tk writes the contributor's Display ID and title to stderr when the
+//! selected Ticket inherits a higher Priority.
 
 use std::io::Write;
 
@@ -27,27 +18,22 @@ use crate::store::repository::next::{
     self, NextError, NextOptions, NextScope, NextTicket, Rationale,
 };
 
-/// Flags for `tk next`.
 #[derive(Debug, ClapArgs)]
 pub struct Args {
-    /// Restrict selection to this Epic or Ticket Container and the Tickets it
-    /// holds. Falls back to the `TK_SCOPE` environment variable; absent both,
-    /// all ready Tickets are considered.
+    /// Limit selection to this Epic or Ticket Container and the Tickets it
+    /// holds. Omit it to use TK_SCOPE, or the whole Store if TK_SCOPE is unset.
     #[arg(value_name = "EPIC_ID")]
     pub epic: Option<String>,
-    /// Print only the bare Display ID, omitting the title.
+    /// Print only the unstyled Display ID on stdout.
     #[arg(short = 'q', long = "quiet")]
     pub quiet: bool,
-    /// Select only Plan members, intersecting any Scope.
+    /// Select only Plan members within the Scope.
     #[arg(long)]
     pub plan: bool,
 }
 
-/// Run `tk next [epic]`. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk next:`. The Effective Priority
-/// rationale is informational stderr written directly rather than framed as a
-/// diagnostic, and goes out once a Ticket is selected — including when the
-/// stdout write then fails.
+/// Write the rationale to stderr even if stdout fails. A closed pipe
+/// still counts as a successful selection.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let store = resolver::open_for_command(deps)?;
 
@@ -64,9 +50,6 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     match next::next_ready_ticket(&store, NextOptions { scope: next_scope }) {
         Ok(Some(ticket)) => {
             let written = if args.quiet {
-                // `-q` is unstyled by contract (ADR-0015, tk-171 amendment):
-                // it exists to be captured, so no Styler touches this path and
-                // its bytes never vary with colour policy.
                 writeln!(deps.stdout, "{}", ticket.display_id)
             } else {
                 render_selection(deps.stdout, &ticket, deps.styler.for_stdout())
@@ -80,7 +63,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
             // never delivered. Losing an explanation on success is worse than
             // a redundant line on a failure that already announces itself.
             if let Some(rationale) = ticket.rationale.as_ref() {
-                render_rationale(deps.stderr, &ticket.display_id, rationale);
+                let _ = render_rationale(deps.stderr, &ticket.display_id, rationale);
             }
             if let Err(err) = written {
                 return cli::write_error(&err);
@@ -107,8 +90,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     }
 }
 
-/// Selected Ticket row for Next and Prime: Ticket-styled Display ID, Pending
-/// Promotion label when owed, and sanitized title (ADR-0041).
+/// Next and Prime share this row. Only Next prints the rationale.
 pub(crate) fn render_selection<W: Write + ?Sized>(
     stdout: &mut W,
     ticket: &NextTicket,
@@ -124,13 +106,18 @@ pub(crate) fn render_selection<W: Write + ?Sized>(
     stdout.write_all(b"\n")
 }
 
-fn render_rationale<W: Write + ?Sized>(stderr: &mut W, display_id: &str, r: &Rationale) {
-    let _ = writeln!(
+fn render_rationale<W: Write + ?Sized>(
+    stderr: &mut W,
+    selected_id: &str,
+    rationale: &Rationale,
+) -> std::io::Result<()> {
+    write!(
         stderr,
-        "{display_id}: Effective Priority {ep} (via {blocked})",
-        ep = r.effective_priority,
-        blocked = r.blocked_display_id,
-    );
+        "{selected_id}: Effective Priority {} via {}: ",
+        rationale.effective_priority, rationale.contributor_display_id,
+    )?;
+    sanitize::write_sanitized_line(stderr, rationale.contributor_title.as_bytes())?;
+    stderr.write_all(b"\n")
 }
 
 #[cfg(test)]
@@ -146,9 +133,7 @@ mod tests {
     use rusqlite::Connection;
     use std::path::Path;
 
-    /// Seed an accepted Ticket whose title is its `id`, so a rendered
-    /// `<display-id>: <title>` line reads `<display>: <id>`. Use
-    /// [`seed_ticket_titled`] when the title itself is under assertion.
+    /// Use the internal ID as the title.
     fn seed_ticket(conn: &Connection, id: &str, display: &str, priority: &str, created_seq: i64) {
         insert_fixture_item(
             conn,
@@ -164,8 +149,6 @@ mod tests {
         .unwrap();
     }
 
-    /// [`seed_ticket`] with an explicit title distinct from `id`/`display`,
-    /// for tests asserting the rendered title rather than only the Display ID.
     fn seed_ticket_titled(
         conn: &Connection,
         id: &str,
@@ -192,15 +175,11 @@ mod tests {
         crate::commands::testing::expect_git(h, store);
     }
 
-    /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (`tk next: <body>`). A success passes its `Exit` through; the
-    /// rationale line `run` writes to stderr on success is preserved.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         run_rendered_with(h, Styler::plain(), args)
     }
 
-    /// [`run_rendered`] with an explicit `Styler` so the colour-output test
-    /// can exercise `Styler::always()`.
+    /// Render errors with the same `tk next` prefix as the CLI.
     fn run_rendered_with(h: &mut Harness<'_>, styler: Styler, args: Args) -> Exit {
         let mut deps = h.deps_with(styler);
         match run(&mut deps, args) {
@@ -308,7 +287,7 @@ mod tests {
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
             seed_ticket(&conn, "blocker", "tk-1", "P3", 1);
-            seed_ticket(&conn, "blocked-high", "tk-2", "P0", 2);
+            seed_ticket_titled(&conn, "blocked-high", "tk-2", "Ship\nnow\x1b[31m", "P0", 2);
             insert_dependency(&conn, "blocker", "blocked-high").unwrap();
             seed_ticket(&conn, "ready", "tk-3", "P1", 3);
             drop(conn);
@@ -326,10 +305,10 @@ mod tests {
             assert_eq!(code, Exit::Ok);
             let stdout = String::from_utf8(h.stdout).unwrap();
             let stderr = String::from_utf8(h.stderr).unwrap();
-            assert_eq!(stdout.trim(), expected);
-            assert!(
-                stderr.contains("tk-1: Effective Priority P0 (via tk-2)"),
-                "stderr={stderr:?}"
+            assert_eq!(stdout, format!("{expected}\n"));
+            assert_eq!(
+                stderr,
+                "tk-1: Effective Priority P0 via tk-2: Ship now\\x1b[31m\n"
             );
         }
     }
@@ -358,11 +337,6 @@ mod tests {
         }
     }
 
-    /// The guard that matters: under a colour-forcing `Styler`, `-q` must stay
-    /// the bare Display ID line ADR-0015's tk-171 amendment fixes as unstyled
-    /// — no SGR escape — while the default line does style its ID. A
-    /// `Styler::plain()` assertion alone would be trivially true and would
-    /// not catch `-q` routing through the Styler (see `render_selection`).
     #[test]
     fn quiet_bypasses_the_styler_even_when_colour_is_forced() {
         for styler in [Styler::plain(), Styler::always()] {
@@ -392,8 +366,6 @@ mod tests {
         }
     }
 
-    /// A title carrying a control byte is sanitized at the output boundary
-    /// (`sanitize::write_sanitized_line`), matching `tk list` / `tk show`.
     #[test]
     fn default_sanitizes_a_title_control_byte() {
         let store = TmpStore::new("repo");
@@ -498,7 +470,7 @@ mod tests {
             let (exit, stderr) =
                 run_with_failing_stdout(&store, &cwd_path, std::io::ErrorKind::StorageFull, quiet);
             assert_eq!(exit, Exit::Failure, "quiet={quiet}");
-            let rationale = "tk-1: Effective Priority P0 (via tk-2)";
+            let rationale = "tk-1: Effective Priority P0 via tk-2: The P0";
             let diagnostic = "tk next: failed to write output";
             let rationale_offset = stderr
                 .find(rationale)
@@ -533,7 +505,7 @@ mod tests {
                 run_with_failing_stdout(&store, &cwd_path, std::io::ErrorKind::BrokenPipe, quiet);
             assert_eq!(exit, Exit::Ok, "quiet={quiet}");
             assert!(
-                stderr.contains("tk-1: Effective Priority P0 (via tk-2)"),
+                stderr.contains("tk-1: Effective Priority P0 via tk-2: The P0"),
                 "quiet={quiet}, stderr={stderr:?}"
             );
         }
