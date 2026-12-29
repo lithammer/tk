@@ -382,7 +382,7 @@ fn render_log_row<W: Write + ?Sized>(stdout: &mut W, row: &LogListRow, styler: S
         stdout,
         "{} {} {} {} {}",
         row.sequence,
-        styler.wrap(palette::mutation_state_style(row.state), row.state.text()),
+        styler.wrap(palette::mutation_state_entry(row.state), row.state.text()),
         row.mutation_type,
         style_log_target(styler, row.item_class, row.target_display_id.as_deref()),
         row.created_at.strftime("%Y-%m-%dT%H:%M:%S.%3fZ")
@@ -410,7 +410,7 @@ fn render_log_detail<W: Write + ?Sized>(stdout: &mut W, detail: &LogDetailRow, s
         "Mutation {}  [{}]",
         detail.sequence,
         styler.wrap(
-            palette::mutation_state_style(detail.state),
+            palette::mutation_state_entry(detail.state),
             detail.state.text()
         )
     );
@@ -466,8 +466,8 @@ fn style_log_target(
     display_id: Option<&str>,
 ) -> Styled<'_> {
     match display_id {
-        Some(id) => styler.wrap(palette::id_style(item_class), id),
-        None => styler.wrap(anstyle::Style::new(), "<unknown>"),
+        Some(id) => styler.wrap(palette::id_entry(item_class), id),
+        None => Styled::plain("<unknown>"),
     }
 }
 

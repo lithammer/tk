@@ -138,9 +138,9 @@ fn render_scope_hint<W: Write + ?Sized>(
     writeln!(
         stdout,
         "{} {} {}",
-        styler.wrap(palette::HEADER, "Scope:"),
-        styler.wrap(palette::id_style(scope.item_class), &scope.display_id),
-        styler.wrap(palette::SEPARATOR, scope::extent(scope.item_class)),
+        styler.wrap(palette::Header, "Scope:"),
+        styler.wrap(palette::id_entry(scope.item_class), &scope.display_id),
+        styler.wrap(palette::Separator, scope::extent(scope.item_class)),
     )
 }
 
@@ -170,11 +170,11 @@ fn render_sync_banner<W: Write + ?Sized>(
     writeln!(
         stdout,
         "{} Mutation {} {} on {} {}",
-        styler.wrap(palette::HEADER, "Sync:"),
+        styler.wrap(palette::Header, "Sync:"),
         head.sequence,
-        styler.wrap(palette::mutation_state_style(head.state), head.state.text()),
-        styler.wrap(palette::id_style(head.item_class), &head.target_display_id),
-        styler.wrap(palette::SEPARATOR, &sync_log),
+        styler.wrap(palette::mutation_state_entry(head.state), head.state.text()),
+        styler.wrap(palette::id_entry(head.item_class), &head.target_display_id),
+        styler.wrap(palette::Separator, &sync_log),
     )
 }
 
@@ -258,7 +258,7 @@ fn render_unresolved_counts<W: Write + ?Sized>(
         .map(|(count, state)| {
             format!(
                 "{count} {}",
-                styler.wrap(palette::mutation_state_style(state), state.text())
+                styler.wrap(palette::mutation_state_entry(state), state.text())
             )
         })
         .collect();
@@ -925,12 +925,12 @@ mod tests {
             .unwrap_or_else(|| panic!("no row for tk-1 in {stdout:?}"));
         assert!(
             line.starts_with("\u{1b}[2m"),
-            "row should open the BLOCKED_ROW dim span: {line:?}"
+            "row should open the BlockedRow dim span: {line:?}"
         );
         assert!(
             line.contains("\u{1b}[91m\u{2691}\u{1b}[39m"),
             "failed marker should open bright-red and close with 39; a dim-family \
-             close would release BLOCKED_ROW mid-row: {line:?}"
+             close would release BlockedRow mid-row: {line:?}"
         );
         assert!(
             line.contains("\u{1b}[90m~\u{1b}[39m"),
@@ -940,7 +940,7 @@ mod tests {
             line.matches("\u{1b}[22m").count(),
             1,
             "a second SGR 22 means an inner span closes in the dim family and \
-             releases BLOCKED_ROW before the row ends: {line:?}"
+             releases BlockedRow before the row ends: {line:?}"
         );
         assert!(
             line.ends_with("\x1b[22m"),

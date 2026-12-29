@@ -118,14 +118,15 @@ pub(crate) fn render(
         for ticket in members {
             write!(out, "  ")?;
             let blocked = ticket.status != ItemStatus::Done && !ticket.blockers.is_empty();
-            if blocked {
-                write!(out, "{}", styler.open(palette::BLOCKED_ROW))?;
+            let dim = blocked.then(|| styler.delimiters(palette::BlockedRow));
+            if let Some((open, _)) = dim {
+                write!(out, "{open}")?;
             }
             write!(
                 out,
                 "{} {}",
-                styler.wrap(palette::status_style(ticket.status), ticket.status.glyph()),
-                styler.wrap(palette::ID_TICKET, &ticket.display_id)
+                styler.wrap(palette::status_entry(ticket.status), ticket.status.glyph()),
+                styler.wrap(palette::IdTicket, &ticket.display_id)
             )?;
             item_row::render_ticket_badges(
                 out,
@@ -137,12 +138,12 @@ pub(crate) fn render(
             item_row::render_title(out, &ticket.title, ticket.has_pending_promotion)?;
             if ticket.status != ItemStatus::Done {
                 if let Some(badge) = item_row::selection_badge(Some(ticket.selection)) {
-                    write!(out, " {}", styler.wrap(palette::SELECTION_BADGE, badge))?;
+                    write!(out, " {}", styler.wrap(palette::SelectionBadge, badge))?;
                 }
                 render_blockers(out, &ticket.blockers)?;
             }
-            if blocked {
-                write!(out, "{}", styler.close(palette::BLOCKED_ROW))?;
+            if let Some((_, close)) = dim {
+                write!(out, "{close}")?;
             }
             writeln!(out)?;
         }
