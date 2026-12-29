@@ -260,7 +260,7 @@ fn run(store: &TmpStore, args: &[&str]) -> String {
     let mut harness = Harness::new(&cwd, store);
     expect_git(&harness, store);
     let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-    let exit = cli::run_argv(harness.deps(), &args).unwrap();
+    let exit = cli::run_argv(harness.deps(), &args);
     assert_eq!(exit, Exit::Ok, "{}", harness.err());
     harness.out()
 }

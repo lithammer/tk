@@ -9,7 +9,7 @@
 //! a handler in [`commands`]; clap takes care of `--help`, `-h`, `--version`,
 //! `-V`, and suggestion-style errors on typos.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use clap::{CommandFactory, Parser, Subcommand};
@@ -35,9 +35,7 @@ use crate::render::styler::SubStyler;
 ///   print a Store Backup notice on stderr (ADR-0048).
 /// - [`Exit::Usage`] (`2`) — a usage error (bad flags / arguments), including
 ///   clap's own parse failures.
-/// - [`Exit::Internal`] (`3`) — an unexpected error bubbled out of a handler as
-///   `io::Error` / `rusqlite::Error`; constructed only by `main`, never by a
-///   command.
+/// - [`Exit::Internal`] (`3`) — startup failed before dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     Ok,
@@ -112,20 +110,18 @@ impl CommandError {
         }
     }
 
-    /// Style only the `tk <command>:` prefix with the stderr policy.
-    /// The body (including newlines) and subprocess tail pass through unchanged.
+    /// Style only the prefix. Pass the body and subprocess tail through unchanged.
+    /// Use an empty command for the bare `tk:` prefix on help and version write errors.
     pub fn render<W: Write + ?Sized>(&self, stderr: &mut W, command: &str, styler: SubStyler) {
         let (open, close) = styler.delimiters(palette::ErrorLabel);
-        match self {
-            Self::Failure { body, tail } => {
-                let _ = writeln!(stderr, "{open}tk {command}:{close} {body}");
-                if let Some(tail) = tail {
-                    let _ = stderr.write_all(tail);
-                }
-            }
-            Self::Usage { body } => {
-                let _ = writeln!(stderr, "{open}tk {command}:{close} {body}");
-            }
+        let space = if command.is_empty() { "" } else { " " };
+        let (body, tail) = match self {
+            Self::Failure { body, tail } => (body, tail.as_deref()),
+            Self::Usage { body } => (body, None),
+        };
+        let _ = writeln!(stderr, "{open}tk{space}{command}:{close} {body}");
+        if let Some(tail) = tail {
+            let _ = stderr.write_all(tail);
         }
     }
 }
@@ -140,6 +136,7 @@ impl CommandError {
 /// implementor, so commands can call `gen_range` etc. on `*deps.rng` once a
 /// caller imports the extension trait.
 pub struct Deps<'a> {
+    /// [`run_argv`] checks for write errors after the command returns.
     pub stdout: &'a mut dyn Write,
     pub stdout_is_terminal: bool,
     pub stderr: &'a mut dyn Write,
@@ -268,165 +265,143 @@ enum Command {
     Detach(commands::detach::Args),
 }
 
-/// Entrypoint that the binary's `main.rs` and the scenario harness share.
-///
-/// `argv` is the post-`tk` argument vector. Returns the process [`Exit`] status.
-pub fn run_argv(mut deps: Deps<'_>, argv: &[String]) -> std::io::Result<Exit> {
-    // `try_parse_from` expects argv[0] to be the binary name; prepend it.
-    let full_argv: Vec<&str> = std::iter::once("tk")
-        .chain(argv.iter().map(String::as_str))
-        .collect();
-    let cli = match Cli::try_parse_from(full_argv) {
-        Ok(cli) => cli,
-        Err(err) => return Ok(render_clap_error(deps, &err)),
+/// Pass `argv` without the leading `tk`. Report command errors before stdout
+/// errors. A broken pipe preserves the command's status. Other write or flush
+/// errors turn [`Exit::Ok`] into [`Exit::Failure`].
+#[must_use]
+pub fn run_argv(deps: Deps<'_>, argv: &[String]) -> Exit {
+    let argv = std::iter::once("tk").chain(argv.iter().map(String::as_str));
+    let Deps {
+        stdout,
+        stderr,
+        stdin,
+        rng,
+        ..
+    } = deps;
+    let mut stdout = CommandOutput {
+        inner: stdout,
+        state: OutputState::Untouched,
     };
-    match cli.command {
-        Command::Add(args) => {
-            let result = commands::add::run(&mut deps, args);
-            Ok(finish(&mut deps, "add", result))
-        }
-        Command::Accept(args) => {
-            let result = commands::accept::run(&mut deps, args);
-            Ok(finish(&mut deps, "accept", result))
-        }
-        Command::Park(args) => {
-            let result = commands::park::run(&mut deps, args);
-            Ok(finish(&mut deps, "park", result))
-        }
-        Command::Unpark(args) => {
-            let result = commands::unpark::run(&mut deps, args);
-            Ok(finish(&mut deps, "unpark", result))
-        }
-        Command::Init(args) => {
-            let result = commands::init::run(&mut deps, args);
-            Ok(finish(&mut deps, "init", result))
-        }
-        Command::List(args) => {
-            let result = commands::list::run(&mut deps, args);
-            Ok(finish(&mut deps, "list", result))
-        }
-        Command::Next(args) => {
-            let result = commands::next::run(&mut deps, args);
-            Ok(finish(&mut deps, "next", result))
-        }
-        Command::Plan(args) => {
-            let result = commands::plan::run(&mut deps, args);
-            Ok(finish(&mut deps, "plan", result))
-        }
-        Command::Show(args) => {
-            let result = commands::show::run(&mut deps, args);
-            Ok(finish(&mut deps, "show", result))
-        }
-        Command::Search(args) => {
-            let result = commands::search::run(&mut deps, args);
-            Ok(finish(&mut deps, "search", result))
-        }
-        Command::Grep(args) => {
-            let result = commands::grep::run(&mut deps, args);
-            Ok(finish(&mut deps, "grep", result))
-        }
-        Command::Update(args) => {
-            let result = commands::update::run(&mut deps, args);
-            Ok(finish(&mut deps, "update", result))
-        }
-        Command::Start(args) => {
-            let result = commands::start::run(&mut deps, args);
-            Ok(finish(&mut deps, "start", result))
-        }
-        Command::Stop(args) => {
-            let result = commands::stop::run(&mut deps, args);
-            Ok(finish(&mut deps, "stop", result))
-        }
-        Command::Done(args) => {
-            let result = commands::done::run(&mut deps, args);
-            Ok(finish(&mut deps, "done", result))
-        }
-        Command::Block(args) => {
-            let result = commands::block::run(&mut deps, args);
-            Ok(finish(&mut deps, "block", result))
-        }
-        Command::Unblock(args) => {
-            let result = commands::unblock::run(&mut deps, args);
-            Ok(finish(&mut deps, "unblock", result))
-        }
-        Command::Prime(args) => {
-            let result = commands::prime::run(&mut deps, args);
-            Ok(finish(&mut deps, "prime", result))
-        }
-        Command::Manpage(args) => {
-            let result = commands::manpage::run(&mut deps, args);
-            Ok(finish(&mut deps, "manpage", result))
-        }
-        Command::SelfUpdate(args) => {
-            let result = commands::self_update::run(&mut deps, args);
-            Ok(finish(&mut deps, "self-update", result))
-        }
-        Command::Remote(args) => {
-            let result = commands::remote::run(&mut deps, args);
-            Ok(finish(&mut deps, "remote", result))
-        }
-        Command::Sync(args) => {
-            let (command, result) = match commands::sync::run(&mut deps, args) {
-                Ok(exit) => ("sync", Ok(exit)),
-                Err(err) => (err.command, Err(err.error)),
-            };
-            Ok(finish(&mut deps, command, result))
-        }
-        Command::Promote(args) => {
-            let result = commands::promote::run(&mut deps, args);
-            Ok(finish(&mut deps, "promote", result))
-        }
-        Command::Adopt(args) => {
-            let result = commands::adopt::run(&mut deps, args);
-            Ok(finish(&mut deps, "adopt", result))
-        }
-        Command::Detach(args) => {
-            let result = commands::detach::run(&mut deps, args);
-            Ok(finish(&mut deps, "detach", result))
-        }
-    }
-}
-
-fn finish(deps: &mut Deps<'_>, command: &str, result: Result<Exit, CommandError>) -> Exit {
-    match result {
+    let mut command_deps = Deps {
+        stdout: &mut stdout,
+        stderr,
+        stdin,
+        rng,
+        ..deps
+    };
+    let (command, result) = match Cli::try_parse_from(argv) {
+        Ok(cli) => dispatch(&mut command_deps, cli.command),
+        Err(err) => ("", Ok(render_clap_error(command_deps, &err))),
+    };
+    let styler = deps.styler.for_stderr();
+    let exit = match result {
         Ok(exit) => exit,
         Err(err) => {
-            err.render(deps.stderr, command, deps.styler.for_stderr());
+            err.render(stderr, command, styler);
             err.exit()
+        }
+    };
+    if let Err(err) = stdout.finish()
+        && err.kind() != io::ErrorKind::BrokenPipe
+    {
+        CommandError::failure(format!("failed to write output\n{err}"))
+            .render(stderr, command, styler);
+        if exit == Exit::Ok {
+            return Exit::Failure;
+        }
+    }
+    exit
+}
+
+fn dispatch(deps: &mut Deps<'_>, command: Command) -> (&'static str, Result<Exit, CommandError>) {
+    match command {
+        Command::Add(args) => ("add", commands::add::run(deps, args)),
+        Command::Accept(args) => ("accept", commands::accept::run(deps, args)),
+        Command::Park(args) => ("park", commands::park::run(deps, args)),
+        Command::Unpark(args) => ("unpark", commands::unpark::run(deps, args)),
+        Command::Init(args) => ("init", commands::init::run(deps, args)),
+        Command::List(args) => ("list", commands::list::run(deps, args)),
+        Command::Next(args) => ("next", commands::next::run(deps, args)),
+        Command::Plan(args) => ("plan", commands::plan::run(deps, args)),
+        Command::Show(args) => ("show", commands::show::run(deps, args)),
+        Command::Search(args) => ("search", commands::search::run(deps, args)),
+        Command::Grep(args) => ("grep", commands::grep::run(deps, args)),
+        Command::Update(args) => ("update", commands::update::run(deps, args)),
+        Command::Start(args) => ("start", commands::start::run(deps, args)),
+        Command::Stop(args) => ("stop", commands::stop::run(deps, args)),
+        Command::Done(args) => ("done", commands::done::run(deps, args)),
+        Command::Block(args) => ("block", commands::block::run(deps, args)),
+        Command::Unblock(args) => ("unblock", commands::unblock::run(deps, args)),
+        Command::Prime(args) => ("prime", commands::prime::run(deps, args)),
+        Command::Manpage(args) => ("manpage", commands::manpage::run(deps, args)),
+        Command::SelfUpdate(args) => ("self-update", commands::self_update::run(deps, args)),
+        Command::Remote(args) => ("remote", commands::remote::run(deps, args)),
+        Command::Sync(args) => commands::sync::run(deps, args),
+        Command::Promote(args) => ("promote", commands::promote::run(deps, args)),
+        Command::Adopt(args) => ("adopt", commands::adopt::run(deps, args)),
+        Command::Detach(args) => ("detach", commands::detach::run(deps, args)),
+    }
+}
+
+/// Let callers retry [`io::ErrorKind::Interrupted`]. Keep the first other
+/// error for the diagnostic. Later writes return its kind without touching stdout.
+struct CommandOutput<'a> {
+    inner: &'a mut dyn Write,
+    state: OutputState,
+}
+
+enum OutputState {
+    Untouched,
+    Written,
+    Failed(io::Error),
+}
+
+impl Write for CommandOutput<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let OutputState::Failed(err) = &self.state {
+            return Err(err.kind().into());
+        }
+        let err = match self.inner.write(buf) {
+            Ok(0) if !buf.is_empty() => io::ErrorKind::WriteZero.into(),
+            Ok(n) if n > 0 => {
+                self.state = OutputState::Written;
+                return Ok(n);
+            }
+            Err(err) if err.kind() != io::ErrorKind::Interrupted => err,
+            result => return result,
+        };
+        let kind = err.kind();
+        self.state = OutputState::Failed(err);
+        Err(kind.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl CommandOutput<'_> {
+    fn finish(self) -> io::Result<()> {
+        match self.state {
+            OutputState::Untouched => Ok(()),
+            OutputState::Written => self.inner.flush(),
+            OutputState::Failed(err) => Err(err),
         }
     }
 }
 
-/// Treat a closed stdout pipe as success because readers such as `head`
-/// can stop after receiving the output they need.
-pub fn write_error(err: &std::io::Error) -> Result<Exit, CommandError> {
-    if err.kind() == std::io::ErrorKind::BrokenPipe {
-        Ok(Exit::Ok)
-    } else {
-        Err(CommandError::failure(format!(
-            "failed to write output\n{err}"
-        )))
-    }
-}
-
-/// Route `clap::Error` through `Deps` writers so command-handler tests can
-/// capture --help / --version output, then map clap's exit code into our
-/// process exit:
-/// - `DisplayHelp` / `DisplayVersion`: success (exit 0), rendered to stdout.
-/// - any other error (unknown flag, missing subcommand, …): exit 2,
-///   rendered to stderr.
+/// Clap reports help and version requests through its error path.
 fn render_clap_error(deps: Deps<'_>, err: &clap::Error) -> Exit {
     use clap::error::ErrorKind;
     let Deps { stdout, stderr, .. } = deps;
-    let rendered = err.render();
-    let bytes = rendered.to_string();
+    let message = err.render().to_string();
     match err.kind() {
         ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
-            let _ = stdout.write_all(bytes.as_bytes());
+            let _ = stdout.write_all(message.as_bytes());
             Exit::Ok
         }
         _ => {
-            let _ = stderr.write_all(bytes.as_bytes());
+            let _ = stderr.write_all(message.as_bytes());
             Exit::Usage
         }
     }
@@ -440,6 +415,83 @@ mod tests {
     use crate::store::testing::TmpStore;
 
     #[test]
+    fn flush_failure_only_affects_commands_that_wrote_output() {
+        struct FlushFails;
+
+        impl Write for FlushFails {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+        }
+
+        let store = TmpStore::new("repo");
+        let cwd = cwd();
+        for initialized in [false, true] {
+            if initialized {
+                seed_store(&store);
+            }
+            let mut h = Harness::new(&cwd, &store);
+            expect_git(&h, &store);
+            let mut deps = h.deps();
+            let mut stdout = FlushFails;
+            deps.stdout = &mut stdout;
+            let exit = run_argv(deps, &["prime".into()]);
+            if initialized {
+                assert_eq!(exit, Exit::Failure);
+                assert!(h.err().contains("tk prime: failed to write output"));
+            } else {
+                assert_eq!(exit, Exit::Ok);
+                assert_eq!(h.err(), "");
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_write_can_retry_but_the_first_failure_is_preserved() {
+        struct ShortWriter(std::array::IntoIter<io::Result<usize>, 3>);
+
+        impl Write for ShortWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.next().unwrap_or(Ok(buf.len()))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for (last_write, kind) in [
+            (Ok(0), io::ErrorKind::WriteZero),
+            (
+                Err(io::Error::other("quota exceeded")),
+                io::ErrorKind::Other,
+            ),
+        ] {
+            let writes = [Err(io::ErrorKind::Interrupted.into()), Ok(1), last_write];
+            let mut output = CommandOutput {
+                inner: &mut ShortWriter(writes.into_iter()),
+                state: OutputState::Untouched,
+            };
+            assert_eq!(
+                output.write(b"ab").unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
+            assert_eq!(output.write(b"ab").unwrap(), 1);
+            assert_eq!(output.write(b"b").unwrap_err().kind(), kind);
+            assert_eq!(output.write(b"x").unwrap_err().kind(), kind);
+            let failure = output.finish().unwrap_err();
+            assert_eq!(failure.kind(), kind);
+            if kind == io::ErrorKind::Other {
+                assert_eq!(failure.to_string(), "quota exceeded");
+            }
+        }
+    }
+
+    #[test]
     fn failure_prefix_uses_stderr_color_choice() {
         for stdout in [ColorChoice::Always, ColorChoice::Never] {
             for stderr in [ColorChoice::Always, ColorChoice::Never] {
@@ -450,7 +502,7 @@ mod tests {
                 expect_git(&h, &store);
                 let args = ["sync", "log", "7"].map(str::to_owned);
 
-                let exit = run_argv(h.deps_with(Styler { stdout, stderr }), &args).unwrap();
+                let exit = run_argv(h.deps_with(Styler { stdout, stderr }), &args);
 
                 assert_eq!(exit, Exit::Failure);
                 assert_eq!(h.stdout, [] as [u8; 0]);
@@ -474,7 +526,7 @@ mod tests {
         let mut h = Harness::new(&cwd, &store);
         let args = ["grep", ""].map(str::to_owned);
 
-        let exit = run_argv(h.deps_with(Styler::always()), &args).unwrap();
+        let exit = run_argv(h.deps_with(Styler::always()), &args);
 
         assert_eq!(exit, Exit::Usage);
         assert_eq!(h.stdout, [] as [u8; 0]);
@@ -509,7 +561,7 @@ mod tests {
         expect_git(&h, &store);
         let args = ["grep", "missing"].map(str::to_owned);
 
-        let exit = run_argv(h.deps_with(Styler::always()), &args).unwrap();
+        let exit = run_argv(h.deps_with(Styler::always()), &args);
 
         assert_eq!(exit, Exit::NoMatch);
         assert_eq!(h.stdout, [] as [u8; 0]);
@@ -523,7 +575,7 @@ mod tests {
         let mut h = Harness::new(&cwd, &store);
         let args = ["--unknown".to_owned()];
 
-        let exit = run_argv(h.deps_with(Styler::always()), &args).unwrap();
+        let exit = run_argv(h.deps_with(Styler::always()), &args);
 
         assert_eq!(exit, Exit::Usage);
         assert_eq!(h.stdout, [] as [u8; 0]);

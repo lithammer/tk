@@ -664,22 +664,16 @@ tk search <QUERY>
 .PP
 Find Tickets and Epics by a title substring
 .PP
-Find Tickets and Epics whose title contains
-.I QUERY
-as a case-insensitive literal substring.
-.PP
-Search covers the whole Repository Store and every Item Status, including
-done; it ignores Scope and is never narrowed by TK_SCOPE. It matches title
-text only: exact Display ID or Alias lookup is
+Search checks titles across the whole Repository Store, including done
+Items, regardless of Scope. For an exact Display ID or Alias, use
 .BR tk\ show .
 Matches appear in creation order as a flat list, without List Tree nesting.
 .PP
-.I QUERY
-is a single required positional matched literally, so
+Search treats
 .B %
 and
 .B _
-carry no special meaning. Use
+as literal characters. Use
 .B \-\-
 to search a query that begins with a dash (\fBtk search \-\- \-v\fR).
 .PP
@@ -720,7 +714,7 @@ Mutations: ~ pending
 Print help
 .TP
 <\fIQUERY\fR>
-Title substring to search for (case\-insensitive, matched literally)
+Literal title substring. Search ignores case for ASCII letters only
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SS "tk grep"
@@ -1764,13 +1758,30 @@ Display ID or Alias of the Backend Item to detach
 Success.
 .TP
 .B 1
-Logical failure, such as missing Repository Store or invalid message input.
+Command failed, or
+.B tk grep
+found no match.
 .TP
 .B 2
 Usage error.
 .TP
 .B 3
-Unexpected internal error.
+Startup failed before the command ran.
+.PP
+If the reader closes a pipe, tk keeps the command's exit status.
+For example,
+.B tk grep \-c
+still exits 1 when nothing matches.
+For other write errors on standard output, tk prints a diagnostic on
+standard error. It changes exit status 0 to 1 and leaves other statuses alone.
+.PP
+A write error does not undo changes.
+If
+.B tk add
+cannot print the new Ticket's ID, check for the Ticket before retrying.
+Run
+.B tk search
+with part of the title, keeping the original capitalization.
 .SH ENVIRONMENT
 .TP
 .BR VISUAL ", " EDITOR

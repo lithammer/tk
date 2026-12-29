@@ -1,12 +1,7 @@
 //! `tk grep` content-search scan (ADR-0026).
 //!
-//! Unlike `tk search`, grep does no SQL-side content filter: it matches a
-//! regular expression per line in Rust and must materialise each matched
-//! body anyway to build `grep -C`-style context. So the store streams every
-//! Item's current state in creation order, one row at a time, and the command
-//! renders each match straight to stdout — peak memory is one Item regardless
-//! of store size. Matching in SQL would buy nothing and require the rusqlite
-//! `functions` feature; streaming keeps `tk grep PATTERN | head` cheap.
+//! Grep needs individual lines for regex matching and context. Stream Items
+//! so the command can stop on a match or a write error without reading the rest.
 
 use std::ops::ControlFlow;
 
@@ -39,26 +34,11 @@ pub struct GrepItem {
     pub updated_at: Timestamp,
 }
 
-/// Failure from [`scan`]. Splits a Repository Store read fault from a visitor
-/// write fault so the command renders the right diagnostic: a `Sql` error is a
-/// storage failure, a `Write` error is a broken stdout (e.g. `| head`).
-#[derive(Debug)]
-pub enum ScanError {
-    Sql(rusqlite::Error),
-    Write(std::io::Error),
-}
-
-/// Whole-store scan in creation order: every Item, every Item Status. `visit`
-/// is called once per row as it streams from SQLite (`rows.next()` steps
-/// lazily), so only one [`GrepItem`] is live at a time. A visitor write error
-/// stops the scan and surfaces as [`ScanError::Write`].
-///
-/// The visitor returns [`ControlFlow`] so a caller can stop the scan early —
-/// `tk grep -q` breaks on the first match (the streaming design supports the
-/// early-exit directly, ADR-0026). [`ControlFlow::Continue`] reads the next row.
-pub fn scan<F>(store: &Store, mut visit: F) -> Result<(), ScanError>
+/// Visit Items of every status in creation order. [`ControlFlow::Break`]
+/// stops the scan before it decodes the next Item.
+pub fn scan<F>(store: &Store, mut visit: F) -> rusqlite::Result<()>
 where
-    F: FnMut(GrepItem) -> std::io::Result<ControlFlow<()>>,
+    F: FnMut(GrepItem) -> ControlFlow<()>,
 {
     const SCAN_SQL: &str = concat!(
         "\
@@ -70,11 +50,11 @@ select display_value, item_class, ticket_kind, priority, title, body, status, \
  order by created_seq asc"
     );
 
-    let mut stmt = store.conn().prepare(SCAN_SQL).map_err(ScanError::Sql)?;
-    let mut rows = stmt.query([]).map_err(ScanError::Sql)?;
-    while let Some(row) = rows.next().map_err(ScanError::Sql)? {
-        let item = item_from_row(row).map_err(ScanError::Sql)?;
-        if visit(item).map_err(ScanError::Write)?.is_break() {
+    let mut stmt = store.conn().prepare(SCAN_SQL)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let item = item_from_row(row)?;
+        if visit(item).is_break() {
             break;
         }
     }
@@ -136,7 +116,7 @@ mod tests {
         let mut seen = Vec::new();
         scan(&store, |item| {
             seen.push(item.display_id);
-            Ok(ControlFlow::Continue(()))
+            ControlFlow::Continue(())
         })
         .unwrap();
         assert_eq!(seen, ["tk-1", "tk-2", "tk-3"]);
@@ -153,7 +133,7 @@ mod tests {
         let mut seen = Vec::new();
         scan(&store, |item| {
             seen.push(item.display_id);
-            Ok(ControlFlow::Break(()))
+            ControlFlow::Break(())
         })
         .unwrap();
         assert_eq!(seen, ["tk-1"]);

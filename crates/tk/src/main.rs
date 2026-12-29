@@ -1,8 +1,4 @@
 //! `tk` binary entrypoint.
-//!
-//! Thin process shim: builds the real `Deps`, dispatches to `cli::run_argv`,
-//! and maps an unexpected `Err` to exit code 3. Command logic lives under
-//! [`tk::commands`].
 
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
@@ -23,10 +19,6 @@ fn main() -> ExitCode {
     let cwd = match std::env::current_dir() {
         Ok(p) => p,
         Err(err) => {
-            // A vanished cwd (e.g. `rmdir`'d under the shell) would otherwise
-            // manifest as a confusing `git rev-parse` failure downstream; the
-            // exit-3 path matches the internal-error class `cli::run_argv`
-            // reserves for unexpected I/O failure.
             let _ = io::Write::write_all(
                 &mut io::stderr().lock(),
                 format!("tk: failed to read current directory: {err}\n").as_bytes(),
@@ -38,13 +30,6 @@ fn main() -> ExitCode {
     let stdout_is_terminal = stdout.is_terminal();
     let styler = resolve_styler_from_env(stdout_is_terminal);
 
-    // Wrap the real streams in `anstream::AutoStream` so SGR escape
-    // codes the styler emits reach the terminal unmodified under
-    // `Always` and are stripped under `Never`. Clap renders its own
-    // help and errors via `StyledStr`'s `Display` impl, which is
-    // colour-unaware (see `cli::render_clap_error`); the wrap covers
-    // only output written through `deps.stdout` / `deps.stderr` by tk
-    // itself.
     let mut stdout = anstream::AutoStream::new(stdout.lock(), to_anstream(styler.stdout));
     let mut stderr = anstream::AutoStream::new(io::stderr().lock(), to_anstream(styler.stderr));
     let stdin_handle = io::stdin();
@@ -57,10 +42,6 @@ fn main() -> ExitCode {
     // treat that as fatal at startup rather than surfacing a confusing
     // partial-entropy state to commands.
     let mut rng: StdRng = StdRng::try_from_rng(&mut SysRng).unwrap_or_else(|err| {
-        // Fatal-startup path: the AutoStream stderr hasn't been built yet (the
-        // styler is constructed but `stderr` above captures the lock by move).
-        // Write straight to the raw stderr lock so the diagnostic is unaffected
-        // by policy.
         let _ = io::Write::write_all(
             &mut io::stderr().lock(),
             format!("tk: failed to seed RNG from OS entropy: {err}\n").as_bytes(),
@@ -83,22 +64,7 @@ fn main() -> ExitCode {
         styler,
     };
 
-    let exit = match cli::run_argv(deps, &argv) {
-        Ok(exit) => exit,
-        Err(err) => {
-            // Internal/unexpected error: surface the type as a last-resort
-            // diagnostic and exit 3. Command-side stderr already
-            // covers the curated error paths; this fallback only fires when a
-            // command bubbles an `io::Error` or `rusqlite::Error` that wasn't
-            // mapped.
-            let _ = std::io::Write::write_all(
-                &mut io::stderr().lock(),
-                format!("tk: internal error: {err}\n").as_bytes(),
-            );
-            cli::Exit::Internal
-        }
-    };
-    ExitCode::from(exit.code())
+    ExitCode::from(cli::run_argv(deps, &argv).code())
 }
 
 /// Translate tk's resolved [`ColorChoice`] into the `anstream`

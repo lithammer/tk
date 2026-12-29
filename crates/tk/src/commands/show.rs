@@ -36,7 +36,7 @@ use std::io::Write;
 
 use clap::Args as ClapArgs;
 
-use crate::cli::{self, CommandError, Deps, Exit};
+use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::blocker::EXTERNAL_PREFIX;
 use crate::commands::item_header::{self, Header};
 use crate::commands::{item_row, resolver};
@@ -57,9 +57,6 @@ pub struct Args {
     pub id: String,
 }
 
-/// Run `tk show <id>`. On failure returns the [`CommandError`] for the dispatch
-/// seam to frame as `tk show:`; on success returns the process
-/// [`Exit`].
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let store = resolver::open_for_command(deps)?;
 
@@ -77,11 +74,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     };
 
     let sub = deps.styler.for_stdout();
-    if let Err(err) = render(deps.stdout, &detail, sub) {
-        // A closed pager (`tk show | head`) is success; other write errors are
-        // a diagnosed failure (shared policy).
-        return cli::write_error(&err);
-    }
+    let _ = render(deps.stdout, &detail, sub);
     Ok(Exit::Ok)
 }
 
@@ -284,19 +277,15 @@ fn render_item_mutation<W: Write + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::FakeClock;
-    use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::commands::testing::{Harness, cwd, expect_git, run_with_failing_stdout, seed_store};
     use crate::domain::mutation_type::MutationType;
     use crate::domain::selection_state::SelectionState;
     use crate::domain::status::ItemStatus;
-    use crate::proc::{FakeRunner, RunOutput};
     use crate::render::Styler;
     use crate::store::repository::show::FormerBackendIdentity;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, TmpStore, insert_fixture_item, insert_fixture_mutation,
     };
-    use rand::SeedableRng;
-    use rand::rngs::StdRng;
 
     /// `ItemDetail` with every relationship empty and `mutations` supplied by
     /// the caller, for tests that vary only the Mutation section. Adding a
@@ -328,25 +317,6 @@ mod tests {
         }
     }
 
-    /// A stdout that fails every write with `BrokenPipe`, modelling a closed
-    /// pager (`tk show ID | head`).
-    struct BrokenPipe;
-    impl std::io::Write for BrokenPipe {
-        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "broken pipe",
-            ))
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Drive `run` and frame any returned error exactly as the dispatch seam
-    /// does (`tk show: <body>`), so a test asserts the framed bytes
-    /// the user sees. A success passes its `Exit` straight through, writing no
-    /// stderr.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         let mut deps = h.deps();
         match run(&mut deps, args) {
@@ -361,8 +331,6 @@ mod tests {
 
     #[test]
     fn broken_pipe_to_stdout_is_success() {
-        // `tk show ID | head` (reader quits early) is success, not Failure: the
-        // shared write-error policy maps a broken pipe to Exit::Ok.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -378,38 +346,9 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let cwd_path = cwd();
-        let runner = FakeRunner::new();
-        runner.expect(
-            &["git", "rev-parse"],
-            RunOutput {
-                exit_code: 0,
-                stdout: store.git_rev_parse_stdout(),
-                stderr: Vec::new(),
-            },
-        );
-        crate::store::testing::expect_pointer(&runner);
-        let clock = FakeClock::new(1_778_284_800_000);
-        let mut rng = StdRng::seed_from_u64(0);
-        let mut stdout = BrokenPipe;
-        let mut stderr: Vec<u8> = Vec::new();
-        let mut stdin = std::io::Cursor::new(Vec::new());
-        let mut deps = Deps {
-            data_root: Some(&store.data_root),
-            stdout: &mut stdout,
-            stdout_is_terminal: false,
-            stdin_is_terminal: || false,
-            stderr: &mut stderr,
-            stdin: &mut stdin,
-            runner: &runner,
-            clock: &clock,
-            rng: &mut rng,
-            cwd: &cwd_path,
-            styler: Styler::plain(),
-        };
-        let code = run(&mut deps, Args { id: "tk-1".into() })
-            .expect("a broken pipe is success, not an error");
-        assert_eq!(code, Exit::Ok, "a broken pipe is success, not failure");
+        let (exit, stderr) =
+            run_with_failing_stdout(&store, std::io::ErrorKind::BrokenPipe, &["show", "tk-1"]);
+        assert_eq!(exit, Exit::Ok);
         assert!(
             stderr.is_empty(),
             "broken pipe writes no diagnostic: {stderr:?}"

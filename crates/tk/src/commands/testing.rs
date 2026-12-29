@@ -15,7 +15,7 @@ use serde_json::json;
 
 pub(crate) use crate::store::testing::{seed_store, seed_store_at_version};
 
-use crate::cli::Deps;
+use crate::cli::{self, Deps, Exit};
 use crate::clock::FakeClock;
 use crate::domain::lifecycle::Lifecycle;
 use crate::domain::priority::Priority;
@@ -148,6 +148,34 @@ pub(crate) fn expect_git(h: &Harness<'_>, store: &TmpStore) {
         },
     );
     crate::store::testing::expect_pointer(&h.runner);
+}
+
+pub(crate) fn run_with_failing_stdout(
+    store: &TmpStore,
+    kind: std::io::ErrorKind,
+    args: &[&str],
+) -> (Exit, String) {
+    struct FailingWriter(std::io::ErrorKind);
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let path = cwd();
+    let mut h = Harness::new(&path, store);
+    expect_git(&h, store);
+    let mut stdout = FailingWriter(kind);
+    let mut deps = h.deps();
+    deps.stdout = &mut stdout;
+    let argv: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let exit = cli::run_argv(deps, &argv);
+    (exit, h.err())
 }
 
 /// Queue one exact GraphQL Pull request and its matching Issue response.

@@ -391,7 +391,7 @@ mod tests {
                 let mut grep_flags = Vec::new();
                 grep::scan(&store, |item| {
                     grep_flags.push(item.has_pending_promotion);
-                    Ok(std::ops::ControlFlow::Continue(()))
+                    std::ops::ControlFlow::Continue(())
                 })
                 .unwrap();
                 assert_eq!(grep_flags, [expected]);

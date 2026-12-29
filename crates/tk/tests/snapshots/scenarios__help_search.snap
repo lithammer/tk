@@ -7,7 +7,7 @@ Find Tickets and Epics by a title substring
 Usage: tk search <QUERY>
 
 Arguments:
-  <QUERY>  Title substring to search for (case-insensitive, matched literally)
+  <QUERY>  Literal title substring. Search ignores case for ASCII letters only
 
 Options:
   -h, --help  Print help

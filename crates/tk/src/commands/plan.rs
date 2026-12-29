@@ -7,7 +7,7 @@ use std::io::Write;
 
 use clap::{Args as ClapArgs, Subcommand};
 
-use crate::cli::{self, CommandError, Deps, Exit};
+use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::{item_row, resolver};
 use crate::domain::status::ItemStatus;
 use crate::render::{palette, sanitize, styler::SubStyler};
@@ -44,26 +44,23 @@ pub enum Command {
 /// Execute a local Plan operation without opening a Backend Adapter.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
     let mut store = resolver::open_for_command(deps)?;
-    let result = match args.command {
+    match args.command {
         Some(Command::Add { ids }) => {
-            return edit(deps.stdout, &mut store, &ids, MembershipEdit::Add);
+            edit(deps.stdout, &mut store, &ids, MembershipEdit::Add)?;
         }
         Some(Command::Remove { ids }) => {
-            return edit(deps.stdout, &mut store, &ids, MembershipEdit::Remove);
+            edit(deps.stdout, &mut store, &ids, MembershipEdit::Remove)?;
         }
         Some(Command::Clear) => {
             let count = plan::clear(&mut store).map_err(plan_error)?;
-            writeln!(deps.stdout, "Cleared Plan ({count} removed)")
+            let _ = writeln!(deps.stdout, "Cleared Plan ({count} removed)");
         }
         None => {
             let tickets = plan::read(&store).map_err(plan_error)?;
-            render(deps.stdout, &tickets, deps.styler.for_stdout())
+            let _ = render(deps.stdout, &tickets, deps.styler.for_stdout());
         }
-    };
-    match result {
-        Ok(()) => Ok(Exit::Ok),
-        Err(err) => cli::write_error(&err),
     }
+    Ok(Exit::Ok)
 }
 
 fn edit(
@@ -71,7 +68,7 @@ fn edit(
     store: &mut crate::store::repository::Store,
     ids: &[String],
     edit: MembershipEdit,
-) -> Result<Exit, CommandError> {
+) -> Result<(), CommandError> {
     let results = plan::edit_membership(store, ids, edit).map_err(plan_error)?;
     for result in results {
         let label = match (edit, result.changed) {
@@ -80,11 +77,11 @@ fn edit(
             (MembershipEdit::Remove, true) => "Removed from Plan",
             (MembershipEdit::Remove, false) => "Not in Plan",
         };
-        if let Err(err) = writeln!(out, "{label}: {}", result.display_id) {
-            return cli::write_error(&err);
+        if writeln!(out, "{label}: {}", result.display_id).is_err() {
+            break;
         }
     }
-    Ok(Exit::Ok)
+    Ok(())
 }
 
 /// Preserve the Repository Store busy diagnostic for every Plan operation.

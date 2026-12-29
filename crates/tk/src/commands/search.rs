@@ -1,18 +1,16 @@
 //! `tk search` — find Tickets and Epics by a title substring (ADR-0026).
 //!
-//! A flat, whole-store lookup: every item whose title contains the query as a
-//! case-insensitive literal substring, across every Item Status. Unlike
-//! `tk list` it applies no view, Origin, class, or Scope filter and never
-//! nests a List Tree — matches render flat, reusing the shared row + chrome
-//! renderer so search and list output can never drift.
+//! Search covers every Item Status and ignores Scope. SQLite's `lower()`
+//! folds only ASCII letters.
 
 use std::io::Write;
 
 use clap::Args as ClapArgs;
 
-use crate::cli::{self, CommandError, Deps, Exit};
+use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::item_row::{render_row, render_summary};
 use crate::commands::resolver;
+use crate::render::sanitize;
 use crate::render::styler::SubStyler;
 use crate::store::repository::list::ListRow;
 use crate::store::repository::search;
@@ -20,19 +18,13 @@ use crate::store::repository::search;
 /// Flags for `tk search`.
 #[derive(Debug, ClapArgs)]
 pub struct Args {
-    /// Title substring to search for (case-insensitive, matched literally).
+    /// Literal title substring. Search ignores case for ASCII letters only.
     #[arg(value_name = "QUERY")]
     pub query: String,
 }
 
-/// Run `tk search <query>`. On failure returns the [`CommandError`] for the
-/// dispatch seam to frame as `tk search:`.
 pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
-    // Reject only a truly empty query before any store work: `instr` against the
-    // empty string matches every row and would dump the whole store. A
-    // whitespace query is a valid (if unusual) literal substring — `grep`/
-    // `ripgrep` match it — so it is not rejected (ADR-0026, amended). An empty
-    // query is a Failure, not a usage error (the frozen contract).
+    // An empty substring matches every title. Spaces are literal.
     if args.query.is_empty() {
         return Err(CommandError::failure("query must not be empty"));
     }
@@ -43,9 +35,7 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         search::search_rows(&store, &args.query).map_err(|err| resolver::storage_error(&err))?;
 
     let styler = deps.styler.for_stdout();
-    if let Err(err) = render(deps.stdout, &rows, &args.query, styler) {
-        return cli::write_error(&err);
-    }
+    let _ = render(deps.stdout, &rows, &args.query, styler);
     Ok(Exit::Ok)
 }
 
@@ -56,7 +46,9 @@ fn render<W: Write + ?Sized>(
     styler: SubStyler,
 ) -> std::io::Result<()> {
     if rows.is_empty() {
-        return writeln!(stdout, "No items match \"{query}\".");
+        stdout.write_all(b"No items match \"")?;
+        sanitize::write_sanitized_line(stdout, query.as_bytes())?;
+        return stdout.write_all(b"\".\n");
     }
 
     for row in rows {
@@ -77,9 +69,6 @@ mod tests {
         insert_fixture_item, insert_fixture_mutation,
     };
 
-    /// Drive `run` and frame any returned error as the dispatch seam does
-    /// (`tk search: <body>`). A success passes its `Exit` through,
-    /// writing no stderr.
     fn run_rendered(h: &mut Harness<'_>, args: Args) -> Exit {
         let mut deps = h.deps();
         match run(&mut deps, args) {
@@ -250,8 +239,7 @@ mod tests {
         seed_store(&store);
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
-        // No git expectation: a truly-empty query is rejected before discovery
-        // (ADR-0026, amended) — an empty `instr` substring matches every row.
+        // An empty query must fail before Git discovery.
         let code = run_rendered(
             &mut h,
             Args {
@@ -269,9 +257,6 @@ mod tests {
 
     #[test]
     fn whitespace_query_is_a_valid_substring() {
-        // ADR-0026 (amended): a whitespace query is a normal literal substring,
-        // not rejected as empty. The two-space query hits the double space in
-        // the title and skips the single-spaced one.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
