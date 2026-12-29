@@ -1249,7 +1249,9 @@ mod tests {
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
     use crate::domain::promotion_capability::PromotionCapabilities;
+    use crate::domain::selection_state::SelectionState;
     use crate::domain::ticket_kind::TicketKind;
     use crate::proc::RunOutput;
     use crate::promotion::plan::ItemRef;
@@ -1292,12 +1294,9 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Local epic",
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1564,7 +1563,7 @@ mod tests {
                 title: "Captured idea",
                 priority: None,
                 container_id: Some("e1"),
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq: 3,
                 ..FixtureItem::default()
             },
@@ -1700,7 +1699,7 @@ mod tests {
                 display: "tk-2",
                 title: "Child",
                 container_id: Some("t1"),
-                container_class: "ticket",
+                container_class: ItemClass::Ticket,
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -2170,7 +2169,7 @@ mod tests {
                 id: "backend",
                 display: "gh-9",
                 title: "Backend Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 2,
@@ -2235,7 +2234,7 @@ mod tests {
                 id: "backend",
                 display: "gh-9",
                 title: "Backend Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 2,
@@ -2506,7 +2505,7 @@ mod tests {
                 id: "landed",
                 display: "gh-2",
                 title: "Landed",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("2"),
                 created_seq: 1,
@@ -2751,7 +2750,7 @@ mod tests {
                 id: "t1",
                 display: "gh-7",
                 title: "Adopted",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("7"),
                 created_seq: 1,
@@ -3014,7 +3013,7 @@ mod tests {
                 id: "adopted",
                 display: "gh-42",
                 title: "Already tracked",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("42"),
                 created_seq: 1,
@@ -3062,7 +3061,7 @@ mod tests {
                 id: "adopted",
                 display: "gh-9",
                 title: "Adopted",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 1,

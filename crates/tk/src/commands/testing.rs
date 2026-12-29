@@ -18,12 +18,14 @@ pub(crate) use crate::store::testing::{seed_store, seed_store_at_version};
 use crate::cli::Deps;
 use crate::clock::FakeClock;
 use crate::domain::lifecycle::Lifecycle;
+use crate::domain::priority::Priority;
+use crate::domain::selection_state::SelectionState;
 use crate::proc::{FakeRunner, RunOutput};
 use crate::remote::github::fixtures::{
     PRIORITY_FIELD_ID, PullIssue, issue_fields_response, pull_item, pull_response,
 };
 use crate::render::Styler;
-use crate::store::testing::TmpStore;
+use crate::store::testing::{FixtureItem, TmpStore, insert_fixture_item};
 
 /// Fixed wall clock for timestamps asserted verbatim in command tests.
 pub(crate) const CLOCK_MS: i64 = 1_778_284_800_000;
@@ -32,6 +34,25 @@ pub(crate) const CLOCK_MS: i64 = 1_778_284_800_000;
 /// so the real directory only has to exist.
 pub(crate) fn cwd() -> PathBuf {
     std::env::current_dir().unwrap()
+}
+
+/// Seed one open Ticket with Display ID `tk-1`.
+pub(crate) fn store_with_ticket(selection: SelectionState, priority: Option<Priority>) -> TmpStore {
+    let store = TmpStore::new("repo");
+    insert_fixture_item(
+        &seed_store(&store),
+        FixtureItem {
+            id: "t1",
+            display: "tk-1",
+            title: "Subject",
+            priority,
+            selection_state: Some(selection),
+            created_seq: 1,
+            ..FixtureItem::default()
+        },
+    )
+    .unwrap();
+    store
 }
 
 /// Injected dependencies plus the buffers a test reads back.

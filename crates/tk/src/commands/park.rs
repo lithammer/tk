@@ -77,9 +77,10 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::commands::testing::{Harness, cwd, expect_git, seed_store, store_with_ticket};
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::store::testing::{FixtureItem, TmpStore, insert_fixture_item};
-    use rusqlite::Connection;
 
     /// Drive `run` and frame any returned error as the dispatch seam does
     /// (`tk park: <body>`), so a test asserts the framed bytes.
@@ -95,34 +96,9 @@ mod tests {
         }
     }
 
-    fn seed_ticket(
-        conn: &Connection,
-        id: &str,
-        display: &str,
-        selection: &str,
-        prio: Option<&str>,
-    ) {
-        insert_fixture_item(
-            conn,
-            FixtureItem {
-                id,
-                display,
-                title: "Subject",
-                priority: prio,
-                selection_state: Some(selection),
-                created_seq: 1,
-                ..FixtureItem::default()
-            },
-        )
-        .unwrap();
-    }
-
     #[test]
     fn parks_an_accepted_ticket_and_echoes_priority() {
-        let store = TmpStore::new("repo");
-        let conn = seed_store(&store);
-        seed_ticket(&conn, "t1", "tk-1", "accepted", Some("P1"));
-        drop(conn);
+        let store = store_with_ticket(SelectionState::Accepted, Some(Priority::P1));
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
         expect_git(&h, &store);
@@ -138,10 +114,7 @@ mod tests {
 
     #[test]
     fn re_parking_is_idempotent() {
-        let store = TmpStore::new("repo");
-        let conn = seed_store(&store);
-        seed_ticket(&conn, "t1", "tk-1", "parked", Some("P2"));
-        drop(conn);
+        let store = store_with_ticket(SelectionState::Parked, Some(Priority::P2));
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
         expect_git(&h, &store);
@@ -156,10 +129,7 @@ mod tests {
 
     #[test]
     fn triage_points_at_accept() {
-        let store = TmpStore::new("repo");
-        let conn = seed_store(&store);
-        seed_ticket(&conn, "t1", "tk-1", "triage", None);
-        drop(conn);
+        let store = store_with_ticket(SelectionState::Triage, None);
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
         expect_git(&h, &store);
@@ -182,9 +152,9 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Subject",
-                status: "active",
-                priority: Some("P2"),
-                selection_state: Some("accepted"),
+                status: ItemStatus::Active,
+                priority: Some(Priority::P2),
+                selection_state: Some(SelectionState::Accepted),
                 created_seq: 1,
                 ..FixtureItem::default()
             },

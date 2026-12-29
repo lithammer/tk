@@ -296,6 +296,9 @@ mod tests {
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
+    use crate::domain::status::ItemStatus;
+    use crate::domain::work_state::WorkState;
     use crate::proc::{FakeRunner, ProcError};
     use crate::remote::fake::{CreateResponse, EditResponse, FakeAdapter, PullResponse};
     use crate::remote::github::{GithubAdapter, fixtures};
@@ -325,7 +328,7 @@ mod tests {
                 id,
                 display,
                 title: "Old",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some(key),
                 created_seq,
@@ -574,10 +577,10 @@ mod tests {
                 id: "t2",
                 display: "gh-2",
                 title: "Closed",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("2"),
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -603,11 +606,11 @@ mod tests {
                 id: "t4",
                 display: "gh-4",
                 title: "Started",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("4"),
-                status: "open",
-                work_state: Some("active"),
+                status: ItemStatus::Open,
+                work_state: Some(WorkState::Active),
                 created_seq: 4,
                 ..FixtureItem::default()
             },

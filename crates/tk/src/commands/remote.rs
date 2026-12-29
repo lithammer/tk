@@ -180,6 +180,7 @@ mod tests {
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, TmpStore, insert_fixture_item, insert_fixture_mutation,
     };
@@ -415,7 +416,7 @@ mod tests {
                 id: "t1",
                 display: "gh-1",
                 title: "T",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
                 created_seq: 1,

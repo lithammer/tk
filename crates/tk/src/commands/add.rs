@@ -270,6 +270,7 @@ fn create_error(err: &CreateError) -> CommandError {
 mod tests {
     use super::*;
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::domain::origin::Origin;
     use crate::store::testing::TmpStore;
 
     /// Drive `run` and frame any returned error as the dispatch seam does
@@ -424,7 +425,7 @@ mod tests {
                 id: "parent",
                 display: "gh-42",
                 title: "Parent",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/42"),
                 created_seq: 10,

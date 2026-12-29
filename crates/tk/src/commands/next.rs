@@ -99,7 +99,7 @@ pub(crate) fn render_selection<W: Write + ?Sized>(
     write!(
         stdout,
         "{}: ",
-        styler.wrap(palette::id_style(ItemClass::Ticket), &ticket.display_id)
+        styler.wrap(palette::id_entry(ItemClass::Ticket), &ticket.display_id)
     )?;
     item_row::render_pending_promotion(stdout, ticket.has_pending_promotion)?;
     sanitize::write_sanitized_line(stdout, ticket.title.as_bytes())?;
@@ -125,6 +125,7 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::commands::testing::{Harness, cwd, seed_store};
+    use crate::domain::priority::Priority;
     use crate::proc::{FakeRunner, RunOutput};
     use crate::render::Styler;
     use crate::store::testing::{FixtureItem, TmpStore, insert_dependency, insert_fixture_item};
@@ -133,20 +134,14 @@ mod tests {
     use rusqlite::Connection;
     use std::path::Path;
 
-    /// Use the internal ID as the title.
-    fn seed_ticket(conn: &Connection, id: &str, display: &str, priority: &str, created_seq: i64) {
-        insert_fixture_item(
-            conn,
-            FixtureItem {
-                id,
-                display,
-                title: id,
-                priority: Some(priority),
-                created_seq,
-                ..FixtureItem::default()
-            },
-        )
-        .unwrap();
+    fn seed_ticket(
+        conn: &Connection,
+        id: &str,
+        display: &str,
+        priority: Priority,
+        created_seq: i64,
+    ) {
+        seed_ticket_titled(conn, id, display, id, priority, created_seq);
     }
 
     fn seed_ticket_titled(
@@ -154,7 +149,7 @@ mod tests {
         id: &str,
         display: &str,
         title: &str,
-        priority: &str,
+        priority: Priority,
         created_seq: i64,
     ) {
         insert_fixture_item(
@@ -198,23 +193,19 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: id,
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
     }
 
-    /// [`seed_ticket`] for a child of `epic`; the title is likewise the `id`.
     fn seed_child(
         conn: &Connection,
         id: &str,
         display: &str,
-        priority: &str,
+        priority: Priority,
         epic: &str,
         created_seq: i64,
     ) {
@@ -268,8 +259,8 @@ mod tests {
     fn prints_highest_priority_ready_ticket_to_stdout() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
-        seed_ticket(&conn, "low", "tk-1", "P3", 1);
-        seed_ticket(&conn, "high", "tk-2", "P0", 2);
+        seed_ticket(&conn, "low", "tk-1", Priority::P3, 1);
+        seed_ticket(&conn, "high", "tk-2", Priority::P0, 2);
         drop(conn);
 
         let cwd_path = cwd();
@@ -286,10 +277,17 @@ mod tests {
         for (quiet, expected) in [(false, "tk-1: blocker"), (true, "tk-1")] {
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
-            seed_ticket(&conn, "blocker", "tk-1", "P3", 1);
-            seed_ticket_titled(&conn, "blocked-high", "tk-2", "Ship\nnow\x1b[31m", "P0", 2);
+            seed_ticket(&conn, "blocker", "tk-1", Priority::P3, 1);
+            seed_ticket_titled(
+                &conn,
+                "blocked-high",
+                "tk-2",
+                "Ship\nnow\x1b[31m",
+                Priority::P0,
+                2,
+            );
             insert_dependency(&conn, "blocker", "blocked-high").unwrap();
-            seed_ticket(&conn, "ready", "tk-3", "P1", 3);
+            seed_ticket(&conn, "ready", "tk-3", Priority::P1, 3);
             drop(conn);
 
             let cwd_path = cwd();
@@ -324,7 +322,14 @@ mod tests {
         ] {
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
-            seed_ticket_titled(&conn, "ready", "tk-2", "Design comments schema", "P2", 1);
+            seed_ticket_titled(
+                &conn,
+                "ready",
+                "tk-2",
+                "Design comments schema",
+                Priority::P2,
+                1,
+            );
             drop(conn);
 
             let cwd_path = cwd();
@@ -342,7 +347,14 @@ mod tests {
         for styler in [Styler::plain(), Styler::always()] {
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
-            seed_ticket_titled(&conn, "ready", "tk-2", "Design comments schema", "P2", 1);
+            seed_ticket_titled(
+                &conn,
+                "ready",
+                "tk-2",
+                "Design comments schema",
+                Priority::P2,
+                1,
+            );
             drop(conn);
 
             let cwd_path = cwd();
@@ -370,7 +382,7 @@ mod tests {
     fn default_sanitizes_a_title_control_byte() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
-        seed_ticket_titled(&conn, "ready", "tk-2", "bell\x07ring", "P2", 1);
+        seed_ticket_titled(&conn, "ready", "tk-2", "bell\x07ring", Priority::P2, 1);
         drop(conn);
 
         let cwd_path = cwd();
@@ -457,11 +469,10 @@ mod tests {
     fn non_broken_pipe_write_error_fails_with_a_stderr_diagnostic() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
-        // Seeded so a rationale is owed: stderr then carries both the
-        // rationale and the diagnostic, in that order, which is the contract
-        // `run` documents for a non-broken-pipe write failure.
-        seed_ticket_titled(&conn, "blocker", "tk-1", "Unblock the P0", "P3", 1);
-        seed_ticket_titled(&conn, "blocked-high", "tk-2", "The P0", "P0", 2);
+        // An inherited Priority makes `tk next` print the rationale before the
+        // write error on stderr.
+        seed_ticket_titled(&conn, "blocker", "tk-1", "Unblock the P0", Priority::P3, 1);
+        seed_ticket_titled(&conn, "blocked-high", "tk-2", "The P0", Priority::P0, 2);
         insert_dependency(&conn, "blocker", "blocked-high").unwrap();
         drop(conn);
 
@@ -494,8 +505,8 @@ mod tests {
     fn broken_pipe_is_success_and_still_writes_the_rationale() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
-        seed_ticket_titled(&conn, "blocker", "tk-1", "Unblock the P0", "P3", 1);
-        seed_ticket_titled(&conn, "blocked-high", "tk-2", "The P0", "P0", 2);
+        seed_ticket_titled(&conn, "blocker", "tk-1", "Unblock the P0", Priority::P3, 1);
+        seed_ticket_titled(&conn, "blocked-high", "tk-2", "The P0", Priority::P0, 2);
         insert_dependency(&conn, "blocker", "blocked-high").unwrap();
         drop(conn);
 
@@ -516,8 +527,8 @@ mod tests {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         seed_epic(&conn, "epic", "tk-1", 1);
-        seed_child(&conn, "child", "tk-2", "P2", "epic", 2);
-        seed_ticket(&conn, "outside", "tk-3", "P0", 3);
+        seed_child(&conn, "child", "tk-2", Priority::P2, "epic", 2);
+        seed_ticket(&conn, "outside", "tk-3", Priority::P0, 3);
         drop(conn);
 
         let cwd_path = cwd();
@@ -534,11 +545,11 @@ mod tests {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         seed_epic(&conn, "epic", "tk-1", 1);
-        seed_child(&conn, "blocked-child", "tk-2", "P0", "epic", 2);
-        seed_ticket(&conn, "blocker", "tk-3", "P0", 3);
+        seed_child(&conn, "blocked-child", "tk-2", Priority::P0, "epic", 2);
+        seed_ticket(&conn, "blocker", "tk-3", Priority::P0, 3);
         insert_dependency(&conn, "blocker", "blocked-child").unwrap();
         // A ready Ticket outside the Epic must not rescue the empty result.
-        seed_ticket(&conn, "outside", "tk-4", "P0", 4);
+        seed_ticket(&conn, "outside", "tk-4", Priority::P0, 4);
         drop(conn);
 
         let cwd_path = cwd();
@@ -573,7 +584,7 @@ mod tests {
     fn ticket_scope_is_rejected_as_not_an_epic() {
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
-        seed_ticket(&conn, "t1", "tk-1", "P2", 1);
+        seed_ticket(&conn, "t1", "tk-1", Priority::P2, 1);
         drop(conn);
 
         let cwd_path = cwd();

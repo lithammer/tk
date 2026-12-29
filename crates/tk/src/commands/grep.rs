@@ -228,8 +228,6 @@ fn render_match<W: Write + ?Sized>(
         stdout.write_all(b"\n")?;
     }
 
-    // Label line + facet bar, shared verbatim with `tk show` (ADR-0026). No
-    // `DESCRIPTION` header: the hunks below are a collapsed view, not the body.
     item_header::render_header(
         stdout,
         &Header {
@@ -252,10 +250,8 @@ fn render_match<W: Write + ?Sized>(
         .into_iter()
         .enumerate()
     {
-        // A blue `--` between non-contiguous hunks, like grep -C (the separator
-        // colour is policy-gated, so a pipe still sees a bare `--`).
         if idx > 0 {
-            writeln!(stdout, "{}", styler.wrap(palette::HUNK_SEPARATOR, "--"))?;
+            writeln!(stdout, "{}", styler.wrap(palette::HunkSeparator, "--"))?;
         }
         for line in &lines[hunk] {
             stdout.write_all(b"  ")?;
@@ -298,8 +294,10 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::domain::item_class::ItemClass;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::status::ItemStatus;
     use crate::proc::{FakeRunner, RunOutput};
     use crate::render::Styler;
     use crate::store::testing::{
@@ -398,8 +396,6 @@ mod tests {
 
     #[test]
     fn block_carries_the_show_facet_bar_without_a_description_header() {
-        // ADR-0026: a grep block is the `tk show` label line + facet bar, then
-        // the collapsed hunks — but no `DESCRIPTION` header (noise for hunks).
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -736,20 +732,17 @@ mod tests {
                 id: "done",
                 display: "tk-1",
                 title: "Done MATCH",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
             FixtureItem {
                 id: "epic",
                 display: "tk-2",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic subject",
                 body: "body MATCH",
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         ] {
             insert_fixture_item(&conn, fixture).unwrap();
@@ -932,8 +925,6 @@ mod tests {
 
     #[test]
     fn title_only_match_renders_label_without_a_body_hunk() {
-        // ADR-0026: a title hit renders the label + facet (the highlighted title
-        // is the cue) but produces no body hunk, since nothing in the body matched.
         let (code, out) = grep_one("Refactor the auth layer", "unrelated body text", "auth");
         assert_eq!(code, Exit::Ok);
         assert!(out.contains("tk-1"), "out={out:?}");
@@ -947,9 +938,6 @@ mod tests {
             (Styler::plain(), "\n--\n"),
             (Styler::always(), "\n\x1b[34m--\x1b[39m\n"),
         ] {
-            // ADR-0026: the `--` between non-contiguous hunks is blue (secondary to
-            // the cyan Display ID and the bright-yellow matches), gated by the
-            // Styler so piped output stays a bare `--`.
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
             let body = "NEEDLE first\nctx1\nctx2\nctx3\nGAP4\nGAP5\nGAP6\nctx7\nctx8\nctx9\nNEEDLE second\nctx11\nctx12\nctx13";
@@ -1165,7 +1153,7 @@ mod tests {
                     display: "tk-1",
                     title: "Closed work",
                     body: "shipped the DONEMARKER fix",
-                    status: "done",
+                    status: ItemStatus::Done,
                     created_seq: 1,
                     ..FixtureItem::default()
                 },
@@ -1192,9 +1180,6 @@ mod tests {
 
     #[test]
     fn matches_are_highlighted_in_both_body_and_title_under_color() {
-        // ADR-0026: matched text is highlighted via the Styler (bright yellow,
-        // \x1b[93m..\x1b[39m), in body hunks and in the title. The span nests
-        // inside the bold title without breaking the outer bold.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -1225,15 +1210,13 @@ mod tests {
         );
         assert_eq!(code, Exit::Ok);
         let out = String::from_utf8(h.stdout).unwrap();
-        // Body match wrapped in bright yellow.
         assert!(
             out.contains("the \u{1b}[93mauth\u{1b}[39m token here"),
             "body highlight missing: {out:?}"
         );
-        // Title match wrapped, nested inside the bold (\x1b[1m) HEADER.
         assert!(
             out.contains("\x1b[1m\x1b[93mauth\x1b[39m subject\x1b[22m"),
-            "title highlight missing: {out:?}"
+            "title must stay bold after the highlight closes: {out:?}"
         );
     }
 
@@ -1253,10 +1236,6 @@ mod tests {
 
     #[test]
     fn match_at_line_start_leaves_the_indent_outside_the_highlight() {
-        // ADR-0026: the MATCH span must never cover a hunk line's leading
-        // indent. The two-space indent is written plain *before* the span
-        // opens, so even a match at column 0 of the body renders as
-        // `··\x1b[93m…` and the colour never tints the indent.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -1286,8 +1265,6 @@ mod tests {
         );
         assert_eq!(code, Exit::Ok);
         let out = String::from_utf8(h.stdout).unwrap();
-        // Two-space indent, THEN the colour open — indent is not coloured, and
-        // the colour closes before the rest of the line (and the newline).
         assert!(
             out.contains("  \u{1b}[93mMARKER\u{1b}[39m at the very start\n"),
             "indent should sit outside the highlight: {out:?}"
@@ -1421,13 +1398,10 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic subject",
                 body: "rollout EPICWORD plan",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();

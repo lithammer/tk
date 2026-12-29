@@ -17,7 +17,7 @@ const REMOVE_LINK: &[&str] = &["unlink", "workitem", "--link-id", "12001"];
 fn unblock_deletes_only_the_directed_blocks_link() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
-    seed_pair(&conn, "open");
+    seed_pair(&conn, ItemStatus::Open);
     insert_dependency(&conn, "2", "1").unwrap();
     let dir = cwd();
     let mut h = Harness::new(&dir, &store);
@@ -76,7 +76,7 @@ fn pull_checks_blocks_taxonomy_before_refreshing_dependencies() {
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_pair(&conn, "open");
+        seed_pair(&conn, ItemStatus::Open);
         insert_dependency(&conn, "2", "1").unwrap();
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
@@ -108,7 +108,7 @@ fn reverse_link_exposes_a_moved_blocker_before_apply() {
     for command in ["block", "unblock"] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_pair(&conn, "open");
+        seed_pair(&conn, ItemStatus::Open);
         if command == "unblock" {
             insert_dependency(&conn, "2", "1").unwrap();
         }
@@ -144,7 +144,7 @@ fn lost_link_reply_preserves_mutation_state_until_read_back() {
         for prior in [MutationState::Pending, MutationState::Failed] {
             let store = TmpStore::new("repo");
             let conn = jira_store(&store);
-            seed_pair(&conn, "done");
+            seed_pair(&conn, ItemStatus::Done);
             seed_mutation(
                 &conn,
                 1,
@@ -199,7 +199,7 @@ fn lost_link_reply_preserves_mutation_state_until_read_back() {
 fn promotion_checks_blocks_capability_before_creating_an_issue() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
-    seed_issue(&conn, "2", false, "open");
+    seed_issue(&conn, "2", ItemClass::Ticket, ItemStatus::Open);
     let dir = cwd();
     let mut h = Harness::new(&dir, &store);
     expect_git(&h, &store);
@@ -221,9 +221,9 @@ fn promotion_checks_blocks_capability_before_creating_an_issue() {
     h.runner.assert_all_consumed();
 }
 
-fn seed_pair(conn: &Connection, status: &str) {
-    seed_issue(conn, "1", false, status);
-    seed_issue(conn, "2", false, status);
+fn seed_pair(conn: &Connection, status: ItemStatus) {
+    seed_issue(conn, "1", ItemClass::Ticket, status);
+    seed_issue(conn, "2", ItemClass::Ticket, status);
 }
 
 fn dependency_count(conn: &Connection) -> i64 {

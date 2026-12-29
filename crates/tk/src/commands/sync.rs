@@ -382,7 +382,7 @@ fn render_log_row<W: Write + ?Sized>(stdout: &mut W, row: &LogListRow, styler: S
         stdout,
         "{} {} {} {} {}",
         row.sequence,
-        styler.wrap(palette::mutation_state_style(row.state), row.state.text()),
+        styler.wrap(palette::mutation_state_entry(row.state), row.state.text()),
         row.mutation_type,
         style_log_target(styler, row.item_class, row.target_display_id.as_deref()),
         row.created_at.strftime("%Y-%m-%dT%H:%M:%S.%3fZ")
@@ -410,7 +410,7 @@ fn render_log_detail<W: Write + ?Sized>(stdout: &mut W, detail: &LogDetailRow, s
         "Mutation {}  [{}]",
         detail.sequence,
         styler.wrap(
-            palette::mutation_state_style(detail.state),
+            palette::mutation_state_entry(detail.state),
             detail.state.text()
         )
     );
@@ -466,8 +466,8 @@ fn style_log_target(
     display_id: Option<&str>,
 ) -> Styled<'_> {
     match display_id {
-        Some(id) => styler.wrap(palette::id_style(item_class), id),
-        None => styler.wrap(anstyle::Style::new(), "<unknown>"),
+        Some(id) => styler.wrap(palette::id_entry(item_class), id),
+        None => Styled::plain("<unknown>"),
     }
 }
 
@@ -486,6 +486,8 @@ mod tests {
     use crate::domain::mutation_payload::Promotion;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
+    use crate::domain::status::ItemStatus;
     use crate::proc::{FakeRunner, ProcError, RunOutput};
     use crate::remote::adapter::AdapterReadError;
     use crate::render::Styler;
@@ -506,7 +508,7 @@ mod tests {
                 id,
                 display,
                 title: "T",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some(key),
                 created_seq,
@@ -795,16 +797,13 @@ mod tests {
                 FixtureItem {
                     id: "target",
                     display: "gh-1",
-                    item_class: class.text(),
-                    ticket_kind: (class == ItemClass::Ticket).then_some("task"),
-                    priority: (class == ItemClass::Ticket).then_some("P2"),
                     title: "Draft",
                     body: "Old body",
-                    origin: "backend",
+                    origin: Origin::Backend,
                     backend_kind: Some("github"),
                     backend_key: Some(TARGET),
                     created_seq: 1,
-                    ..FixtureItem::default()
+                    ..FixtureItem::for_class(class)
                 },
             )
             .unwrap();
@@ -864,10 +863,10 @@ mod tests {
                     id: "other",
                     display: "gh-3",
                     title: "Other",
-                    origin: "backend",
+                    origin: Origin::Backend,
                     backend_kind: Some("github"),
                     backend_key: Some(OTHER),
-                    status: "done",
+                    status: ItemStatus::Done,
                     created_seq: 3,
                     ..FixtureItem::default()
                 },
@@ -956,8 +955,8 @@ mod tests {
                 id: "t1",
                 display: "gh-1",
                 title: "Needs its close relinquished",
-                status: "done",
-                origin: "backend",
+                status: ItemStatus::Done,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
                 created_seq: 1,
@@ -1013,8 +1012,8 @@ mod tests {
                 id: "t1",
                 display: "gh-1",
                 title: "Local title before the refresh",
-                status: "done",
-                origin: "backend",
+                status: ItemStatus::Done,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some(backend_key),
                 created_seq: 1,
@@ -1180,14 +1179,11 @@ mod tests {
                 id: "epic",
                 display: "gh-9",
                 title: "Promoted Epic",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/9"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();

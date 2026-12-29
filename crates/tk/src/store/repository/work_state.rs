@@ -133,6 +133,9 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::domain::item_class::ItemClass;
+    use crate::domain::origin::Origin;
+    use crate::domain::priority::Priority;
+    use crate::domain::status::ItemStatus;
     use crate::store::migrations;
     use crate::store::testing::{FixtureItem, insert_fixture_item, item_axes, mutation_count};
     use rusqlite::Connection;
@@ -156,7 +159,7 @@ mod tests {
 
     fn backend_ticket<'a>(id: &'a str, display: &'a str) -> FixtureItem<'a> {
         FixtureItem {
-            origin: "backend",
+            origin: Origin::Backend,
             backend_kind: Some("github"),
             backend_key: Some("1"),
             ..open_ticket(id, display)
@@ -188,7 +191,7 @@ mod tests {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
-                status: "active",
+                status: ItemStatus::Active,
                 ..open_ticket("t1", "tk-1")
             },
         )
@@ -222,7 +225,7 @@ mod tests {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
-                status: "active",
+                status: ItemStatus::Active,
                 ..backend_ticket("t1", "tk-1")
             },
         )
@@ -276,7 +279,7 @@ mod tests {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
-                status: "done",
+                status: ItemStatus::Done,
                 ..open_ticket("t1", "tk-1")
             },
         )
@@ -303,9 +306,9 @@ mod tests {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
-                status: "done",
+                status: ItemStatus::Done,
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 ..open_ticket("t1", "tk-1")
             },
         )
@@ -317,11 +320,10 @@ mod tests {
 
     #[test]
     fn starting_a_non_accepted_ticket_is_rejected_and_leaves_the_row_alone() {
-        // Check that a refused start names the Selection State and leaves
-        // the Ticket idle.
-        for (selection, priority, expected) in
-            [("triage", None, "triage"), ("parked", Some("P2"), "parked")]
-        {
+        for (selection, priority) in [
+            (SelectionState::Triage, None),
+            (SelectionState::Parked, Some(Priority::P2)),
+        ] {
             let mut store = open_seeded();
             insert_fixture_item(
                 &store.conn,
@@ -334,9 +336,9 @@ mod tests {
             .unwrap();
 
             let err = set_work_state(&mut store, &clock(), "t1", WorkState::Active).unwrap_err();
-            match (expected, &err) {
-                ("triage", SetWorkStateError::TriageNotStartable)
-                | ("parked", SetWorkStateError::ParkedNotStartable) => {}
+            match (selection, &err) {
+                (SelectionState::Triage, SetWorkStateError::TriageNotStartable)
+                | (SelectionState::Parked, SetWorkStateError::ParkedNotStartable) => {}
                 _ => panic!("a {selection} Ticket must refuse a start, got {err:?}"),
             }
 
@@ -350,13 +352,12 @@ mod tests {
 
     #[test]
     fn starting_an_epic_succeeds_without_a_selection_state() {
-        // Work State covers Epics too (ADR-0043), unlike Ticket-only Selection
-        // State: the relocated conjunct's NULL arm must not read as a refusal.
+        // Epics have no Selection State, so the accepted Ticket check must skip them.
         let mut store = open_seeded();
         insert_fixture_item(
             &store.conn,
             FixtureItem {
-                item_class: "epic",
+                item_class: ItemClass::Epic,
                 ticket_kind: None,
                 priority: None,
                 title: "Epic",

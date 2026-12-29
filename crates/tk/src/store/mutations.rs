@@ -592,7 +592,7 @@ mod tests {
                 id,
                 display,
                 title: "Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
                 created_seq,
@@ -854,12 +854,9 @@ mod tests {
                 FixtureItem {
                     id: "e1",
                     display: "tk-2",
-                    item_class: "epic",
-                    ticket_kind: None,
-                    priority: None,
                     title: "Local epic",
                     created_seq: 2,
-                    ..FixtureItem::default()
+                    ..FixtureItem::for_class(ItemClass::Epic)
                 },
             )
             .unwrap();

@@ -1,24 +1,14 @@
-//! Runtime policy gate for the named [`palette`](super::palette) entries.
+//! tk chooses whether to emit colour once per stream at startup.
 //!
-//! Carries one resolved [`ColorChoice`] per output stream (stdout, stderr);
-//! commands styling output reach for a sub-styler via
-//! [`Styler::for_stdout`] / [`Styler::for_stderr`] and treat the returned
-//! [`SubStyler`] as the policy-aware emitter. The choice is resolved once
-//! at startup from the env/TTY chain and threaded through `Deps`; commands
-//! never re-resolve it.
-//!
-//! ## Disjoint-family close
-//!
-//! [`anstyle::Style::render_reset`] emits the universal `\x1b[0m` reset,
-//! which would clobber any outer span and silently break the
-//! disjoint-family nesting rule. The [`Close`]
-//! adapter emits family-specific SGR closes ([`Effects::BOLD`] /
-//! [`Effects::DIMMED`] → `22`, foreground colour → `39`, …) in reverse
-//! order of open so a multi-family style still nests safely.
+//! A full reset (`\x1b[0m`) would also clear the enclosing span. [`Close`]
+//! resets only the SGR families the span sets. For example, resetting
+//! the foreground colour with `39` preserves the title's bold text.
 
 use core::fmt;
 
 use anstyle::{Effects, Style};
+
+use super::palette::PaletteEntry;
 
 /// Whether styled output is emitted for one stream.
 ///
@@ -27,9 +17,7 @@ use anstyle::{Effects, Style};
 pub enum ColorChoice {
     /// Emit raw SGR escape codes.
     Always,
-    /// Suppress SGR — the wrap/open/close path returns plain text and
-    /// empty byte sequences. Scenario tests assert against this value
-    /// (the harness defaults TTY detection to false).
+    /// Emit plain text without SGR codes.
     Never,
 }
 
@@ -170,67 +158,51 @@ impl Styler {
     }
 }
 
-/// Policy-aware emitter for one output stream. Returned by
-/// [`Styler::for_stdout`] / [`Styler::for_stderr`]. Call sites use
-/// [`SubStyler::wrap`] for single-span styled text or [`SubStyler::open`]
-/// / [`SubStyler::close`] to bracket multi-write rows.
+/// Apply one stream's colour choice to every span written to it.
 #[derive(Debug, Clone, Copy)]
 pub struct SubStyler {
     choice: ColorChoice,
 }
 
 impl SubStyler {
-    /// Wrap `text` in `style`'s SGR open + family-specific close. The
-    /// returned [`Styled`] implements [`fmt::Display`] so call sites can
-    /// slot it into format arguments (`write!(stdout, "{styled}")`).
-    /// When the choice is [`ColorChoice::Never`], the wrapper carries
-    /// `Style::new()` and emits the text only — byte-identical to plain
-    /// output.
     #[must_use]
-    pub fn wrap(self, style: Style, text: &str) -> Styled<'_> {
+    pub fn wrap(self, entry: PaletteEntry, text: &str) -> Styled<'_> {
         Styled {
-            style: self.gated(style),
+            style: self.style(entry),
             text,
         }
     }
 
-    /// SGR open for `style`. Returns [`anstyle::Style`] directly so
-    /// callers can `write!(f, "{}", open)` it. Use to bracket a
-    /// multi-write outer span (e.g. dim the whole row for a blocked
-    /// Item) while inner [`SubStyler::wrap`] calls handle individual
-    /// spans. Under [`ColorChoice::Never`] the returned value is
-    /// `Style::new()`, which renders to the empty string.
+    /// Pair the opening style with its reset when a span takes several writes.
     #[must_use]
-    pub fn open(self, style: Style) -> Style {
-        self.gated(style)
+    pub fn delimiters(self, entry: PaletteEntry) -> (Style, Close) {
+        let style = self.style(entry);
+        (style, Close(style))
     }
 
-    /// Family-specific SGR close adapter for `style`. Pair with a prior
-    /// `open(style)` at the end of a multi-write outer span. Under
-    /// [`ColorChoice::Never`] the adapter renders to the empty string.
-    #[must_use]
-    pub fn close(self, style: Style) -> Close {
-        Close(self.gated(style))
-    }
-
-    /// Apply the policy gate: pass `style` through under
-    /// [`ColorChoice::Always`], or replace with `Style::new()` (the
-    /// rendering identity) under [`ColorChoice::Never`].
-    fn gated(self, style: Style) -> Style {
+    fn style(self, entry: PaletteEntry) -> Style {
         match self.choice {
-            ColorChoice::Always => style,
+            ColorChoice::Always => entry.style(),
             ColorChoice::Never => Style::new(),
         }
     }
 }
 
-/// Format value returned by [`SubStyler::wrap`]. Writes `open` (via
-/// [`Style`]'s [`fmt::Display`] impl), the text, then the
-/// family-specific [`Close`] in one pass.
+/// Display the text between the opening style and its [`Close`].
 #[derive(Debug, Clone, Copy)]
 pub struct Styled<'a> {
     style: Style,
     text: &'a str,
+}
+
+impl<'a> Styled<'a> {
+    #[must_use]
+    pub fn plain(text: &'a str) -> Self {
+        Self {
+            style: Style::new(),
+            text,
+        }
+    }
 }
 
 impl fmt::Display for Styled<'_> {
@@ -239,12 +211,7 @@ impl fmt::Display for Styled<'_> {
     }
 }
 
-/// Family-specific SGR close adapter. Emits the per-family close codes
-/// matching the attributes set on the wrapped [`Style`], in reverse
-/// order of [`Style`]'s `Display` impl so nested spans still close
-/// inside-out. The disjoint-family rule means well-written
-/// palette entries land in a single family and the output is the same
-/// single SGR pair the renderer would write by hand.
+/// Reset only the SGR families set by the opening [`Style`].
 #[derive(Debug, Clone, Copy)]
 pub struct Close(Style);
 
@@ -380,42 +347,15 @@ mod tests {
             stdout: ColorChoice::Never,
             stderr: ColorChoice::Always,
         };
-        let style = palette::KIND_BUG;
-        let stdout_wrapped = format!("{}", styler.for_stdout().wrap(style, "TEXT"));
-        let stderr_wrapped = format!("{}", styler.for_stderr().wrap(style, "TEXT"));
+        let entry = palette::KindBug;
+        let stdout_wrapped = format!("{}", styler.for_stdout().wrap(entry, "TEXT"));
+        let stderr_wrapped = format!("{}", styler.for_stderr().wrap(entry, "TEXT"));
         assert_eq!(stdout_wrapped, "TEXT");
         assert_eq!(stderr_wrapped, "\x1b[31mTEXT\x1b[39m");
     }
 
     #[test]
-    fn wrap_emits_open_text_close_when_choice_is_always() {
-        let styler = Styler::always();
-        let style = palette::HEADER;
-        assert_eq!(
-            format!("{}", styler.for_stdout().wrap(style, "TEXT")),
-            "\x1b[1mTEXT\x1b[22m",
-        );
-    }
-
-    #[test]
-    fn wrap_plain_palette_entry_under_always_emits_only_text() {
-        let styler = Styler::always();
-        for style in [palette::STATUS_OPEN, palette::PRIORITY_P2] {
-            assert_eq!(
-                format!("{}", styler.for_stdout().wrap(style, "TEXT")),
-                "TEXT",
-            );
-        }
-    }
-
-    #[test]
     fn close_covers_all_single_family_effects() {
-        // Defends against the family_close ancestor's narrow coverage:
-        // every single-family effect now closes with its own SGR rather
-        // than panicking.
-        let on = SubStyler {
-            choice: ColorChoice::Always,
-        };
         let cases: &[(Style, &str)] = &[
             (Style::new().bold(), "\x1b[22m"),
             (Style::new().dimmed(), "\x1b[22m"),
@@ -427,276 +367,79 @@ mod tests {
             (Style::new().strikethrough(), "\x1b[29m"),
         ];
         for (style, expected) in cases {
-            assert_eq!(format!("{}", on.close(*style)), *expected);
+            assert_eq!(format!("{}", Close(*style)), *expected);
         }
     }
 
-    /// One palette entry and its expected terminal bytes.
-    struct Case {
-        name: &'static str,
-        style: Style,
-        on_open: &'static str,
-        on_close: &'static str,
+    fn expected_bytes(entry: PaletteEntry) -> (&'static str, &'static str) {
+        match entry {
+            palette::ErrorLabel => ("\x1b[1m\x1b[31m", "\x1b[39m\x1b[22m"),
+            palette::Header => ("\x1b[1m", "\x1b[22m"),
+            palette::IdEpic | palette::IdTicket => ("\x1b[36m", "\x1b[39m"),
+            palette::KindBug | palette::PriorityP0 => ("\x1b[31m", "\x1b[39m"),
+            palette::KindEpic | palette::MutationAbandoned => ("\x1b[35m", "\x1b[39m"),
+            palette::StatusOpen | palette::PriorityP2 | palette::PriorityP3 => ("", ""),
+            palette::StatusActive | palette::PriorityP1 | palette::MutationApplying => {
+                ("\x1b[33m", "\x1b[39m")
+            }
+            palette::StatusDone | palette::MutationApplied => ("\x1b[32m", "\x1b[39m"),
+            palette::BlockedRow | palette::Separator => ("\x1b[2m", "\x1b[22m"),
+            palette::SelectionBadge
+            | palette::MutationPending
+            | palette::MutationSkipped
+            | palette::MutationCancelled => ("\x1b[90m", "\x1b[39m"),
+            palette::MutationFailed => ("\x1b[91m", "\x1b[39m"),
+            palette::Match => ("\x1b[93m", "\x1b[39m"),
+            palette::HunkSeparator => ("\x1b[34m", "\x1b[39m"),
+        }
     }
 
-    /// Every entry in [`palette`], with its expected open / close bytes.
-    const PALETTE_CASES: &[Case] = &[
-        Case {
-            name: "error_label",
-            style: palette::ERROR_LABEL,
-            on_open: "\x1b[1m\x1b[31m",
-            on_close: "\x1b[39m\x1b[22m",
-        },
-        Case {
-            name: "header",
-            style: palette::HEADER,
-            on_open: "\x1b[1m",
-            on_close: "\x1b[22m",
-        },
-        Case {
-            name: "id_epic",
-            style: palette::ID_EPIC,
-            on_open: "\x1b[36m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "id_ticket",
-            style: palette::ID_TICKET,
-            on_open: "\x1b[36m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "kind_bug",
-            style: palette::KIND_BUG,
-            on_open: "\x1b[31m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "kind_epic",
-            style: palette::KIND_EPIC,
-            on_open: "\x1b[35m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "status_open",
-            style: palette::STATUS_OPEN,
-            on_open: "",
-            on_close: "",
-        },
-        Case {
-            name: "status_active",
-            style: palette::STATUS_ACTIVE,
-            on_open: "\x1b[33m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "status_done",
-            style: palette::STATUS_DONE,
-            on_open: "\x1b[32m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "blocked_row",
-            style: palette::BLOCKED_ROW,
-            on_open: "\x1b[2m",
-            on_close: "\x1b[22m",
-        },
-        Case {
-            name: "separator",
-            style: palette::SEPARATOR,
-            on_open: "\x1b[2m",
-            on_close: "\x1b[22m",
-        },
-        Case {
-            name: "priority_p0",
-            style: palette::PRIORITY_P0,
-            on_open: "\x1b[31m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "priority_p1",
-            style: palette::PRIORITY_P1,
-            on_open: "\x1b[33m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "priority_p2",
-            style: palette::PRIORITY_P2,
-            on_open: "",
-            on_close: "",
-        },
-        Case {
-            name: "priority_p3",
-            style: palette::PRIORITY_P3,
-            on_open: "",
-            on_close: "",
-        },
-        Case {
-            // Bright-black foreground, NOT dim: its close must be `39`
-            // (reset foreground), not `22`, so nesting inside the dimmed
-            // BLOCKED_ROW span leaves the row dim intact.
-            name: "selection_badge",
-            style: palette::SELECTION_BADGE,
-            on_open: "\x1b[90m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "mutation_failed",
-            style: palette::MUTATION_FAILED,
-            on_open: "\x1b[91m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "mutation_pending",
-            style: palette::MUTATION_PENDING,
-            on_open: "\x1b[90m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "mutation_applying",
-            style: palette::MUTATION_APPLYING,
-            on_open: "\x1b[33m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "mutation_abandoned",
-            style: palette::MUTATION_ABANDONED,
-            on_open: "\x1b[35m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "mutation_skipped",
-            style: palette::MUTATION_SKIPPED,
-            on_open: "\x1b[90m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "mutation_cancelled",
-            style: palette::MUTATION_CANCELLED,
-            on_open: "\x1b[90m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "mutation_applied",
-            style: palette::MUTATION_APPLIED,
-            on_open: "\x1b[32m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "match",
-            style: palette::MATCH,
-            on_open: "\x1b[93m",
-            on_close: "\x1b[39m",
-        },
-        Case {
-            name: "hunk_separator",
-            style: palette::HUNK_SEPARATOR,
-            on_open: "\x1b[34m",
-            on_close: "\x1b[39m",
-        },
-    ];
-
-    /// Byte-exact pin of every palette entry's open / close pair under
-    /// both choices, keeping the SGR contract verifiable without a TTY.
     #[test]
     fn palette_entries_emit_expected_bytes_under_each_choice() {
-        let cases = PALETTE_CASES;
-        let on = SubStyler {
-            choice: ColorChoice::Always,
-        };
-        let off = SubStyler {
-            choice: ColorChoice::Never,
-        };
-        for case in cases {
+        let on = Styler::always().for_stdout();
+        let off = Styler::plain().for_stdout();
+        for &entry in PaletteEntry::ALL {
+            let (open, close) = expected_bytes(entry);
+            let (on_open, on_close) = on.delimiters(entry);
+            let (off_open, off_close) = off.delimiters(entry);
+            assert_eq!(on_open.to_string(), open, "{entry:?} open");
+            assert_eq!(on_close.to_string(), close, "{entry:?} close");
+            assert_eq!(off_open.to_string(), "", "{entry:?} plain open");
+            assert_eq!(off_close.to_string(), "", "{entry:?} plain close");
             assert_eq!(
-                format!("{}", on.open(case.style)),
-                case.on_open,
-                "open mismatch for {}",
-                case.name,
+                on.wrap(entry, "TEXT").to_string(),
+                format!("{open}TEXT{close}"),
+                "{entry:?} wrap",
             );
             assert_eq!(
-                format!("{}", on.close(case.style)),
-                case.on_close,
-                "close mismatch for {}",
-                case.name,
-            );
-            assert_eq!(
-                format!("{}", off.open(case.style)),
-                "",
-                "no-colour open should be empty for {}",
-                case.name,
-            );
-            assert_eq!(
-                format!("{}", off.close(case.style)),
-                "",
-                "no-colour close should be empty for {}",
-                case.name,
+                off.wrap(entry, "TEXT").to_string(),
+                "TEXT",
+                "{entry:?} plain wrap"
             );
         }
     }
 
-    /// The disjoint-family rule, asserted pairwise.
-    ///
-    /// A span's close resets its own SGR families to default; it cannot
-    /// restore a value an enclosing span set. So an entry used to bracket a
-    /// row must touch no family that an entry rendered inside it also
-    /// touches, or the inner close silently cancels the outer style for the
-    /// rest of the row.
-    ///
-    /// Two entries bracket other spans: `BLOCKED_ROW` dims a blocked list
-    /// row, and `HEADER` bolds a `tk grep` title that `MATCH` highlights
-    /// render inside. That pair is the one genuinely nested case in the
-    /// codebase, and the reason `match` earns a row in [`PALETTE_CASES`].
-    /// `MATCH` brackets with [`SubStyler::open`] / [`SubStyler::close`] too,
-    /// but only because the matched text is written by a separate call, and
-    /// no palette entry renders inside it.
-    ///
-    /// Each row's pinned `on_close` is the family evidence, and
-    /// [`palette_entries_emit_expected_bytes_under_each_choice`] holds those
-    /// bytes to production [`Close`] output — so no second reading of
-    /// [`Style`] is needed here, and none can drift from it.
     #[test]
     fn outer_and_inner_palette_entries_touch_disjoint_sgr_families() {
-        /// The individual SGR closes in a row's `on_close`, e.g. `39` in
-        /// `"\x1b[39m"`. Two entries share a family exactly when they share
-        /// one of these.
-        fn closes(on_close: &str) -> Vec<&str> {
-            on_close.split_inclusive('m').collect()
-        }
+        use palette::NestingRole;
 
-        // `SEPARATOR` and `ERROR_LABEL` reset bold/dim but never nest:
-        // standalone chrome and error prefixes sit outside bracketed rows.
-        // An inner use would cancel the row's style and needs a new palette entry.
-        //
-        // The bracketing entries share `22` with each other harmlessly, one
-        // dimming list rows and the other bolding show / grep headers.
-        let bracketing = ["blocked_row", "header"];
-        let never_nested = ["separator", "error_label"];
-
-        for outer_name in bracketing {
-            let outer = PALETTE_CASES
+        let entries = |role| {
+            PaletteEntry::ALL
                 .iter()
-                .find(|case| case.name == outer_name)
-                .expect("a bracketing entry needs a row in PALETTE_CASES");
-            let outer_closes = closes(outer.on_close);
-            assert!(
-                !outer_closes.is_empty(),
-                "{outer_name} closes nothing, so it cannot bracket a span"
-            );
-            let inners = PALETTE_CASES.iter().filter(|case| {
-                !bracketing.contains(&case.name) && !never_nested.contains(&case.name)
-            });
-            for case in inners {
-                let clash: Vec<&str> = closes(case.on_close)
-                    .into_iter()
-                    .filter(|close| outer_closes.contains(close))
-                    .collect();
-                assert!(
-                    clash.is_empty(),
-                    "`{}` shares {clash:?} with outer span `{outer_name}`: its \
-                     close would cancel the outer style mid-row",
-                    case.name,
-                );
+                .copied()
+                .filter(move |entry| entry.nesting_role() == role)
+        };
+        for outer in entries(NestingRole::Outer) {
+            let (_, outer_close) = expected_bytes(outer);
+            assert!(!outer_close.is_empty(), "{outer:?} closes nothing");
+            for inner in entries(NestingRole::Inner) {
+                let (_, inner_close) = expected_bytes(inner);
+                for reset in inner_close.split_inclusive('m') {
+                    assert!(
+                        !outer_close.contains(reset),
+                        "{inner:?} would cancel {outer:?} with {reset:?}"
+                    );
+                }
             }
         }
     }

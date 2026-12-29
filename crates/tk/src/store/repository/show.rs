@@ -389,12 +389,9 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -482,7 +479,7 @@ mod tests {
                 id: "child",
                 display: "tk-2",
                 title: "Child",
-                priority: Some("P3"),
+                priority: Some(Priority::P3),
                 container_id: Some("epic"),
                 created_seq: 2,
                 ..FixtureItem::default()
@@ -562,7 +559,7 @@ mod tests {
                 id: "blocker-done",
                 display: "tk-3",
                 title: "Done blocker",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 3,
                 ..FixtureItem::default()
             },
@@ -578,7 +575,7 @@ mod tests {
                 id: "blocked-done",
                 display: "tk-5",
                 title: "Done blocked",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 5,
                 ..FixtureItem::default()
             },

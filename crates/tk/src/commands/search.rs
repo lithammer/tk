@@ -71,6 +71,7 @@ mod tests {
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::status::ItemStatus;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, TmpStore, insert_dependency, insert_external_blocker,
         insert_fixture_item, insert_fixture_mutation,
@@ -174,11 +175,7 @@ mod tests {
 
     #[test]
     fn done_match_renders_without_the_blocked_indicator() {
-        // The render gate: an open blocked Ticket shows `⊘`, but a
-        // `done` Ticket carrying an unresolved blocker must not — closing
-        // resolved nothing, yet a finished item shown as blocked reads as
-        // nonsense. This would regress if the gate were removed from
-        // `item_row::render_row`.
+        // Closing a Ticket hides the blocker marker even if the blocker remains.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -210,7 +207,7 @@ mod tests {
                 id: "done",
                 display: "tk-3",
                 title: "Auth done",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 3,
                 ..FixtureItem::default()
             },
@@ -347,7 +344,7 @@ mod tests {
                 id: "done",
                 display: "tk-1",
                 title: "Auth done",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 1,
                 ..FixtureItem::default()
             },

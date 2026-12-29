@@ -138,9 +138,9 @@ fn render_scope_hint<W: Write + ?Sized>(
     writeln!(
         stdout,
         "{} {} {}",
-        styler.wrap(palette::HEADER, "Scope:"),
-        styler.wrap(palette::id_style(scope.item_class), &scope.display_id),
-        styler.wrap(palette::SEPARATOR, scope::extent(scope.item_class)),
+        styler.wrap(palette::Header, "Scope:"),
+        styler.wrap(palette::id_entry(scope.item_class), &scope.display_id),
+        styler.wrap(palette::Separator, scope::extent(scope.item_class)),
     )
 }
 
@@ -170,11 +170,11 @@ fn render_sync_banner<W: Write + ?Sized>(
     writeln!(
         stdout,
         "{} Mutation {} {} on {} {}",
-        styler.wrap(palette::HEADER, "Sync:"),
+        styler.wrap(palette::Header, "Sync:"),
         head.sequence,
-        styler.wrap(palette::mutation_state_style(head.state), head.state.text()),
-        styler.wrap(palette::id_style(head.item_class), &head.target_display_id),
-        styler.wrap(palette::SEPARATOR, &sync_log),
+        styler.wrap(palette::mutation_state_entry(head.state), head.state.text()),
+        styler.wrap(palette::id_entry(head.item_class), &head.target_display_id),
+        styler.wrap(palette::Separator, &sync_log),
     )
 }
 
@@ -258,7 +258,7 @@ fn render_unresolved_counts<W: Write + ?Sized>(
         .map(|(count, state)| {
             format!(
                 "{count} {}",
-                styler.wrap(palette::mutation_state_style(state), state.text())
+                styler.wrap(palette::mutation_state_entry(state), state.text())
             )
         })
         .collect();
@@ -324,6 +324,10 @@ mod tests {
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
     use crate::domain::item_class::ItemClass;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
+    use crate::domain::priority::Priority;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::render::Styler;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, TmpStore, commit_promotion, insert_dependency,
@@ -378,8 +382,8 @@ mod tests {
     #[test]
     fn plain_list_marks_parked_and_triage_tickets_with_badges() {
         for (selection, priority, badge) in [
-            ("parked", Some("P2"), "[parked]"),
-            ("triage", None, "[triage]"),
+            (SelectionState::Parked, Some(Priority::P2), "[parked]"),
+            (SelectionState::Triage, None, "[triage]"),
         ] {
             let store = TmpStore::new("repo");
             let conn = seed_store(&store);
@@ -475,12 +479,9 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -573,13 +574,10 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
-                status: "done",
+                status: ItemStatus::Done,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -684,12 +682,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Open epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -840,12 +835,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic with unsent work",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -925,12 +917,12 @@ mod tests {
             .unwrap_or_else(|| panic!("no row for tk-1 in {stdout:?}"));
         assert!(
             line.starts_with("\u{1b}[2m"),
-            "row should open the BLOCKED_ROW dim span: {line:?}"
+            "row should open the BlockedRow dim span: {line:?}"
         );
         assert!(
             line.contains("\u{1b}[91m\u{2691}\u{1b}[39m"),
             "failed marker should open bright-red and close with 39; a dim-family \
-             close would release BLOCKED_ROW mid-row: {line:?}"
+             close would release BlockedRow mid-row: {line:?}"
         );
         assert!(
             line.contains("\u{1b}[90m~\u{1b}[39m"),
@@ -940,7 +932,7 @@ mod tests {
             line.matches("\u{1b}[22m").count(),
             1,
             "a second SGR 22 means an inner span closes in the dim family and \
-             releases BLOCKED_ROW before the row ends: {line:?}"
+             releases BlockedRow before the row ends: {line:?}"
         );
         assert!(
             line.ends_with("\x1b[22m"),
@@ -1028,16 +1020,13 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
-                status: "done",
+                status: ItemStatus::Done,
                 title: "Done epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("99"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1214,10 +1203,7 @@ mod tests {
 
     #[test]
     fn failed_queue_head_banner_still_prints_above_an_empty_row_set() {
-        // The queue head can be a `done` Ticket the Default view never
-        // renders (tk-158): the banner still has to appear,
-        // above the empty-view line, or a stuck queue on a done Ticket would
-        // be invisible.
+        // A failed queue head must stay visible even when the view hides its Ticket.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -1226,7 +1212,7 @@ mod tests {
                 id: "d1",
                 display: "tk-1",
                 title: "Done row",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1269,7 +1255,7 @@ mod tests {
                     id: "d1",
                     display: "tk-1",
                     title: "Done row",
-                    status: "done",
+                    status: ItemStatus::Done,
                     created_seq: 1,
                     ..FixtureItem::default()
                 },
@@ -1345,12 +1331,9 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1423,15 +1406,12 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("99"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
