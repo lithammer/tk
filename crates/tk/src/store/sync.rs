@@ -1171,11 +1171,9 @@ const UNRESOLVED_STATES: [MutationState; 3] = [
     MutationState::Applying,
 ];
 
-/// The Unresolved Mutation with the lowest Mutation Sequence in the whole log.
-///
-/// An older Mutation can block a Promotion even if it belongs to no Promotion
-/// Operation. An environment failure can leave it pending with no recorded
-/// outcome, so the queue head may be the only way to name the blocker.
+/// Return the first Unresolved Mutation across the whole Mutation Log.
+/// An `applying` Mutation can head the queue even though it falls outside
+/// the [Apply batch](load_applicable_mutations).
 pub fn earliest_unresolved_mutation(
     conn: &Connection,
 ) -> rusqlite::Result<Option<MutationSummary>> {

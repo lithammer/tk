@@ -645,10 +645,10 @@ mod tests {
             );
         }
 
-        // A scan needs at least one VM step per unrelated row.
+        // A scan would exhaust the budget on the other Item's 512 rows.
         store.conn.progress_handler(512, Some(|| true));
         let history = read_mutations(&store.conn, "target")
-            .expect("reading one Item's history walked the Mutation Log");
+            .expect("if SQLite interrupted the read, check the index on mutations(item_id)");
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].sequence, 513);
     }

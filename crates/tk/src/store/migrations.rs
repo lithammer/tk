@@ -363,7 +363,7 @@ pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_29,
 ];
 
-/// Highest schema version this binary can apply.
+/// This binary refuses to open Stores with a newer schema.
 pub const MAX_KNOWN_VERSION: u32 = ALL_MIGRATIONS
     .last()
     .expect("non-empty migration list")

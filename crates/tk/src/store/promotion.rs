@@ -1505,11 +1505,9 @@ pub fn abandoned_promotions(
     Ok(out)
 }
 
-/// The Unresolved Mutations in this Promotion Operation, in sequence order.
-///
-/// An empty result means the operation has resolved. Otherwise, compare the
-/// first row with [the queue head](crate::store::sync::earliest_unresolved_mutation)
-/// to tell whether an older Mutation blocks the operation.
+/// Return this Promotion Operation's Unresolved Mutations in Mutation
+/// Sequence order. An older Mutation outside the operation can still
+/// [head the queue](crate::store::sync::earliest_unresolved_mutation).
 pub fn unresolved_in_operation(
     conn: &Connection,
     operation_id: &str,
