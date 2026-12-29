@@ -1262,15 +1262,12 @@ fn accepting_a_blocked_triage_ticket_preserves_the_blocker() {
     // the blocked view rather than as ready work.
     let blocked = p.run("list --blocked");
     assert!(blocked.contains("project-1"), "blocked={blocked}");
-    // project-1 is still blocked, so project-2 is the pick; it inherits
-    // Effective Priority P1 from the blocked project-1, which is why the
-    // stderr rationale names project-1 as the contributor.
     tk!(p, "next", @"
     exit 0
     -- stdout --
     project-2: Prerequisite
     -- stderr --
-    project-2: Effective Priority P1 (via project-1)
+    project-2: Effective Priority P1 via project-1: Maybe later
     ");
 }
 

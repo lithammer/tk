@@ -900,10 +900,15 @@ _Avoid_: ticket, tickets
 - The **Repository Store** keeps current **Ticket** and **Epic** state.
 - The **Mutation Log** records replayable backend intent and is not the primary
   read model or a general local edit history.
-- **`tk next`** selects the ready **Ticket** with the lowest **Effective Priority**, then lowest own **Priority**, then lowest `created_seq`, within the active **Scope**.
-- **`tk next`** is deterministic and does not randomize among candidates.
+- Within the active **Scope**, **`tk next`** ranks ready **Tickets** by
+  **Effective Priority**, own **Priority**, then **Effort** (low first).
+  The earliest created **Ticket** wins any remaining tie.
 - **Ticket Kind** does not affect **`tk next`** ordering.
-- **`tk next`** does not explain skipped candidates, but may render a rationale for the selected **Ticket** when its **Effective Priority** comes from a **Blocked Item** rather than its own **Priority**. The rationale names the **Ticket** whose **Priority** drives the **Effective Priority** signal, which is not always the item the candidate directly unblocks — in a **Container**-mediated chain, the named **Ticket** is held by, or holds, an item the candidate blocks, not a direct **Blocked Item**.
+- **`tk next`** explains the pick when the selected **Ticket** inherits
+  a higher **Priority**. It prints the **Display ID** and title of the
+  earliest created **Ticket** that supplies that **Priority**. For example,
+  if the selected **Ticket** blocks an **Epic**, the rationale can name a
+  **Ticket** in that **Epic**. **tk** never explains skipped candidates.
 - **`tk next`** has no JSON or structured-output mode in v1.
 - When there is no active **Scope** or explicit **Plan** selection,
   **`tk next`** searches ready **Tickets** across the **Repository Store**.
@@ -927,10 +932,10 @@ _Avoid_: ticket, tickets
   code owns **Scope** resolution from argument or environment.
 - **`tk next`** takes the optional **Scope** argument, `-q`/`--quiet`, and
   `--plan` for **Plan** selection (ADR-0050).
-- **`tk next`** writes one stdout line, `<display-id>: <title>`. `-q`/
-  `--quiet` writes the bare **Display ID** instead — the form to capture in
-  a script — and is unstyled whatever the colour policy. Neither mode
-  changes the **Effective Priority** rationale, which stays on stderr.
+- **`tk next`** prints `<display-id>: <title>` on stdout, with
+  `[pending promotion]` before the title for a **Pending Promotion**.
+  Scripts can use `-q`/`--quiet` to capture the bare, unstyled **Display ID**.
+  When **tk** prints a rationale, it goes to stderr in both modes.
 - Done-item browsing through **`tk next`** is deferred; **`tk next`** selects
   ready **Tickets** only and never surfaces a `done` item. Every **`tk list`**
   view can surface a `done` **Container** as grouping context when it holds a
@@ -1096,7 +1101,7 @@ _Avoid_: ticket, tickets
 > **Domain expert:** "No — **Epic** is separate from **Ticket**; only **Tickets** have **Ticket Kind**."
 >
 > **Dev:** "How can **`tk next`** choose work without guessing?"
-> **Domain expert:** "It uses **Effective Priority** first, then own **Priority**, then creation order, within the active **Scope**. **Effective Priority** lets a ready **Blocking Item** outrank lower-priority direct work when finishing it would unblock a higher-priority **Ticket**."
+> **Domain expert:** "Within the **Scope**, **tk** ranks ready **Tickets** by **Effective Priority**, own **Priority**, **Effort** (low first), then creation order. A P3 **Ticket** that blocks a P0 can beat an unrelated P1 because it inherits P0."
 >
 > **Dev:** "Should **`tk list`** be a flat table?"
 > **Domain expert:** "No — **`tk list`** uses a **List Tree** so each **Container** and the **Tickets** it holds are visible together."

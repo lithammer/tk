@@ -4,8 +4,15 @@ or External Blockers, and holds no unfinished Tickets.
 ranks ready Tickets by Effective Priority, then their own Priority, then
 Effort (low first), then creation order. Unset Priority ranks as P2 and
 unset Effort as medium. Effective Priority includes work a Ticket unblocks,
-but not work outside the current Scope or Plan selection. If the selected
-Ticket inherits a higher Priority, tk explains why on standard error.
+but not work outside the current Scope or Plan selection.
+.PP
+When the selected Ticket inherits a higher Priority, tk prints one line
+on standard error. For example, if tk\-1 blocks an Epic that holds the P0
+Ticket tk\-2, the line names tk\-2 as the source of the Priority.
+.PP
+.nf
+tk\-1: Effective Priority P0 via tk\-2: Ship the release
+.fi
 .PP
 Use
 .B \-\-plan

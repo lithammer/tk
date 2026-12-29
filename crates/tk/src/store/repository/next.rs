@@ -1,21 +1,7 @@
 //! `tk next` ready-Ticket selection with Effective Priority (ADR-0015).
 //!
-//! A ready Ticket is one whose Item Status is `open` — an open Lifecycle and
-//! an idle Work State (ADR-0043), so work already under way is never offered
-//! again — with no unresolved Dependencies, no unresolved External Blockers,
-//! and every Ticket it holds `done` (ADR-0055). Each ready candidate's
-//! *Effective Priority* is the lowest Priority reachable through unresolved
-//! Dependency edges, an Epic's Containment edges, or a Ticket Container it is
-//! held by, bounded by Scope and Plan membership (ADR-0050).
-//! Selection sorts by `(effective_priority, own_priority, effort, created_seq)` so a ticket inherits
-//! urgency from work that transitively waits on it, and smaller work wins among
-//! equally important candidates (ADR-0015).
-//!
-//! The Repository Store owns readiness, scope interpretation, Effective
-//! Priority computation, and creation-order tie breaks. The command
-//! renderer owns the compact stdout row and the optional stderr
-//! rationale, so the typed [`NextTicket`] carries the Display ID, the
-//! title, and an optional [`Rationale`].
+//! Scope and Plan membership limit which Tickets contribute Priority.
+//! Work outside the selection can still block readiness (ADR-0050).
 
 use rusqlite::{OptionalExtension, params};
 
@@ -23,43 +9,34 @@ use crate::domain::priority::Priority;
 
 use super::Store;
 
-/// One ready Ticket selected by [`next_ready_ticket`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NextTicket {
-    /// Pending Promotion Binding, derived with this Item row (ADR-0041).
     pub has_pending_promotion: bool,
     pub display_id: String,
     pub title: String,
-    /// Populated only when Effective Priority < own Priority — i.e. the
-    /// urgency was inherited from a Blocked Item rather than the candidate
-    /// itself.
+    /// Present only when Effective Priority outranks the Ticket's own Priority.
     pub rationale: Option<Rationale>,
 }
 
-/// Selection rationale. Rendered on stderr (ADR-0015) so `id="$(tk next)"`
-/// scripting stays uncluttered on stdout.
+/// The contributor can be several Dependencies away or in a blocked Epic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rationale {
     pub effective_priority: Priority,
-    pub blocked_display_id: String,
+    pub contributor_display_id: String,
+    pub contributor_title: String,
 }
 
-/// Scope input for ready-Ticket selection.
 #[derive(Debug, Clone)]
 pub enum NextScope<'a> {
-    /// No Scope; consider every ready Ticket in the store.
+    /// Consider every ready Ticket in the Store.
     None,
-    /// Restrict selection to a resolved Container and every Ticket it holds,
-    /// directly or through a Ticket it holds, carrying the stable `items.id`.
-    /// The command layer resolves the `<epic-id>` argument / `TK_SCOPE` and
-    /// rejects a Ticket that holds none before reaching here, so the store
-    /// trusts the value is a Container (ADR-0022, ADR-0055).
+    /// The caller resolves the Container to its stable `items.id`.
+    /// Scope includes Tickets it holds directly or through another Ticket.
     Container(&'a str),
-    /// Plan membership, optionally intersected with a resolved Container Scope.
+    /// Limit Plan members to the given Container, if any.
     Plan(Option<&'a str>),
 }
 
-/// Read options for ready-Ticket selection.
 #[derive(Debug, Clone)]
 pub struct NextOptions<'a> {
     pub scope: NextScope<'a>,
@@ -73,30 +50,22 @@ impl Default for NextOptions<'_> {
     }
 }
 
-/// Why [`next_ready_ticket`] returned no Ticket. A successful query returns
-/// `Ok(Some(NextTicket))` when something is ready and `Ok(None)` when nothing
-/// is — `tk next` maps the empty case to exit 1, but it is a normal result,
-/// not a failure, so it rides the `Ok(None)` channel. Scope resolution lives
-/// in the command layer, so the only error the store raises is a SQLite fault.
 #[derive(Debug, thiserror::Error)]
 pub enum NextError {
     #[error(transparent)]
     Storage(#[from] rusqlite::Error),
 }
 
-/// SQL ordering already guarantees `eff.ep <= ann.priority`, so a
-/// difference between the two Priority columns means Effective
-/// Priority came from a Blocked Item and a rationale is owed. The
-/// contributor sub-SELECT picks the lowest-`created_seq` Ticket carrying
-/// that Priority to ensure a deterministic rationale row.
+/// Keep only `(start_id, node_id)` in `reachable`. UNION must see the same
+/// pair on each visit to stop cycles through Dependencies and Containment.
 ///
-/// Unset Priority ranks as P2 only in this query; stored values stay unset.
-/// The Effort rank sorts an unset Effort with `medium`, so setting one moves a
-/// Ticket only in the direction it names (ADR-0015).
+/// Triage and parked Tickets pass Priority along but supply none of their
+/// own. Filter them out of `contributions` only after following their edges.
+/// Each ready Ticket reaches itself, so a higher Priority must come from
+/// another Ticket.
 ///
-/// `selected` keeps Epics that carry Dependency paths to Plan members, even
-/// though Epics cannot be members. Readiness still checks blockers outside
-/// this boundary (ADR-0050).
+/// `selected` keeps Epics that connect Plan members even though an Epic
+/// cannot join the Plan (ADR-0050).
 const NEXT_READY_TICKET_SQL: &str = concat!(
     "with recursive ",
     scoped_ids_sql!("?2"),
@@ -153,61 +122,63 @@ const NEXT_READY_TICKET_SQL: &str = concat!(
        where held.container_class = 'ticket' \
          and c.status <> 'done' \
   ), \
-  reachable(start_id, node_id, path, depth) as ( \
-      select id, id, ',' || id || ',', 0 \
+  reachable(start_id, node_id) as ( \
+      select id, id \
         from selected \
        where item_class = 'ticket' \
          and status = 'open' \
          and work_state = 'idle' \
-      union all \
-      select r.start_id, e.dst, r.path || e.dst || ',', r.depth + 1 \
+      union \
+      select r.start_id, e.dst \
         from reachable r \
         join prop_edge e on e.src = r.node_id \
-       where r.depth < 1024 \
-         and instr(r.path, ',' || e.dst || ',') = 0 \
   ), \
-  eff(start_id, ep) as ( \
-      select r.start_id, min(coalesce(i.priority, 'P2')) \
+  contributions as not materialized ( \
+      select r.start_id, i.id, coalesce(i.priority, 'P2') as priority, i.created_seq \
         from reachable r \
         join items i on i.id = r.node_id \
        where i.item_class = 'ticket' \
          and i.status <> 'done' \
          and i.selection_state = 'accepted' \
-       group by r.start_id \
-  ) \
-select ann.display_value, ann.priority, eff.ep, \
-       ( \
-           select contributor.display_value \
-             from reachable r2 \
-             join items contributor on contributor.id = r2.node_id \
-            where r2.start_id = ann.id \
-              and contributor.item_class = 'ticket' \
-              and contributor.status <> 'done' \
-              and contributor.selection_state = 'accepted' \
-              and coalesce(contributor.priority, 'P2') = eff.ep \
-              and r2.node_id <> ann.id \
-            order by contributor.created_seq asc \
-            limit 1 \
-       ) as contributor_display, \
-       ann.title, ",
+  ), \
+  effective(start_id, priority) as ( \
+      select start_id, min(priority) from contributions group by start_id \
+  ), \
+  pick as ( \
+      select ann.id, ann.display_value, ann.title, \
+             case when effective.priority < ann.priority \
+                  then effective.priority end as inherited_priority, \
+             ",
     pending_promotion_sql!("ann"),
-    " \
-  from annotated ann \
-  join eff on eff.start_id = ann.id \
- where ann.item_class = 'ticket' \
-   and ann.status = 'open' \
-   and ann.work_state = 'idle' \
-   and ann.selection_state = 'accepted' \
-   and not ann.has_unresolved_dependency \
-   and not ann.has_unfinished_held_ticket \
-   and not ann.has_unresolved_external_blocker \
- order by eff.ep asc, ann.priority asc, \
-          case ann.effort when 'low' then 0 when 'high' then 2 else 1 end asc, \
-          ann.created_seq asc \
- limit 1"
+    " as pending \
+        from annotated ann \
+        join effective on effective.start_id = ann.id \
+       where ann.item_class = 'ticket' \
+         and ann.status = 'open' \
+         and ann.work_state = 'idle' \
+         and ann.selection_state = 'accepted' \
+         and not ann.has_unresolved_dependency \
+         and not ann.has_unfinished_held_ticket \
+         and not ann.has_unresolved_external_blocker \
+       order by effective.priority asc, ann.priority asc, \
+                case ann.effort when 'low' then 0 when 'high' then 2 else 1 end asc, \
+                ann.created_seq asc \
+       limit 1 \
+  ) \
+select pick.display_value, pick.title, pick.pending, pick.inherited_priority, \
+       contributor.display_value, contributor.title \
+  from pick \
+  left join items contributor on contributor.id = ( \
+      select id from contributions \
+       where start_id = pick.id and pick.inherited_priority is not null \
+         and priority = pick.inherited_priority \
+       order by created_seq asc \
+       limit 1 \
+  )"
 );
 
-/// Select the next ready Ticket from current Repository Store state.
+/// Return `Ok(None)` when no Ticket is ready. Read the pick and its
+/// contributor from the same Store snapshot.
 pub fn next_ready_ticket(
     store: &Store,
     options: NextOptions<'_>,
@@ -225,39 +196,24 @@ pub fn next_ready_ticket(
             NEXT_READY_TICKET_SQL,
             params![scope_mode, scope_id, plan],
             |row| {
-                let display_id: String = row.get(0)?;
-                let own_priority: Priority = row.get(1)?;
-                let effective_priority: Priority = row.get(2)?;
-                let contributor: Option<String> = row.get(3)?;
-                let title: String = row.get(4)?;
+                let rationale = match row.get::<_, Option<Priority>>(3)? {
+                    None => None,
+                    Some(effective_priority) => Some(Rationale {
+                        effective_priority,
+                        contributor_display_id: row.get(4)?,
+                        contributor_title: row.get(5)?,
+                    }),
+                };
                 Ok(NextTicket {
-                    has_pending_promotion: row.get(5)?,
-                    display_id,
-                    title,
-                    rationale: build_rationale(own_priority, effective_priority, contributor),
+                    display_id: row.get(0)?,
+                    title: row.get(1)?,
+                    has_pending_promotion: row.get(2)?,
+                    rationale,
                 })
             },
         )
         .optional()
         .map_err(NextError::Storage)
-}
-
-fn build_rationale(
-    own_priority: Priority,
-    effective_priority: Priority,
-    contributor: Option<String>,
-) -> Option<Rationale> {
-    if own_priority == effective_priority {
-        return None;
-    }
-    // SQL ordering proved EP < own Priority, but the contributor SELECT
-    // yields SQL NULL when the lowest EP comes from the candidate itself
-    // — in which case there's no foreign rationale to render.
-    let blocked_display_id = contributor?;
-    Some(Rationale {
-        effective_priority,
-        blocked_display_id,
-    })
 }
 
 #[cfg(test)]
@@ -365,8 +321,6 @@ mod tests {
     #[test]
     fn effective_priority_promotes_a_ticket_when_a_blocked_one_outranks_it() {
         let store = open_seeded();
-        // blocked has high priority, can't be picked, but its blocker
-        // inherits the higher priority via Effective Priority.
         seed(&store, "blocker", "tk-1", Priority::P3, 1);
         seed(&store, "blocked-high", "tk-2", Priority::P0, 2);
         insert_dependency(&store.conn, "blocker", "blocked-high").unwrap();
@@ -375,12 +329,10 @@ mod tests {
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
             .expect("a ready ticket");
-        // Effective Priority of `blocker` is P0 (inherited via `blocked-high`),
-        // so it sorts ahead of `ready` (P1, own = effective).
         assert_eq!(ticket.display_id, "tk-1");
         let rationale = ticket.rationale.expect("rationale required");
         assert_eq!(rationale.effective_priority, Priority::P0);
-        assert_eq!(rationale.blocked_display_id, "tk-2");
+        assert_eq!(rationale.contributor_display_id, "tk-2");
     }
 
     fn set_effort(store: &Store, id: &str, effort: &str) {
@@ -412,8 +364,7 @@ mod tests {
 
     #[test]
     fn unset_effort_ties_with_medium_between_low_and_high() {
-        // If unset sorted first, tk-3 would lead; if last, it would trail
-        // tk-1; if between low and medium, it would pass tk-2 (ADR-0015).
+        // Creation order must break ties between unset and medium Effort.
         let store = open_seeded();
         for (id, display, seq, effort) in [
             ("big", "tk-1", 1, Some("high")),
@@ -435,9 +386,6 @@ mod tests {
 
     #[test]
     fn effort_reorders_only_within_a_priority() {
-        // Newer small work overtakes older large work of the same Priority,
-        // and the large Ticket waits for as long as that continues; raising
-        // its Priority is the remedy, which Effort never overrides.
         let store = open_seeded();
         seed(&store, "big", "tk-1", Priority::P2, 1);
         set_effort(&store, "big", "high");
@@ -580,7 +528,7 @@ mod tests {
             .unwrap();
         mark_done(&store, "done-held");
 
-        // The parked Ticket is not offered, yet it still holds the Container.
+        // The parked Ticket still blocks the Container that holds it.
         assert_eq!(pick(&store, NextScope::None), None);
 
         mark_done(&store, "parked-held");
@@ -598,7 +546,7 @@ mod tests {
         assert_eq!(ticket.display_id, "tk-2");
         let rationale = ticket.rationale.expect("inherited urgency");
         assert_eq!(rationale.effective_priority, Priority::P0);
-        assert_eq!(rationale.blocked_display_id, "tk-1");
+        assert_eq!(rationale.contributor_display_id, "tk-1");
     }
 
     #[test]
@@ -658,9 +606,60 @@ mod tests {
     }
 
     #[test]
+    fn effective_priority_reaches_beyond_1024_dependencies() {
+        let store = open_seeded();
+        seed(&store, "gate", "tk-1", Priority::P3, 1);
+        seed(&store, "release", "tk-2", Priority::P0, 2);
+        seed(&store, "other", "tk-3", Priority::P1, 3);
+        let mut previous = String::from("gate");
+        for seq in 4..4 + 1024 {
+            let epic = format!("epic-{seq}");
+            seed_epic(&store, &epic, &format!("tk-{seq}"), seq);
+            insert_dependency(&store.conn, &previous, &epic).unwrap();
+            previous = epic;
+        }
+        insert_dependency(&store.conn, &previous, "release").unwrap();
+
+        let ticket = pick(&store, NextScope::None).unwrap();
+        assert_eq!(ticket.display_id, "tk-1");
+        assert_eq!(ticket.rationale.unwrap().contributor_display_id, "tk-2");
+    }
+
+    #[test]
+    fn effective_priority_crosses_an_epic_whose_child_blocks_it() {
+        let store = open_seeded();
+        seed(&store, "gate", "tk-1", Priority::P2, 1);
+        seed_epic(&store, "epic", "tk-2", 2);
+        seed_child(&store, "child", "tk-3", Priority::P3, "epic", 3);
+        seed(&store, "release", "tk-4", Priority::P0, 4);
+        insert_dependency(&store.conn, "gate", "epic").unwrap();
+        insert_dependency(&store.conn, "child", "epic").unwrap();
+        insert_dependency(&store.conn, "child", "release").unwrap();
+
+        // Bound the walk so a cycle fails the test instead of hanging it.
+        store.conn.progress_handler(1_000_000, Some(|| true));
+        let ticket = pick(&store, NextScope::None).unwrap();
+        assert_eq!(ticket.display_id, "tk-1");
+        assert_eq!(ticket.rationale.unwrap().contributor_display_id, "tk-4");
+    }
+
+    #[test]
+    fn earliest_created_contributor_supplies_both_display_id_and_title() {
+        let store = open_seeded();
+        seed(&store, "gate", "tk-1", Priority::P3, 1);
+        seed(&store, "later", "tk-2", Priority::P0, 3);
+        seed(&store, "earlier", "tk-3", Priority::P0, 2);
+        insert_dependency(&store.conn, "gate", "later").unwrap();
+        insert_dependency(&store.conn, "gate", "earlier").unwrap();
+
+        let ticket = pick(&store, NextScope::None).unwrap();
+        let rationale = ticket.rationale.unwrap();
+        assert_eq!(rationale.contributor_display_id, "tk-3");
+        assert_eq!(rationale.contributor_title, "earlier");
+    }
+
+    #[test]
     fn effective_priority_propagates_through_a_transitive_blocked_by_chain() {
-        // ready P3 -> mid P3 -> tail P0. Through transitive deps, the ready
-        // candidate inherits min priority P0.
         let store = open_seeded();
         seed(&store, "ready", "tk-1", Priority::P3, 1);
         seed(&store, "mid", "tk-2", Priority::P3, 2);
@@ -674,7 +673,7 @@ mod tests {
         assert_eq!(ticket.display_id, "tk-1");
         let rationale = ticket.rationale.expect("multi-hop rationale required");
         assert_eq!(rationale.effective_priority, Priority::P0);
-        assert_eq!(rationale.blocked_display_id, "tk-3");
+        assert_eq!(rationale.contributor_display_id, "tk-3");
     }
 
     fn seed_triage(store: &Store, id: &str, display: &str, created_seq: i64) {
@@ -695,9 +694,7 @@ mod tests {
 
     #[test]
     fn triage_ticket_is_never_selected_even_when_it_blocks_accepted_work() {
-        // `triage` blocks `high` (P0): without the accepted-only candidate
-        // filter, `triage` would inherit P0 via Effective Priority and win. It
-        // must be excluded; `high` is blocked, so the ready P2 `ready` wins.
+        // Without the acceptance check, the triage Ticket would inherit P0 and win.
         let store = open_seeded();
         seed_triage(&store, "triage", "tk-1", 1);
         seed(&store, "high", "tk-2", Priority::P0, 2);
@@ -712,11 +709,7 @@ mod tests {
 
     #[test]
     fn an_active_ticket_is_never_selected() {
-        // Readiness spans both axes after ADR-0043 split them: an `open`
-        // Lifecycle no longer means "not started". Without the
-        // `work_state = 'idle'` term the P0 someone is already working would
-        // outrank the untouched P2 and `tk next` would keep recommending work
-        // in progress.
+        // An active Ticket still has an `open` Lifecycle (ADR-0043).
         let store = open_seeded();
         insert_fixture_item(
             &store.conn,
@@ -757,8 +750,7 @@ mod tests {
 
     #[test]
     fn parked_ticket_is_never_selected_as_a_direct_candidate() {
-        // The accepted goal gives the parked blocker Effective Priority P0.
-        // Candidate selection must still exclude it in favor of ready work.
+        // The parked blocker would beat the ready P2 if it were eligible.
         let store = open_seeded();
         seed_parked(&store, "held", "tk-1", Priority::P0, 1);
         seed(&store, "ready", "tk-2", Priority::P2, 2);
@@ -773,10 +765,6 @@ mod tests {
 
     #[test]
     fn parked_ticket_does_not_contribute_effective_priority() {
-        // accepted `blocker` (P3) blocks parked `held` (P0): the parked node
-        // carries a real Priority, so unlike a triage NULL it would inherit P0
-        // to `blocker` unless the `eff` CTE filters to accepted contributors.
-        // With the filter `blocker` stays at its own P3, so the ready P2 wins.
         let store = open_seeded();
         seed(&store, "blocker", "tk-1", Priority::P3, 1);
         seed_parked(&store, "held", "tk-2", Priority::P0, 2);
@@ -791,11 +779,7 @@ mod tests {
 
     #[test]
     fn parked_ticket_is_not_named_as_the_rationale_contributor() {
-        // accepted `blocker` (P3) blocks both parked `held` (P0, earlier) and
-        // accepted `goal` (P0, later). The P0 Effective Priority must be
-        // attributed to the accepted `goal`, not the parked `held`, even though
-        // `held` shares the Priority and has the lower created_seq the
-        // contributor SELECT would otherwise prefer.
+        // The parked Ticket would win on creation order if it could contribute.
         let store = open_seeded();
         seed(&store, "blocker", "tk-1", Priority::P3, 1);
         seed_parked(&store, "held", "tk-2", Priority::P0, 2);
@@ -809,12 +793,11 @@ mod tests {
         assert_eq!(ticket.display_id, "tk-1");
         let rationale = ticket.rationale.expect("inherited-priority rationale");
         assert_eq!(rationale.effective_priority, Priority::P0);
-        assert_eq!(rationale.blocked_display_id, "tk-3");
+        assert_eq!(rationale.contributor_display_id, "tk-3");
     }
 
     #[test]
     fn effective_priority_passes_through_a_triage_ticket() {
-        // A triage Ticket passes the blocked Ticket’s Priority along the chain.
         let store = open_seeded();
         seed(&store, "blocker", "tk-1", Priority::P3, 1);
         seed_triage(&store, "mid", "tk-2", 2);
@@ -829,13 +812,11 @@ mod tests {
         assert_eq!(ticket.display_id, "tk-1");
         let rationale = ticket.rationale.expect("inherited-priority rationale");
         assert_eq!(rationale.effective_priority, Priority::P0);
-        assert_eq!(rationale.blocked_display_id, "tk-3");
+        assert_eq!(rationale.contributor_display_id, "tk-3");
     }
 
     #[test]
     fn effective_priority_passes_through_a_parked_ticket() {
-        // A parked Ticket passes on the blocked Ticket’s Priority but contributes
-        // none of its own.
         let store = open_seeded();
         seed(&store, "blocker", "tk-1", Priority::P3, 1);
         seed_parked(&store, "mid", "tk-2", Priority::P1, 2);
@@ -850,6 +831,6 @@ mod tests {
         assert_eq!(ticket.display_id, "tk-1");
         let rationale = ticket.rationale.expect("inherited-priority rationale");
         assert_eq!(rationale.effective_priority, Priority::P0);
-        assert_eq!(rationale.blocked_display_id, "tk-3");
+        assert_eq!(rationale.contributor_display_id, "tk-3");
     }
 }
