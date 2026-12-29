@@ -114,11 +114,11 @@ to another repository to share a Store.
 | --- | --- |
 | Fresh repository | Run `tk init`. |
 | Healthy association | Work normally; `tk init` reports the existing Store. |
-| Legacy Store in Git metadata | Stop all tk processes, run `tk init`, and keep old binaries stopped until cleanup finishes. |
+| Legacy Store in Git metadata | [Migrate the Store with v0.16.0](#migrate-a-store-from-git-metadata) before upgrading. |
 | Lost pointer or moved checkout | Run `tk init` to inspect ranked evidence and copy a complete `tk init --attach <Store ID>` command. A uniquely identified Vacant Store may be repaired automatically. |
 | Start separately after a broken association | Run `tk init --new`; prior Stores remain intact. |
 | Missing or corrupt manifest | Restore the metadata manually; init cannot reconstruct it. |
-| Interrupted migration | Retry `tk init`; retain both copies and all progress records until it succeeds. |
+| Interrupted migration | [Resume migration with v0.16.0](#migrate-a-store-from-git-metadata) in the original repository. |
 | Interrupted attachment | Retry the same attach command; use plain `tk init` if the association is already healthy. |
 
 Attachment requires release of the former repository's ownership. If the former
@@ -126,12 +126,6 @@ checkout's parent path is unavailable, restore access before retrying: tk cannot
 tell a deleted checkout from a missing volume. After moving a whole checkout,
 the old checkout directory must be readable so tk can establish that its `.git`
 entry is absent. Healthy associations refuse both `--attach` and `--new`.
-
-Migration preserves Tickets, Local Fields, Plans, Mutations, and Store Backups.
-Before pointer installation, retry rebuilds from legacy data; afterward, the
-new Store is authoritative and retry finishes cleanup. If legacy files changed
-after cutover, preserve both Stores and restore manually. Windows recovery
-covers process interruption; sudden-power-loss safety is not established.
 
 Ordinary commands read Git metadata and leave the manifest untouched, but need
 write access to the Store for SQLite and lock files. In a sandbox, grant the
@@ -145,6 +139,28 @@ your platform to the Store directory's absolute path and retry the command.
 
 - On Unix, set `SQLITE_TMPDIR`.
 - On Windows, set both `TMP` and `TEMP`.
+
+### Migrate a Store from Git metadata
+
+Starting with v0.17.0, tk refuses to open or replace a legacy Store
+or a Store with an unfinished migration.
+[v0.16.0](https://github.com/lithammer/tk/releases/tag/v0.16.0) is the last
+release that can start or finish the move.
+
+1. Stop all tk processes, including those in linked Workspaces. Keep other
+   tk processes stopped until cleanup finishes.
+2. Run `tk init` with v0.16.0 in the original repository. If the move was
+   interrupted, repeat the command with the same data directory.
+3. Check for `migration.json` beside `tk.db` in the destination Store.
+   If `tk init` fails or the file remains after success, keep all copies
+   and migration records for manual recovery. Never delete the file to
+   bypass the check.
+4. Upgrade to v0.17.0 or later once cleanup finishes.
+
+Before Git's `tk.storeId` points to the new Store, a retry rebuilds it from
+the legacy copy. After that, v0.16.0 uses the new Store and finishes cleanup.
+If the legacy files have changed since the switch, v0.16.0 stops and leaves
+both copies in place.
 
 ## License
 

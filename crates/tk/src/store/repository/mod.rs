@@ -315,20 +315,15 @@ pub fn open_existing_recording_backup<R: ProcRunner + ?Sized>(
     let paths = discovery::discover_paths(runner, cwd)?;
     let root = super::association::stores_root(data_root)?;
     let common = super::association::canonical_common(&paths)?;
-    let pointer = super::association::pointer(runner, cwd)?;
-    if pointer.is_none() {
-        super::association::refuse_legacy(&common)?;
-    }
-    let id = pointer.ok_or(OpenError::StoreMissing)?;
+    super::association::refuse_legacy(&common)?;
+    let id = super::association::pointer(runner, cwd)?.ok_or(OpenError::StoreMissing)?;
     let dir = root.join(id.text());
     let guard = super::association::lock_store(&dir, false)?;
     open_associated(&dir, guard, clock, backup_path, || {
         if super::association::pointer(runner, cwd)?.as_ref() != Some(&id) {
             return Err(super::association::Error::Recovery.into());
         }
-        let db_path = super::association::validate(&root, &id, &common)?;
-        super::relocation::access(&root, &common, &id)?;
-        Ok(db_path)
+        Ok(super::association::validate(&root, &id, &common)?)
     })
 }
 

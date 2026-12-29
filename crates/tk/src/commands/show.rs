@@ -396,7 +396,6 @@ mod tests {
         let mut stdin = std::io::Cursor::new(Vec::new());
         let mut deps = Deps {
             data_root: Some(&store.data_root),
-            migration_boundary: |_| Ok(()),
             stdout: &mut stdout,
             stdout_is_terminal: false,
             stdin_is_terminal: || false,

@@ -11,6 +11,11 @@
 //! application turning a Local Item into a Backend Item in place, and the
 //! post-sync Mutation Log read that says whether the operation resolved), and
 //! the `sql_value` SQLite value mapping for the domain enums.
+//!
+//! [`association`] blocks Store access and initialization if the Git Common
+//! Directory contains `tk/` or `tk-migration.json`. A leftover `tk-migration.lock`
+//! alone does not block access. If a Store contains `migration.json`, tk
+//! refuses to open it or attach it even if Git lost its pointer.
 
 pub mod association;
 pub mod backup;
@@ -20,7 +25,6 @@ pub mod migrations;
 pub mod mutations;
 pub mod promotion;
 pub(crate) mod recovery;
-pub mod relocation;
 pub mod repository;
 pub mod sequences;
 mod sql_value;

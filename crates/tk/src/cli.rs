@@ -140,8 +140,6 @@ impl CommandError {
 /// implementor, so commands can call `gen_range` etc. on `*deps.rng` once a
 /// caller imports the extension trait.
 pub struct Deps<'a> {
-    /// An error stops migration at the checkpoint; production uses a no-op.
-    pub migration_boundary: crate::store::relocation::Observer,
     pub stdout: &'a mut dyn Write,
     pub stdout_is_terminal: bool,
     pub stderr: &'a mut dyn Write,
@@ -210,13 +208,20 @@ enum Command {
     Unpark(commands::unpark::Args),
     /// Initialize the Repository Store for the current Git repository.
     ///
-    /// Stores live in platform-local user data outside the checkout. Stop all tk
-    /// processes before running init to migrate a legacy Store from Git metadata.
-    /// Init repairs uniquely identified Vacant Stores; other broken associations
-    /// print ranked evidence and complete recovery commands.
-    /// Attachment requires valid metadata and a readable database. Release the
-    /// former repository's pointer before attaching a Store it still owns.
-    /// Both recovery options refuse a healthy association and preserve prior data.
+    /// The Store lives in your user data directory outside the checkout.
+    /// If the association breaks, tk init can repair a uniquely identified
+    /// Vacant Store or show ranked evidence and recovery commands.
+    ///
+    /// Attachment requires valid metadata and a readable database.
+    /// If another repository still owns the Store, release its pointer first.
+    /// Both --attach and --new refuse a healthy association.
+    ///
+    /// Starting with v0.17.0, tk refuses legacy Stores and unfinished migrations.
+    /// To start or resume migration, stop all tk processes and run tk init
+    /// with v0.16.0 in the original repository. Use the same data directory
+    /// on retry. Keep other tk processes stopped until cleanup finishes.
+    /// If init fails or migration.json remains beside tk.db after success,
+    /// keep all copies and records for manual recovery.
     Init(commands::init::Args),
     /// Render the Repository Store List Tree.
     List(commands::list::Args),

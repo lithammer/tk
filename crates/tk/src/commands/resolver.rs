@@ -58,7 +58,6 @@ pub(super) fn initialize_for_command(
         &paths,
         initialize::Options {
             mode,
-            observe: deps.migration_boundary,
             backup_path: &mut backup_path,
         },
     );

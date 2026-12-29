@@ -263,11 +263,21 @@ writes to the Store directory and Git config.
 .PP
 .B Legacy migration
 .PP
-Stop all tk processes and run
-.BR "tk init" .
-Keep old binaries stopped until cleanup finishes. If interrupted, rerun init.
-If tk reports changes to the legacy files after migration, keep both Stores
-and recover manually. Do not remove migration records to bypass a refusal.
+Starting with v0.17.0, tk refuses legacy Stores and unfinished migrations.
+To start or resume migration, stop all tk processes and run
+.B tk init
+with v0.16.0 in the original repository.
+Use the same data directory on retry.
+Keep other tk processes stopped until cleanup finishes.
+.PP
+Check for
+.I migration.json
+beside
+.B tk.db
+in the destination Store.
+If init fails or the file remains after success, keep all copies and
+migration records for manual recovery.
+Upgrade only after cleanup finishes.
 .PP
 .B Broken association
 .PP

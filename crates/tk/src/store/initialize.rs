@@ -16,10 +16,6 @@ pub enum Initialized {
     /// The manifest and repository-local pointer now name this association.
     Attached(PathBuf),
     Recovery(super::recovery::Report),
-    Migrated {
-        from: PathBuf,
-        path: PathBuf,
-    },
 }
 
 #[derive(Clone, Copy)]
@@ -31,7 +27,6 @@ pub enum Mode<'a> {
 
 pub struct Options<'a> {
     pub mode: Mode<'a>,
-    pub observe: super::relocation::Observer,
     /// Path of the Store Backup, if init writes one before returning.
     pub backup_path: &'a mut Option<PathBuf>,
 }
@@ -50,25 +45,20 @@ pub fn initialize(
     use crate::git::association as git;
     let root = association::stores_root(data_root)?;
     let common = association::canonical_common(paths)?;
-    let Options {
-        mode,
-        observe,
-        backup_path,
-    } = options;
-    let _guard = association::lock_init(&root)?;
-    if super::relocation::pending(&common)? {
-        if !matches!(mode, Mode::Plain) {
-            return Err(association::Error::Legacy.into());
-        }
-        let path = super::relocation::migrate(runner, cwd, &root, &common, rng, observe)?;
-        return Ok(Initialized::Migrated {
-            from: common.join("tk"),
-            path,
-        });
+    let Options { mode, backup_path } = options;
+    // Check before lock setup can write into a legacy Store, then check
+    // under the lock for migration records that appeared in the meantime.
+    association::refuse_legacy(&common)?;
+    let _guard = association::lock_init(&root, &common)?;
+    association::refuse_legacy(&common)?;
+    let pointers = association::read_pointers(runner, cwd)?;
+    // --new and --attach can replace duplicate pointers without locking
+    // the Stores they name.
+    for id in pointers.iter().filter_map(association::Pointer::id) {
+        association::refuse_pending_migration(&root.join(id.text()))?;
     }
-    let pointers = git::pointers(runner, cwd).map_err(association::Error::from)?;
-    let pointer = association::parse_pointer(&pointers);
-    if let Ok(Some(id)) = &pointer {
+    let pointer = association::sole_pointer(&pointers);
+    if let Ok(Some(id)) = pointer {
         if association::validate(&root, id, &common).is_ok() {
             let dir = root.join(id.text());
             let guard = association::lock_store(&dir, false)?;
@@ -122,7 +112,6 @@ pub fn initialize(
         let id = association::StoreId::try_from(id.to_owned())?;
         let dir = root.join(id.text());
         let _store_guard = association::lock_store(&dir, true)?;
-        super::relocation::refuse_pending(&dir)?;
         let mut manifest = association::read_manifest(&dir)?;
         let released = super::recovery::released(runner, &manifest, &common);
         if matches!(mode, Mode::Plain)
@@ -156,15 +145,15 @@ pub fn initialize(
     }
     let missing: Vec<_> = pointers
         .iter()
+        .filter_map(association::Pointer::id)
         .filter(|id| {
-            association::StoreId::try_from((*id).clone()).is_ok()
-                && std::fs::symlink_metadata(root.join(id))
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            std::fs::symlink_metadata(root.join(id.text()))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         })
-        .cloned()
+        .map(|id| id.text().to_owned())
         .collect();
     let id = association::StoreId::generate(rng);
-    if pointers.iter().any(|previous| previous == id.text()) {
+    if pointers.iter().any(|previous| previous.id() == Some(&id)) {
         return Err(association::Error::Collision.into());
     }
     let dir = association::reserve(&root, &id)?;

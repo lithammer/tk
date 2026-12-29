@@ -38,7 +38,6 @@ fn main() -> ExitCode {
         rng: &mut rng,
         cwd: &cwd,
         data_root: data_root.as_deref(),
-        migration_boundary,
         styler: tk::render::resolve_styler_from_env(stdout_is_terminal),
     };
 
@@ -77,36 +76,4 @@ impl tk::proc::ProcRunner for InjectedRunner {
     ) -> Result<tk::proc::RunOutput, tk::proc::ProcError> {
         self.0.run_with_stdin(argv, cwd, stdin)
     }
-}
-
-fn migration_boundary(step: tk::store::relocation::Boundary) -> std::io::Result<()> {
-    let failure = std::env::var("TK_TEST_MIGRATION_FAILURE").unwrap_or_default();
-    if failure == format!("crash:{step:?}") {
-        eprint!("interrupted at {step:?}");
-        std::process::exit(99);
-    }
-    if failure == format!("pause:{step:?}") {
-        let gate = std::path::PathBuf::from(std::env::var_os("TK_TEST_MIGRATION_GATE").unwrap());
-        std::fs::write(gate.join("ready"), "").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while !gate.join("release").exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "migration test must release its gate"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-    for (prefix, kind) in [
-        ("full", std::io::ErrorKind::StorageFull),
-        ("deny", std::io::ErrorKind::PermissionDenied),
-    ] {
-        if failure == format!("{prefix}:{step:?}") {
-            return Err(kind.into());
-        }
-    }
-    if failure == format!("{step:?}") {
-        return Err(std::io::Error::other(format!("interrupted at {step:?}")));
-    }
-    Ok(())
 }

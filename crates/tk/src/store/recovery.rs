@@ -2,14 +2,15 @@
 use std::fs;
 use std::path::Path;
 
-use super::association::{self, Error, Manifest, StoreId};
+use super::association::{self, Error, Manifest, Pointer};
+use super::repository::OpenError;
 use crate::git::association as git;
 use crate::proc::ProcRunner;
 
 pub struct Candidate {
     pub id: String,
     pub facts: Vec<Fact>,
-    pub available: Result<(), String>,
+    pub available: Result<(), OpenError>,
 }
 
 pub enum Fact {
@@ -29,7 +30,7 @@ pub struct Report {
 pub(super) fn discover(
     runner: &dyn ProcRunner,
     root: &Path,
-    pointers: &[String],
+    pointers: &[Pointer],
     common: &Path,
     urls: &[String],
 ) -> Result<Vec<Candidate>, Error> {
@@ -43,7 +44,7 @@ pub(super) fn discover(
         let manifest = association::read_manifest(&entry.path());
         let mut facts = Vec::new();
         let mut rank = usize::MAX;
-        if pointers.contains(&id) {
+        if pointers.iter().any(|pointer| pointer.text() == id) {
             rank = 0;
             facts.push(Fact::Referenced);
         }
@@ -69,15 +70,14 @@ pub(super) fn discover(
             candidates.push((rank, id, facts, manifest));
         }
     }
-    for id in pointers {
-        if StoreId::try_from(id.clone()).is_ok()
-            && !candidates
-                .iter()
-                .any(|(_, candidate_id, _, _)| candidate_id == id)
+    for id in pointers.iter().filter_map(Pointer::id) {
+        if !candidates
+            .iter()
+            .any(|(_, candidate_id, _, _)| candidate_id == id.text())
         {
             candidates.push((
                 0,
-                id.clone(),
+                id.text().to_owned(),
                 vec![Fact::Referenced, Fact::MissingStore],
                 Err(Error::Manifest),
             ));
@@ -88,11 +88,11 @@ pub(super) fn discover(
     Ok(candidates
         .into_iter()
         .map(|(_, id, facts, manifest)| {
-            let available = manifest.map_err(|e| e.to_string()).and_then(|manifest| {
+            let available = manifest.map_err(OpenError::from).and_then(|manifest| {
                 let dir = root.join(&id);
-                let _guard = association::lock_store(&dir, false).map_err(|e| e.to_string())?;
-                released(runner, &manifest, common).map_err(|e| e.to_string())?;
-                inspect_database(&dir.join("tk.db")).map_err(|e| e.to_string())
+                let _guard = association::lock_store(&dir, false)?;
+                released(runner, &manifest, common)?;
+                inspect_database(&dir.join("tk.db"))
             });
             Candidate {
                 id,
