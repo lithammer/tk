@@ -141,29 +141,32 @@ mod tests {
     }
 
     fn seed(conn: &Connection) {
-        let ticket = |id, container: Option<(&'static str, &'static str)>, seq| FixtureItem {
+        let ticket = |id, container_id, seq| FixtureItem {
             id,
             display: id,
             title: id,
-            container_id: container.map(|c| c.0),
-            container_class: container.map_or("epic", |c| c.1),
+            container_id,
             created_seq: seq,
             ..FixtureItem::default()
         };
         let epic = FixtureItem {
             id: "e",
             display: "e",
-            item_class: "epic",
-            ticket_kind: None,
-            priority: None,
             title: "e",
             created_seq: 1,
-            ..FixtureItem::default()
+            ..FixtureItem::for_class(ItemClass::Epic)
         };
         insert_fixture_item(conn, epic).unwrap();
         insert_fixture_item(conn, ticket("a", None, 2)).unwrap();
-        insert_fixture_item(conn, ticket("b", Some(("e", "epic")), 3)).unwrap();
-        insert_fixture_item(conn, ticket("c", Some(("a", "ticket")), 4)).unwrap();
+        insert_fixture_item(conn, ticket("b", Some("e"), 3)).unwrap();
+        insert_fixture_item(
+            conn,
+            FixtureItem {
+                container_class: ItemClass::Ticket,
+                ..ticket("c", Some("a"), 4)
+            },
+        )
+        .unwrap();
         insert_fixture_item(conn, ticket("d", None, 5)).unwrap();
     }
 

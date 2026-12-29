@@ -298,8 +298,10 @@ mod tests {
     use super::*;
     use crate::clock::FakeClock;
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::domain::item_class::ItemClass;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::status::ItemStatus;
     use crate::proc::{FakeRunner, RunOutput};
     use crate::render::Styler;
     use crate::store::testing::{
@@ -736,20 +738,17 @@ mod tests {
                 id: "done",
                 display: "tk-1",
                 title: "Done MATCH",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
             FixtureItem {
                 id: "epic",
                 display: "tk-2",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic subject",
                 body: "body MATCH",
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         ] {
             insert_fixture_item(&conn, fixture).unwrap();
@@ -1165,7 +1164,7 @@ mod tests {
                     display: "tk-1",
                     title: "Closed work",
                     body: "shipped the DONEMARKER fix",
-                    status: "done",
+                    status: ItemStatus::Done,
                     created_seq: 1,
                     ..FixtureItem::default()
                 },
@@ -1421,13 +1420,10 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic subject",
                 body: "rollout EPICWORD plan",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();

@@ -1,15 +1,5 @@
-//! Test-only fixture helpers for the Repository Store.
-//!
-//! These bypass the production write API surface so unit tests for
-//! read-side queries (list / next / show / resolve) can seed Tickets,
-//! Epics, Aliases, Dependencies, External Blockers, Mutations, and the
-//! singleton Remote without going through commands that don't exist yet
-//! or that would themselves write Mutations.
-//!
-//! Available to crate tests only — `mod testing` is gated on `#[cfg(test)]`
-//! in `store/mod.rs`. Individual helpers may be unused while only a subset
-//! of the repository surface has landed; the umbrella `#[allow(dead_code)]`
-//! is removed once the surface is complete.
+//! Repository Store fixtures write rows directly so tests can seed Items
+//! without queuing Mutations.
 
 #![allow(dead_code)]
 
@@ -24,6 +14,11 @@ use crate::domain::item_class::ItemClass;
 use crate::domain::lifecycle::Lifecycle;
 use crate::domain::mutation_state::MutationState;
 use crate::domain::mutation_type::MutationType;
+use crate::domain::origin::Origin;
+use crate::domain::priority::Priority;
+use crate::domain::selection_state::SelectionState;
+use crate::domain::status::ItemStatus;
+use crate::domain::ticket_kind::TicketKind;
 use crate::domain::work_state::WorkState;
 use crate::store::migrations;
 
@@ -134,71 +129,67 @@ pub(crate) fn expect_pointer_reads(runner: &crate::proc::FakeRunner, count: usiz
     }
 }
 
-/// Raw Repository Store item fixture used by read-side tests.
-///
-/// Deliberately bypasses production write APIs so tests can seed Epics,
-/// backend-origin items, Dependencies, and External Blockers before the
-/// matching write commands exist.
+/// Use domain enums for closed sets of values, including the derived Item Status.
+/// Keep `backend_kind` as text because the `items` schema leaves its values open.
 #[derive(Debug, Clone, Copy)]
 pub struct FixtureItem<'a> {
     pub id: &'a str,
     pub display: &'a str,
-    pub item_class: &'a str,
-    pub ticket_kind: Option<&'a str>,
-    pub priority: Option<&'a str>,
+    pub item_class: ItemClass,
+    pub ticket_kind: Option<TicketKind>,
+    pub priority: Option<Priority>,
     pub title: &'a str,
     pub body: &'a str,
-    /// Item Status the fixture seeds. Split across the two stored axes on the
-    /// way in, mirroring production, so `"active"` keeps meaning what it did
-    /// before ADR-0043 split the column.
-    pub status: &'a str,
-    /// Work State override. `None` derives it from `status`, which is what
-    /// every ordinary fixture wants; set it to seed the `(done, active)` row
-    /// no writer produces. Only valid on an `accepted` Ticket or an Epic —
-    /// the relocated ADR-0027 conjunct rejects `active` on triage or parked —
-    /// and only against a store past the split, since a pre-split `items` has
-    /// no column to put it in. Setting it on an older store panics.
-    pub work_state: Option<&'a str>,
-    /// Closing Reason for a done Item; Sync Skip clears it on reopen (ADR-0046).
+    pub status: ItemStatus,
+    /// Override the Work State implied by Item Status, even for a done Item.
+    /// Before migration 011, a Store has no column for this override.
+    pub work_state: Option<WorkState>,
     pub closing_reason: Option<&'a str>,
-    pub origin: &'a str,
+    pub origin: Origin,
     pub backend_kind: Option<&'a str>,
     pub backend_key: Option<&'a str>,
     pub container_id: Option<&'a str>,
-    /// Class of the Container `container_id` names; `"ticket"` fixtures a
-    /// Ticket that holds Tickets (ADR-0055). Ignored without a `container_id`.
-    pub container_class: &'a str,
-    /// Selection State override for Ticket fixtures (ADR-0027). `None` derives
-    /// the default `accepted`; set `Some("triage")` (with `priority: None`) or
-    /// `Some("parked")` to fixture those states. Ignored for Epics, which
-    /// always store `NULL`.
-    pub selection_state: Option<&'a str>,
+    /// Defaults to Epic. Without a Container ID, the writer stores NULL.
+    pub container_class: ItemClass,
+    /// Tickets default to `accepted`. Epics always store NULL.
+    pub selection_state: Option<SelectionState>,
     pub created_seq: i64,
     pub created_at: &'a str,
     pub updated_at: &'a str,
 }
 
+impl FixtureItem<'_> {
+    pub fn for_class(item_class: ItemClass) -> Self {
+        match item_class {
+            ItemClass::Ticket => Self::default(),
+            ItemClass::Epic => Self {
+                item_class,
+                ticket_kind: None,
+                priority: None,
+                ..Self::default()
+            },
+        }
+    }
+}
+
 impl Default for FixtureItem<'_> {
-    /// Defaults shaped like the most common live row: a P2 task ticket,
-    /// open, local-origin, no parent. Tests override only the fields they
-    /// care about.
     fn default() -> Self {
         Self {
             id: "",
             display: "",
-            item_class: "ticket",
-            ticket_kind: Some("task"),
-            priority: Some("P2"),
+            item_class: ItemClass::Ticket,
+            ticket_kind: Some(TicketKind::Task),
+            priority: Some(Priority::P2),
             title: "",
             body: "",
-            status: "open",
+            status: ItemStatus::Open,
             work_state: None,
             closing_reason: None,
-            origin: "local",
+            origin: Origin::Local,
             backend_kind: None,
             backend_key: None,
             container_id: None,
-            container_class: "epic",
+            container_class: ItemClass::Epic,
             selection_state: None,
             created_seq: 0,
             created_at: "2026-05-09T00:00:00.000Z",
@@ -207,46 +198,23 @@ impl Default for FixtureItem<'_> {
     }
 }
 
-/// Insert one current-state item plus its `display`-source resolver row.
-// A by-value `FixtureItem` is the ergonomic call shape — every caller passes a
-// fresh inline literal with `..FixtureItem::default()`. The struct crossed the
-// pedantic 256-byte threshold when `selection_state` was added (tk-74); a
-// by-reference signature would add `&` to ~30 fixture call sites for no real
-// gain in a test-only builder.
-#[allow(clippy::large_types_passed_by_value)]
+/// Split Item Status into Lifecycle and Work State for the current schema.
 pub fn insert_fixture_item(conn: &Connection, item: FixtureItem<'_>) -> rusqlite::Result<()> {
-    // Selection State (ADR-0027) is Ticket-only: a Ticket takes the explicit
-    // `selection_state` override or defaults to `accepted`; an Epic always
-    // stores NULL. Deriving from item_class keeps every Epic call site correct
-    // without an override, while triage/parked Ticket fixtures opt in via the
-    // field (paired with `priority: None` for triage, per the combined CHECK).
-    let selection_state =
-        (item.item_class == "ticket").then(|| item.selection_state.unwrap_or("accepted"));
-    // Item Status is derived, not stored (ADR-0043): split the three-valued
-    // fixture spelling across the two columns the way production writes them,
-    // so callers seeding `"active"` keep working untouched. An explicit
-    // `work_state` overrides the derivation — the only way to reach a
-    // `(done, active)` row, which no writer produces.
-    let (status, work_state) = match item.status {
-        "active" => ("open", item.work_state.unwrap_or("active")),
-        lifecycle => (lifecycle, item.work_state.unwrap_or("idle")),
+    let (lifecycle, work_state) = match item.status {
+        ItemStatus::Open => (Lifecycle::Open, WorkState::Idle),
+        ItemStatus::Active => (Lifecycle::Open, WorkState::Active),
+        ItemStatus::Done => (Lifecycle::Done, WorkState::Idle),
     };
-    insert_item_row(conn, &item, status, Some(work_state), selection_state)
+    insert_item_row(
+        conn,
+        &item,
+        lifecycle.text(),
+        Some(item.work_state.unwrap_or(work_state)),
+    )
 }
 
-/// Seed one item into a store frozen BELOW the schema version that split Work
-/// State out of Item Status.
-///
-/// Migration tests reach back past the split with `apply_through`, where
-/// `items.status` still carries the fused three-valued spelling and
-/// `work_state` does not exist. They call this rather than
-/// [`insert_fixture_item`] so the schema version stays where it is statically
-/// known — at the call site that pinned it — instead of being re-discovered
-/// per insert. Both share the `items` + `item_ids` write below, which is the
-/// only part that was ever common.
-// By value for the same reason as its sibling above: callers pass a fresh
-// inline literal, and the struct sits just over clippy's pedantic threshold.
-#[allow(clippy::large_types_passed_by_value)]
+/// Keep the status spellings from before migration 011 even if the CLI
+/// changes how it displays Item Status.
 pub fn insert_pre_split_fixture_item(
     conn: &Connection,
     item: FixtureItem<'_>,
@@ -255,24 +223,26 @@ pub fn insert_pre_split_fixture_item(
         item.work_state.is_none(),
         "a store below the split has no `work_state` column to seed"
     );
-    let selection_state =
-        (item.item_class == "ticket").then(|| item.selection_state.unwrap_or("accepted"));
-    insert_item_row(conn, &item, item.status, None, selection_state)
+    let status = match item.status {
+        ItemStatus::Open => "open",
+        ItemStatus::Active => "active",
+        ItemStatus::Done => "done",
+    };
+    insert_item_row(conn, &item, status, None)
 }
 
-/// Write the `items` row and its `display`-source resolver row together.
-///
-/// The two are a pair: `items` carries a deferred composite foreign key onto
-/// `item_ids`, so a fixture that writes one without the other leaves the
-/// transaction unable to commit. `work_state` is `None` only for a store below
-/// the split, where the column does not exist.
+/// The deferred foreign key requires the Item and its Display ID in one
+/// transaction. Pass `None` for Work State only before migration 011.
 fn insert_item_row(
     conn: &Connection,
     item: &FixtureItem<'_>,
     status: &str,
-    work_state: Option<&str>,
-    selection_state: Option<&str>,
+    work_state: Option<WorkState>,
 ) -> rusqlite::Result<()> {
+    let selection_state = match item.item_class {
+        ItemClass::Ticket => Some(item.selection_state.unwrap_or(SelectionState::Accepted)),
+        ItemClass::Epic => None,
+    };
     let container_class = item.container_id.map(|_| item.container_class);
     let tx = conn.unchecked_transaction()?;
     tx.execute(
@@ -302,14 +272,12 @@ fn insert_item_row(
             item.closing_reason,
         ],
     )?;
-    // `idle` is what migration 011 declares as the column default, so writing
-    // it back would be a no-op on every ordinary fixture. Only a deliberate
-    // `active` — or the `(done, active)` pair no writer produces — needs the
-    // second statement.
-    if let Some(work_state) = work_state.filter(|w| *w != "idle") {
+    // Both schemas share the insert. Since migration 011 defaults Work State
+    // to idle, only rows with active work need a second write.
+    if let Some(WorkState::Active) = work_state {
         tx.execute(
             "update items set work_state = ?2 where id = ?1",
-            params![item.id, work_state],
+            params![item.id, WorkState::Active],
         )?;
     }
     tx.execute(
@@ -377,10 +345,8 @@ pub fn state_of(conn: &Connection, sequence: i64) -> rusqlite::Result<MutationSt
     )
 }
 
-/// The two stored Item Status axes for one Item, as the read-back every
-/// transition test needs: a writer that lands the right Lifecycle while
-/// forgetting its Work State clear leaves a row that renders correctly
-/// everywhere, so only reading both columns catches it (ADR-0043).
+/// Read both columns because a done Lifecycle hides active work in the
+/// displayed Item Status (ADR-0043).
 pub fn item_axes(conn: &Connection, id: &str) -> rusqlite::Result<(Lifecycle, WorkState)> {
     conn.query_row(
         "select status, work_state from items where id = ?1",

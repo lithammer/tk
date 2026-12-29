@@ -1551,7 +1551,10 @@ mod tests {
         ContainerRef, DependencyRef, MutationPayload, Promotion,
     };
     use crate::domain::mutation_type::{AddressedCounterpart, MutationType};
+    use crate::domain::priority::Priority;
     use crate::domain::promotion_plan::MutationDraft;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::store::migrations;
     use crate::store::repository::resolve_item_ref;
     use crate::store::testing::{
@@ -1581,8 +1584,8 @@ mod tests {
                 id,
                 display,
                 title: "Local work",
-                selection_state: Some("parked"),
-                priority: Some("P0"),
+                selection_state: Some(SelectionState::Parked),
+                priority: Some(Priority::P0),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1694,9 +1697,6 @@ mod tests {
 
     #[test]
     fn an_accepted_ticket_stays_accepted_through_promotion() {
-        // Both Selection States a Ticket may carry into Promotion survive it
-        // (GLOSSARY.md Promotion); `parked` is covered above, and `accepted` is
-        // the one the default path takes.
         let mut conn = open_seeded();
         insert_fixture_item(
             &conn,
@@ -1704,8 +1704,8 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Local work",
-                selection_state: Some("accepted"),
-                priority: Some("P2"),
+                selection_state: Some(SelectionState::Accepted),
+                priority: Some(Priority::P2),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1781,12 +1781,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Local epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1827,12 +1824,9 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1906,7 +1900,7 @@ mod tests {
                 id: "backend-child",
                 display: "gh-9",
                 title: "Adopted",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 container_id: Some("epic"),
@@ -1983,7 +1977,7 @@ mod tests {
                 id: "finished",
                 display: "tk-2",
                 title: "Finished",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -2054,7 +2048,7 @@ mod tests {
                 id: "adopted",
                 display: "gh-9",
                 title: "Adopted",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 container_id: Some("epic"),
@@ -2156,13 +2150,10 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: item_class.text(),
-                ticket_kind: (item_class == ItemClass::Ticket).then_some("task"),
-                priority: (item_class == ItemClass::Ticket).then_some("P2"),
                 title: "Current title",
                 body: "Current body",
                 created_seq: sequence,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(item_class)
             },
         )
         .unwrap();
@@ -2213,7 +2204,7 @@ mod tests {
             FixtureItem {
                 id: "backend",
                 display: "gh-1",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/1"),
                 title: "Backend",
@@ -2253,7 +2244,7 @@ mod tests {
                 id: "backend",
                 display: "gh-9",
                 title: "Blocked Backend Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/9"),
                 created_seq: 1,
@@ -2896,7 +2887,7 @@ mod tests {
                     id,
                     display,
                     title: "Already tracked",
-                    origin: "backend",
+                    origin: Origin::Backend,
                     backend_kind: Some("github"),
                     backend_key,
                     created_seq: 5,

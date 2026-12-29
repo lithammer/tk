@@ -265,6 +265,8 @@ mod tests {
     use super::*;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
+    use crate::domain::work_state::WorkState;
     use crate::store::migrations;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, insert_dependency, insert_external_blocker,
@@ -279,7 +281,7 @@ mod tests {
         Store::for_test(conn)
     }
 
-    fn seed_ticket(store: &Store, id: &str, display: &str, status: &str, created_seq: i64) {
+    fn seed_ticket(store: &Store, id: &str, display: &str, status: ItemStatus, created_seq: i64) {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -294,19 +296,16 @@ mod tests {
         .unwrap();
     }
 
-    fn seed_epic(store: &Store, id: &str, display: &str, status: &str, created_seq: i64) {
+    fn seed_epic(store: &Store, id: &str, display: &str, status: ItemStatus, created_seq: i64) {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: id,
                 status,
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -319,7 +318,6 @@ mod tests {
     #[test]
     fn pending_promotion_reads_agree_with_binding_and_preserve_origin_filters() {
         use crate::domain::backend_binding::BackendBinding;
-        use crate::domain::origin::Origin;
         use crate::store::mutations::resolve_backend_binding;
         use crate::store::repository::{grep, next, plan, search, show};
 
@@ -334,7 +332,7 @@ mod tests {
                         display: if is_backend_item { "gh-1" } else { "tk-1" },
                         title: "Work",
                         created_seq: 1,
-                        origin: origin.text(),
+                        origin,
                         backend_kind: is_backend_item.then_some("github"),
                         backend_key: is_backend_item
                             .then_some("https://github.com/test/repo/issues/1"),
@@ -428,9 +426,9 @@ mod tests {
     #[test]
     fn default_view_returns_open_and_active_items() {
         let store = open_seeded();
-        seed_ticket(&store, "open-t", "tk-1", "open", 1);
-        seed_ticket(&store, "active-t", "tk-2", "active", 2);
-        seed_ticket(&store, "done-t", "tk-3", "done", 3);
+        seed_ticket(&store, "open-t", "tk-1", ItemStatus::Open, 1);
+        seed_ticket(&store, "active-t", "tk-2", ItemStatus::Active, 2);
+        seed_ticket(&store, "done-t", "tk-3", ItemStatus::Done, 3);
         let rows = list_rows(&store, ListOptions::default()).unwrap();
         assert_eq!(display_ids(&rows), vec!["tk-1", "tk-2"]);
     }
@@ -438,9 +436,9 @@ mod tests {
     #[test]
     fn ready_excludes_tickets_with_unresolved_dependencies() {
         let store = open_seeded();
-        seed_ticket(&store, "ready", "tk-1", "open", 1);
-        seed_ticket(&store, "blocked-dep", "tk-2", "open", 2);
-        seed_epic(&store, "open-blocker", "tk-3", "open", 3);
+        seed_ticket(&store, "ready", "tk-1", ItemStatus::Open, 1);
+        seed_ticket(&store, "blocked-dep", "tk-2", ItemStatus::Open, 2);
+        seed_epic(&store, "open-blocker", "tk-3", ItemStatus::Open, 3);
         insert_dependency(&store.conn, "open-blocker", "blocked-dep").unwrap();
 
         let rows = list_rows(
@@ -457,8 +455,8 @@ mod tests {
     #[test]
     fn ready_excludes_tickets_with_unresolved_external_blockers() {
         let store = open_seeded();
-        seed_ticket(&store, "ready", "tk-1", "open", 1);
-        seed_ticket(&store, "blocked-ext", "tk-2", "open", 2);
+        seed_ticket(&store, "ready", "tk-1", ItemStatus::Open, 1);
+        seed_ticket(&store, "blocked-ext", "tk-2", ItemStatus::Open, 2);
         insert_external_blocker(&store.conn, "eb1", "blocked-ext", None).unwrap();
 
         let rows = list_rows(
@@ -475,8 +473,8 @@ mod tests {
     #[test]
     fn resolved_blockers_do_not_count() {
         let store = open_seeded();
-        seed_ticket(&store, "ticket", "tk-1", "open", 1);
-        seed_epic(&store, "done-blocker", "tk-2", "done", 2);
+        seed_ticket(&store, "ticket", "tk-1", ItemStatus::Open, 1);
+        seed_epic(&store, "done-blocker", "tk-2", ItemStatus::Done, 2);
         insert_dependency(&store.conn, "done-blocker", "ticket").unwrap();
 
         let rows = list_rows(
@@ -493,11 +491,11 @@ mod tests {
     #[test]
     fn blocked_view_surfaces_tickets_with_any_unresolved_blocker() {
         let store = open_seeded();
-        seed_ticket(&store, "ready", "tk-1", "open", 1);
-        seed_ticket(&store, "blocked-dep", "tk-2", "open", 2);
-        seed_epic(&store, "open-blocker", "tk-3", "open", 3);
+        seed_ticket(&store, "ready", "tk-1", ItemStatus::Open, 1);
+        seed_ticket(&store, "blocked-dep", "tk-2", ItemStatus::Open, 2);
+        seed_epic(&store, "open-blocker", "tk-3", ItemStatus::Open, 3);
         insert_dependency(&store.conn, "open-blocker", "blocked-dep").unwrap();
-        seed_ticket(&store, "blocked-ext", "tk-4", "open", 4);
+        seed_ticket(&store, "blocked-ext", "tk-4", ItemStatus::Open, 4);
         insert_external_blocker(&store.conn, "eb", "blocked-ext", None).unwrap();
 
         let rows = list_rows(
@@ -514,7 +512,7 @@ mod tests {
     #[test]
     fn ready_includes_parent_epic_when_one_child_is_ready() {
         let store = open_seeded();
-        seed_epic(&store, "epic", "tk-1", "open", 1);
+        seed_epic(&store, "epic", "tk-1", ItemStatus::Open, 1);
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -542,15 +540,45 @@ mod tests {
     #[test]
     fn every_view_keeps_done_epics_as_context() {
         for (view, work_state, selection_state, priority) in [
-            (ListView::Default, "idle", "accepted", Some("P2")),
-            (ListView::Ready, "idle", "accepted", Some("P2")),
-            (ListView::Blocked, "idle", "accepted", Some("P2")),
-            (ListView::Active, "active", "accepted", Some("P2")),
-            (ListView::Triage, "idle", "triage", None),
-            (ListView::Parked, "idle", "parked", Some("P2")),
+            (
+                ListView::Default,
+                WorkState::Idle,
+                SelectionState::Accepted,
+                Some(Priority::P2),
+            ),
+            (
+                ListView::Ready,
+                WorkState::Idle,
+                SelectionState::Accepted,
+                Some(Priority::P2),
+            ),
+            (
+                ListView::Blocked,
+                WorkState::Idle,
+                SelectionState::Accepted,
+                Some(Priority::P2),
+            ),
+            (
+                ListView::Active,
+                WorkState::Active,
+                SelectionState::Accepted,
+                Some(Priority::P2),
+            ),
+            (
+                ListView::Triage,
+                WorkState::Idle,
+                SelectionState::Triage,
+                None,
+            ),
+            (
+                ListView::Parked,
+                WorkState::Idle,
+                SelectionState::Parked,
+                Some(Priority::P2),
+            ),
         ] {
             let store = open_seeded();
-            seed_epic(&store, "epic", "tk-1", "done", 1);
+            seed_epic(&store, "epic", "tk-1", ItemStatus::Done, 1);
             insert_fixture_item(
                 &store.conn,
                 FixtureItem {
@@ -566,7 +594,7 @@ mod tests {
                 },
             )
             .unwrap();
-            seed_epic(&store, "finished", "tk-4", "done", 4);
+            seed_epic(&store, "finished", "tk-4", ItemStatus::Done, 4);
             insert_fixture_item(
                 &store.conn,
                 FixtureItem {
@@ -574,7 +602,7 @@ mod tests {
                     display: "tk-3",
                     title: "Done child",
                     container_id: Some("finished"),
-                    status: "done",
+                    status: ItemStatus::Done,
                     selection_state: Some(selection_state),
                     priority,
                     created_seq: 3,
@@ -582,7 +610,7 @@ mod tests {
                 },
             )
             .unwrap();
-            seed_epic(&store, "empty", "tk-5", "done", 5);
+            seed_epic(&store, "empty", "tk-5", ItemStatus::Done, 5);
             insert_external_blocker(&store.conn, "parent-blocker", "epic", None).unwrap();
             if view == ListView::Blocked {
                 insert_external_blocker(&store.conn, "child-blocker", "child", None).unwrap();
@@ -607,14 +635,14 @@ mod tests {
     #[test]
     fn origin_local_filter_excludes_backend_rows() {
         let store = open_seeded();
-        seed_ticket(&store, "local", "tk-1", "open", 1);
+        seed_ticket(&store, "local", "tk-1", ItemStatus::Open, 1);
         insert_fixture_item(
             &store.conn,
             FixtureItem {
                 id: "backend",
                 display: "tk-2",
                 title: "Backend",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("99"),
                 created_seq: 2,
@@ -636,8 +664,8 @@ mod tests {
     #[test]
     fn epic_class_filter_returns_only_epics() {
         let store = open_seeded();
-        seed_epic(&store, "epic", "tk-1", "open", 1);
-        seed_ticket(&store, "ticket", "tk-2", "open", 2);
+        seed_epic(&store, "epic", "tk-1", ItemStatus::Open, 1);
+        seed_ticket(&store, "ticket", "tk-2", ItemStatus::Open, 2);
         let rows = list_rows(
             &store,
             ListOptions {
@@ -652,7 +680,7 @@ mod tests {
     #[test]
     fn epic_class_filter_keeps_done_parent_context() {
         let store = open_seeded();
-        seed_epic(&store, "epic", "tk-1", "done", 1);
+        seed_epic(&store, "epic", "tk-1", ItemStatus::Done, 1);
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -685,7 +713,7 @@ mod tests {
     fn epic_context_requires_a_child_matching_the_origin_filter() {
         // A child outside the Origin filter must not qualify its Epic for context.
         let store = open_seeded();
-        seed_epic(&store, "epic-local-child", "tk-1", "done", 1);
+        seed_epic(&store, "epic-local-child", "tk-1", ItemStatus::Done, 1);
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -698,14 +726,14 @@ mod tests {
             },
         )
         .unwrap();
-        seed_epic(&store, "epic-backend-child", "tk-3", "done", 3);
+        seed_epic(&store, "epic-backend-child", "tk-3", ItemStatus::Done, 3);
         insert_fixture_item(
             &store.conn,
             FixtureItem {
                 id: "backend-child",
                 display: "tk-4",
                 title: "Backend child",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("99"),
                 container_id: Some("epic-backend-child"),
@@ -734,7 +762,7 @@ mod tests {
     #[test]
     fn scope_confines_rows_to_the_epic_and_its_children() {
         let store = open_seeded();
-        seed_epic(&store, "epic", "tk-1", "open", 1);
+        seed_epic(&store, "epic", "tk-1", ItemStatus::Open, 1);
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -747,8 +775,8 @@ mod tests {
             },
         )
         .unwrap();
-        seed_epic(&store, "other-epic", "tk-3", "open", 3);
-        seed_ticket(&store, "loose", "tk-4", "open", 4);
+        seed_epic(&store, "other-epic", "tk-3", ItemStatus::Open, 3);
+        seed_ticket(&store, "loose", "tk-4", ItemStatus::Open, 4);
 
         let rows = list_rows(
             &store,
@@ -764,7 +792,7 @@ mod tests {
     /// Epic `epic` holds Ticket Container `box`, which holds `held`; `loose`
     /// holds nothing and sits outside.
     fn seed_nested_container(store: &Store) {
-        seed_epic(store, "epic", "tk-1", "open", 1);
+        seed_epic(store, "epic", "tk-1", ItemStatus::Open, 1);
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -784,13 +812,13 @@ mod tests {
                 display: "tk-3",
                 title: "Held",
                 container_id: Some("box"),
-                container_class: "ticket",
+                container_class: ItemClass::Ticket,
                 created_seq: 3,
                 ..FixtureItem::default()
             },
         )
         .unwrap();
-        seed_ticket(store, "loose", "tk-4", "open", 4);
+        seed_ticket(store, "loose", "tk-4", ItemStatus::Open, 4);
     }
 
     #[test]
@@ -853,7 +881,7 @@ mod tests {
                 display,
                 title: id,
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq,
                 ..FixtureItem::default()
             },
@@ -864,7 +892,7 @@ mod tests {
     #[test]
     fn ready_excludes_triage_tickets() {
         let store = open_seeded();
-        seed_ticket(&store, "accepted", "tk-1", "open", 1);
+        seed_ticket(&store, "accepted", "tk-1", ItemStatus::Open, 1);
         seed_triage(&store, "triage", "tk-2", 2);
         let rows = list_rows(
             &store,
@@ -880,7 +908,7 @@ mod tests {
     #[test]
     fn triage_view_shows_only_triage_tickets() {
         let store = open_seeded();
-        seed_ticket(&store, "accepted", "tk-1", "open", 1);
+        seed_ticket(&store, "accepted", "tk-1", ItemStatus::Open, 1);
         seed_triage(&store, "triage", "tk-2", 2);
         let rows = list_rows(
             &store,
@@ -900,7 +928,7 @@ mod tests {
                 id,
                 display,
                 title: id,
-                selection_state: Some("parked"),
+                selection_state: Some(SelectionState::Parked),
                 created_seq,
                 ..FixtureItem::default()
             },
@@ -911,7 +939,7 @@ mod tests {
     #[test]
     fn ready_excludes_parked_tickets() {
         let store = open_seeded();
-        seed_ticket(&store, "accepted", "tk-1", "open", 1);
+        seed_ticket(&store, "accepted", "tk-1", ItemStatus::Open, 1);
         seed_parked(&store, "parked", "tk-2", 2);
         let rows = list_rows(
             &store,
@@ -929,8 +957,8 @@ mod tests {
         // Open Lifecycle alone does not imply readiness; Work State must be
         // idle (ADR-0043).
         let store = open_seeded();
-        seed_ticket(&store, "idle", "tk-1", "open", 1);
-        seed_ticket(&store, "working", "tk-2", "active", 2);
+        seed_ticket(&store, "idle", "tk-1", ItemStatus::Open, 1);
+        seed_ticket(&store, "working", "tk-2", ItemStatus::Active, 2);
         let rows = list_rows(
             &store,
             ListOptions {
@@ -945,7 +973,7 @@ mod tests {
     #[test]
     fn parked_view_shows_only_parked_tickets() {
         let store = open_seeded();
-        seed_ticket(&store, "accepted", "tk-1", "open", 1);
+        seed_ticket(&store, "accepted", "tk-1", ItemStatus::Open, 1);
         seed_triage(&store, "triage", "tk-2", 2);
         seed_parked(&store, "parked", "tk-3", 3);
         let rows = list_rows(
@@ -963,7 +991,7 @@ mod tests {
     fn blocked_includes_parked_with_unresolved_blocker() {
         let store = open_seeded();
         seed_parked(&store, "parked", "tk-1", 1);
-        seed_epic(&store, "blocker", "tk-2", "open", 2);
+        seed_epic(&store, "blocker", "tk-2", ItemStatus::Open, 2);
         insert_dependency(&store.conn, "blocker", "parked").unwrap();
         let rows = list_rows(
             &store,
@@ -981,9 +1009,9 @@ mod tests {
         let store = open_seeded();
         // A blocked accepted Ticket and a blocked triage Ticket; only the
         // accepted one belongs in the blocked view (ADR-0027).
-        seed_ticket(&store, "accepted", "tk-1", "open", 1);
+        seed_ticket(&store, "accepted", "tk-1", ItemStatus::Open, 1);
         seed_triage(&store, "triage", "tk-2", 2);
-        seed_epic(&store, "blocker", "tk-3", "open", 3);
+        seed_epic(&store, "blocker", "tk-3", ItemStatus::Open, 3);
         insert_dependency(&store.conn, "blocker", "accepted").unwrap();
         insert_dependency(&store.conn, "blocker", "triage").unwrap();
         let rows = list_rows(
@@ -1000,9 +1028,9 @@ mod tests {
     #[test]
     fn active_view_surfaces_only_active_status_rows() {
         let store = open_seeded();
-        seed_ticket(&store, "open-t", "tk-1", "open", 1);
-        seed_ticket(&store, "active-t", "tk-2", "active", 2);
-        seed_ticket(&store, "done-t", "tk-3", "done", 3);
+        seed_ticket(&store, "open-t", "tk-1", ItemStatus::Open, 1);
+        seed_ticket(&store, "active-t", "tk-2", ItemStatus::Active, 2);
+        seed_ticket(&store, "done-t", "tk-3", ItemStatus::Done, 3);
         let rows = list_rows(
             &store,
             ListOptions {
@@ -1038,7 +1066,7 @@ mod tests {
                 }
             };
             let item_id = state.text();
-            seed_ticket(&store, item_id, &format!("tk-{seq}"), "open", seq);
+            seed_ticket(&store, item_id, &format!("tk-{seq}"), ItemStatus::Open, seq);
             seed_mutation(
                 &store.conn,
                 seq,
@@ -1066,8 +1094,8 @@ mod tests {
     fn every_promotion_mutation_type_is_excluded_from_the_flags() {
         // Use the domain list to catch new Promotion types the SQL misses.
         let store = open_seeded();
-        seed_ticket(&store, "t", "tk-1", "open", 1);
-        seed_epic(&store, "e", "tk-2", "open", 2);
+        seed_ticket(&store, "t", "tk-1", ItemStatus::Open, 1);
+        seed_epic(&store, "e", "tk-2", ItemStatus::Open, 2);
 
         let promotions: Vec<MutationType> = MutationType::ALL
             .into_iter()
@@ -1116,7 +1144,7 @@ mod tests {
         // Edits queued behind a Pending Promotion still need Mutation markers
         // (ADR-0041).
         let store = open_seeded();
-        seed_ticket(&store, "t1", "tk-1", "open", 1);
+        seed_ticket(&store, "t1", "tk-1", ItemStatus::Open, 1);
         seed_mutation(
             &store.conn,
             1,
@@ -1138,7 +1166,7 @@ mod tests {
     #[test]
     fn epic_with_its_own_failed_mutation_reports_failed() {
         let store = open_seeded();
-        seed_epic(&store, "e1", "tk-1", "open", 1);
+        seed_epic(&store, "e1", "tk-1", ItemStatus::Open, 1);
         seed_mutation(
             &store.conn,
             1,
@@ -1159,7 +1187,7 @@ mod tests {
         // The flag is per-Item, not a subtree rollup: a child's unsent edit
         // must not make the parent Epic's own row look unsent.
         let store = open_seeded();
-        seed_epic(&store, "epic", "tk-1", "open", 1);
+        seed_epic(&store, "epic", "tk-1", ItemStatus::Open, 1);
         insert_fixture_item(
             &store.conn,
             FixtureItem {

@@ -132,7 +132,12 @@ pub fn transition(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::testing::{Harness, cwd, expect_git, seed_store, seed_store_at_version};
+    use crate::commands::testing::{
+        Harness, cwd, expect_git, seed_store, seed_store_at_version, store_with_ticket,
+    };
+    use crate::domain::priority::Priority;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::store::testing::{FixtureItem, TmpStore, insert_fixture_item};
     use rusqlite::Connection;
 
@@ -198,7 +203,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Done",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -286,36 +291,9 @@ mod tests {
         assert_eq!(stored.as_deref(), Some("Fixed in PR #12"));
     }
 
-    fn seed_ticket_with_selection(
-        conn: &Connection,
-        id: &str,
-        display: &str,
-        status: &str,
-        selection: &str,
-        priority: Option<&str>,
-    ) {
-        insert_fixture_item(
-            conn,
-            FixtureItem {
-                id,
-                display,
-                title: "Subject",
-                status,
-                priority,
-                selection_state: Some(selection),
-                created_seq: 1,
-                ..FixtureItem::default()
-            },
-        )
-        .unwrap();
-    }
-
     #[test]
     fn start_refuses_a_triage_ticket_pointing_at_accept() {
-        let store = TmpStore::new("repo");
-        let conn = seed_store(&store);
-        seed_ticket_with_selection(&conn, "t1", "tk-1", "open", "triage", None);
-        drop(conn);
+        let store = store_with_ticket(SelectionState::Triage, None);
 
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);
@@ -331,10 +309,7 @@ mod tests {
 
     #[test]
     fn start_refuses_a_parked_ticket_pointing_at_unpark() {
-        let store = TmpStore::new("repo");
-        let conn = seed_store(&store);
-        seed_ticket_with_selection(&conn, "t1", "tk-1", "open", "parked", Some("P2"));
-        drop(conn);
+        let store = store_with_ticket(SelectionState::Parked, Some(Priority::P2));
 
         let cwd_path = cwd();
         let mut h = Harness::new(&cwd_path, &store);

@@ -365,6 +365,8 @@ pub fn unpark_ticket<C: Clock + ?Sized>(
 mod tests {
     use super::*;
     use crate::clock::FakeClock;
+    use crate::domain::origin::Origin;
+    use crate::domain::status::ItemStatus;
     use crate::store::migrations;
     use crate::store::testing::{FixtureItem, insert_fixture_item};
     use rusqlite::Connection;
@@ -376,7 +378,7 @@ mod tests {
         Store::for_test(conn)
     }
 
-    fn seed(store: &Store, id: &str, selection: &str, priority: Option<&str>) {
+    fn seed(store: &Store, id: &str, selection: SelectionState, priority: Option<Priority>) {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -406,7 +408,7 @@ mod tests {
     #[test]
     fn triage_with_priority_becomes_accepted() {
         let mut store = open_seeded();
-        seed(&store, "t", "triage", None);
+        seed(&store, "t", SelectionState::Triage, None);
         let clock = FakeClock::new(1_778_284_800_000);
         let out = accept_ticket(&mut store, &clock, "t", Some(Priority::P1)).unwrap();
         assert_eq!(
@@ -430,7 +432,7 @@ mod tests {
     #[test]
     fn triage_without_priority_is_rejected() {
         let mut store = open_seeded();
-        seed(&store, "t", "triage", None);
+        seed(&store, "t", SelectionState::Triage, None);
         let clock = FakeClock::new(1_778_284_800_000);
         assert!(matches!(
             accept_ticket(&mut store, &clock, "t", None),
@@ -441,7 +443,7 @@ mod tests {
     #[test]
     fn already_accepted_without_priority_is_idempotent_and_keeps_updated_at() {
         let mut store = open_seeded();
-        seed(&store, "t", "accepted", Some("P2"));
+        seed(&store, "t", SelectionState::Accepted, Some(Priority::P2));
         let before = selection_of(&store, "t").2;
         // A later clock would prove a spurious updated_at bump if one happened.
         let clock = FakeClock::new(1_900_000_000_000);
@@ -462,7 +464,7 @@ mod tests {
     #[test]
     fn already_accepted_with_priority_is_rejected() {
         let mut store = open_seeded();
-        seed(&store, "t", "accepted", Some("P2"));
+        seed(&store, "t", SelectionState::Accepted, Some(Priority::P2));
         let clock = FakeClock::new(1_778_284_800_000);
         assert!(matches!(
             accept_ticket(&mut store, &clock, "t", Some(Priority::P0)),
@@ -473,7 +475,7 @@ mod tests {
     #[test]
     fn parked_is_rejected() {
         let mut store = open_seeded();
-        seed(&store, "t", "parked", Some("P2"));
+        seed(&store, "t", SelectionState::Parked, Some(Priority::P2));
         let clock = FakeClock::new(1_778_284_800_000);
         assert!(matches!(
             accept_ticket(&mut store, &clock, "t", None),
@@ -489,12 +491,9 @@ mod tests {
             FixtureItem {
                 id: "e",
                 display: "e",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -508,7 +507,7 @@ mod tests {
     #[test]
     fn accepted_becomes_parked_preserving_priority() {
         let mut store = open_seeded();
-        seed(&store, "t", "accepted", Some("P1"));
+        seed(&store, "t", SelectionState::Accepted, Some(Priority::P1));
         let clock = FakeClock::new(1_900_000_000_000);
         let out = park_ticket(&mut store, &clock, "t").unwrap();
         assert_eq!(
@@ -532,7 +531,7 @@ mod tests {
     #[test]
     fn already_parked_is_idempotent_and_keeps_updated_at() {
         let mut store = open_seeded();
-        seed(&store, "t", "parked", Some("P2"));
+        seed(&store, "t", SelectionState::Parked, Some(Priority::P2));
         let before = selection_of(&store, "t").2;
         let clock = FakeClock::new(1_900_000_000_000);
         let out = park_ticket(&mut store, &clock, "t").unwrap();
@@ -551,8 +550,7 @@ mod tests {
 
     #[test]
     fn parking_an_active_ticket_is_rejected() {
-        // tk-76 Door 2: an accepted Ticket being worked must be stopped before
-        // it can be held; parking it directly would violate `active ⟹ accepted`.
+        // An active Ticket must stay accepted until work stops (ADR-0027).
         let mut store = open_seeded();
         insert_fixture_item(
             &store.conn,
@@ -560,9 +558,9 @@ mod tests {
                 id: "t",
                 display: "t",
                 title: "t",
-                status: "active",
-                priority: Some("P2"),
-                selection_state: Some("accepted"),
+                status: ItemStatus::Active,
+                priority: Some(Priority::P2),
+                selection_state: Some(SelectionState::Accepted),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -587,7 +585,7 @@ mod tests {
     #[test]
     fn parking_triage_is_rejected() {
         let mut store = open_seeded();
-        seed(&store, "t", "triage", None);
+        seed(&store, "t", SelectionState::Triage, None);
         let clock = FakeClock::new(1_778_284_800_000);
         assert!(matches!(
             park_ticket(&mut store, &clock, "t"),
@@ -603,12 +601,9 @@ mod tests {
             FixtureItem {
                 id: "e",
                 display: "e",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -622,7 +617,7 @@ mod tests {
     #[test]
     fn parked_becomes_accepted_preserving_priority() {
         let mut store = open_seeded();
-        seed(&store, "t", "parked", Some("P1"));
+        seed(&store, "t", SelectionState::Parked, Some(Priority::P1));
         let clock = FakeClock::new(1_900_000_000_000);
         let out = unpark_ticket(&mut store, &clock, "t").unwrap();
         assert_eq!(
@@ -646,7 +641,7 @@ mod tests {
     #[test]
     fn already_accepted_unpark_is_idempotent_and_keeps_updated_at() {
         let mut store = open_seeded();
-        seed(&store, "t", "accepted", Some("P2"));
+        seed(&store, "t", SelectionState::Accepted, Some(Priority::P2));
         let before = selection_of(&store, "t").2;
         let clock = FakeClock::new(1_900_000_000_000);
         let out = unpark_ticket(&mut store, &clock, "t").unwrap();
@@ -666,7 +661,7 @@ mod tests {
     #[test]
     fn unparking_triage_is_rejected() {
         let mut store = open_seeded();
-        seed(&store, "t", "triage", None);
+        seed(&store, "t", SelectionState::Triage, None);
         let clock = FakeClock::new(1_778_284_800_000);
         assert!(matches!(
             unpark_ticket(&mut store, &clock, "t"),
@@ -676,10 +671,7 @@ mod tests {
 
     #[test]
     fn park_a_backend_ticket_emits_no_mutation() {
-        // AC #7 / ADR-0027: Selection State is local-only *across the backend
-        // boundary*. Parking a Backend-origin Ticket changes current state but
-        // must not append a Mutation, so the local hold is never pushed
-        // upstream. The local-origin cases above prove the same for local work.
+        // Selection State stays local even on a Backend Ticket (ADR-0027).
         let mut store = open_seeded();
         insert_fixture_item(
             &store.conn,
@@ -687,11 +679,11 @@ mod tests {
                 id: "t",
                 display: "gh-1",
                 title: "t",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
-                priority: Some("P2"),
-                selection_state: Some("accepted"),
+                priority: Some(Priority::P2),
+                selection_state: Some(SelectionState::Accepted),
                 created_seq: 1,
                 ..FixtureItem::default()
             },

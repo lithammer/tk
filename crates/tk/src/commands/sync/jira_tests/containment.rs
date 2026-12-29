@@ -7,8 +7,8 @@ fn omitted_parent_clear_uses_bound_receipt_or_search() {
     for valid_receipt in [true, false] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "done");
-        seed_issue(&conn, "2", true, "done");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
+        seed_issue(&conn, "2", ItemClass::Epic, ItemStatus::Done);
         conn.execute(
             "update items set container_id = '2', container_class = 'epic' where id = '1'",
             [],
@@ -46,7 +46,7 @@ fn omitted_parent_clear_uses_bound_receipt_or_search() {
 fn promoting_epic_children_applies_held_subtask_attachment() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
-    seed_issue(&conn, "20", false, "done");
+    seed_issue(&conn, "20", ItemClass::Ticket, ItemStatus::Done);
     let dir = cwd();
     let mut h = Harness::new(&dir, &store);
     run_local(&mut h, &store, &["add", "--epic", "-m", "Epic"]);
@@ -89,7 +89,7 @@ fn preflight_refusal_leaves_promotion_and_readopt_untouched() {
     for subtask in [false, true] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "20", false, "done");
+        seed_issue(&conn, "20", ItemClass::Ticket, ItemStatus::Done);
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
         let mut add = vec!["add", "-m", "Local Container"];
@@ -121,8 +121,8 @@ fn preflight_refusal_leaves_promotion_and_readopt_untouched() {
     for detach_child in [false, true] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "20", false, "done");
-        seed_issue(&conn, "21", false, "done");
+        seed_issue(&conn, "20", ItemClass::Ticket, ItemStatus::Done);
+        seed_issue(&conn, "21", ItemClass::Ticket, ItemStatus::Done);
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
         run_local(&mut h, &store, &["detach", "PROJ-20"]);

@@ -218,6 +218,8 @@ fn validate_title(title: &str) -> Result<&str, CommandError> {
 mod tests {
     use super::*;
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::domain::origin::Origin;
+    use crate::domain::selection_state::SelectionState;
     use crate::store::testing::{FixtureItem, TmpStore, insert_fixture_item};
 
     #[test]
@@ -256,7 +258,7 @@ mod tests {
                 display: "gh-1",
                 title: "Original",
                 body: "Keep body",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
                 created_seq: 1,
@@ -399,7 +401,7 @@ mod tests {
 
     #[test]
     fn body_sources_replace_literal_text_and_clear_without_changing_title() {
-        for item_class in ["ticket", "epic"] {
+        for item_class in [ItemClass::Ticket, ItemClass::Epic] {
             for source in ["inline", "file", "stdin"] {
                 let fixture = TmpStore::new("repo");
                 let conn = seed_store(&fixture);
@@ -408,13 +410,10 @@ mod tests {
                     FixtureItem {
                         id: "i1",
                         display: "tk-1",
-                        item_class,
-                        ticket_kind: (item_class == "ticket").then_some("task"),
-                        priority: (item_class == "ticket").then_some("P2"),
                         title: "Keep title",
                         body: "Old body",
                         created_seq: 1,
-                        ..FixtureItem::default()
+                        ..FixtureItem::for_class(item_class)
                     },
                 )
                 .unwrap();
@@ -466,7 +465,7 @@ mod tests {
                 display: "gh-1",
                 title: "Original",
                 body: "Steps and context\r\n",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
                 created_seq: 1,
@@ -551,7 +550,7 @@ mod tests {
                 display: "tk-1",
                 title: "Captured",
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -601,11 +600,8 @@ mod tests {
                 id: "e1",
                 display: "tk-2",
                 title: "Epic",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -655,12 +651,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -686,12 +679,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();

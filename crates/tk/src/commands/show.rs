@@ -300,6 +300,8 @@ mod tests {
     use crate::clock::FakeClock;
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::proc::{FakeRunner, RunOutput};
     use crate::render::Styler;
     use crate::store::repository::show::FormerBackendIdentity;
@@ -512,7 +514,7 @@ mod tests {
                 display: "tk-1",
                 title: "Investigate flake",
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -574,12 +576,9 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -631,7 +630,7 @@ mod tests {
                     display: "tk-1",
                     title: "Ticket",
                     body,
-                    status: "done",
+                    status: ItemStatus::Done,
                     closing_reason: Some("Fixed in PR #12"),
                     created_seq: 1,
                     ..FixtureItem::default()
@@ -664,7 +663,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Done, no reason",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 1,
                 ..FixtureItem::default()
             },

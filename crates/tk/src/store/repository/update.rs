@@ -338,6 +338,8 @@ fn write_columns(
 mod tests {
     use super::*;
     use crate::clock::FakeClock;
+    use crate::domain::origin::Origin;
+    use crate::domain::selection_state::SelectionState;
     use crate::store::migrations;
     use crate::store::testing::{
         FixtureItem, commit_promotion, insert_fixture_item, mutation_types,
@@ -374,7 +376,7 @@ mod tests {
                 display,
                 title: "Original",
                 body: "Body0",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some(display),
                 created_seq,
@@ -397,7 +399,7 @@ mod tests {
                 id,
                 display,
                 title: "Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some(display),
                 container_id: Some(container_id),
@@ -414,12 +416,9 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -431,15 +430,12 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some(display),
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -703,8 +699,8 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Held",
-                priority: Some("P2"),
-                selection_state: Some("parked"),
+                priority: Some(Priority::P2),
+                selection_state: Some(SelectionState::Parked),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -775,7 +771,7 @@ mod tests {
                 id: "t1",
                 display: "tk-2",
                 title: "Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("99"),
                 container_id: Some("e1"),
@@ -862,7 +858,7 @@ mod tests {
                 id: "t1",
                 display: "tk-3",
                 title: "Original",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("99"),
                 container_id: Some("e-old"),
@@ -1106,15 +1102,12 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Original",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("10"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();

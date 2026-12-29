@@ -3,8 +3,11 @@ use serde_json::{Value, json};
 
 use crate::cli::{Exit, run_argv};
 use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+use crate::domain::item_class::ItemClass;
 use crate::domain::mutation_state::MutationState;
 use crate::domain::mutation_type::MutationType;
+use crate::domain::origin::Origin;
+use crate::domain::status::ItemStatus;
 use crate::proc::{ProcError, RunOutput};
 use crate::store::testing::{
     FixtureItem, FixtureMutation, FixtureRemote, TmpStore, insert_fixture_item,
@@ -27,7 +30,12 @@ fn failure_in_a_later_batch_leaves_the_store_and_queue_intact() {
         let conn = jira_store(&store);
         let ids: Vec<_> = (1..=51).map(|id| id.to_string()).collect();
         for (index, id) in ids.iter().enumerate() {
-            seed_issue(&conn, id, index > 0, "open");
+            let item_class = if index == 0 {
+                ItemClass::Ticket
+            } else {
+                ItemClass::Epic
+            };
+            seed_issue(&conn, id, item_class, ItemStatus::Open);
         }
         queue_title_edit(&conn);
         let dir = cwd();
@@ -71,7 +79,7 @@ fn malformed_content_stops_pull_even_with_a_pending_title_edit() {
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "open");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Open);
         queue_title_edit(&conn);
 
         let mut observed = issue("1", false);
@@ -110,8 +118,8 @@ fn class_drift_and_moved_done_endpoints_stop_the_merge() {
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "open");
-        seed_issue(&conn, "2", false, "done");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Open);
+        seed_issue(&conn, "2", ItemClass::Ticket, ItemStatus::Done);
         let mut observed = issue("1", case == "class");
         let moved = json!({"id":"2","key":"OTHER-2"});
         match case {
@@ -138,7 +146,7 @@ fn class_drift_and_moved_done_endpoints_stop_the_merge() {
 fn done_content_refresh_checks_jira_binding_without_reading_other_fields() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
-    seed_issue(&conn, "1", false, "done");
+    seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
     conn.execute(
         "update items set content_refresh_pending = 1 where id = '1'",
         [],
@@ -204,7 +212,7 @@ fn done_content_refresh_checks_jira_binding_without_reading_other_fields() {
 fn a_newly_done_ticket_uses_project_metadata_and_the_final_priority_order() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
-    seed_issue(&conn, "1", false, "active");
+    seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Active);
     let mut closed = issue("1", false);
     closed["status"]["statusCategory"]["key"] = json!("done");
     closed["priority"] = priority(2);
@@ -237,7 +245,7 @@ fn sync_reports_skipped_relationships_before_an_unavailable_edit() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
     for id in ["1", "2"] {
-        seed_issue(&conn, id, false, "open");
+        seed_issue(&conn, id, ItemClass::Ticket, ItemStatus::Open);
     }
     insert_fixture_mutation(
         &conn,
@@ -319,7 +327,7 @@ fn explicit_jira_priority_edits_use_current_rank_even_when_the_store_matches() {
             expect_get(&h, "PROJ-1", false, upstream.clone());
             assert_eq!(run(&mut h, &["adopt", "PROJ-1"]), Exit::Ok, "{}", h.err());
         } else {
-            seed_issue(&conn, "1", false, "open");
+            seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Open);
             conn.execute("UPDATE items SET priority = 'P1' WHERE id = '1'", [])
                 .unwrap();
         }
@@ -381,7 +389,7 @@ fn priority_clear_requires_valid_unset_evidence() {
     for unset in [Value::Null, not_set()] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "done");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
         expect_git(&h, &store);
@@ -424,7 +432,7 @@ fn unrepresentable_jira_body_stops_a_combined_edit_before_writing() {
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "done");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
 
@@ -453,7 +461,7 @@ fn sync_sends_emphasis_before_links_and_inline_code() {
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "done");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
         expect_git(&h, &store);
@@ -501,7 +509,7 @@ fn apply_checks_the_issue_even_when_done_items_skip_pull() {
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "done");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
         queue_title_edit(&conn);
         let mut upstream = done_issue();
         match change {
@@ -539,7 +547,7 @@ fn apply_checks_the_issue_even_when_done_items_skip_pull() {
 fn close_retry_accepts_done_after_a_lost_reply() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
-    seed_issue(&conn, "1", false, "open");
+    seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Open);
     let dir = cwd();
     let mut h = Harness::new(&dir, &store);
     let closing_reason = "Fixed upstream";
@@ -607,7 +615,7 @@ fn close_retry_accepts_done_after_a_lost_reply() {
 fn incomplete_jira_receipts_hold_later_edits_until_a_confirmed_retry() {
     let store = TmpStore::new("repo");
     let conn = jira_store(&store);
-    seed_issue(&conn, "1", false, "done");
+    seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
     let dir = cwd();
     let mut h = Harness::new(&dir, &store);
     expect_git(&h, &store);
@@ -751,7 +759,7 @@ fn twg_setup_errors_keep_the_edit_pending_until_retry() {
     ] {
         let store = TmpStore::new("repo");
         let conn = jira_store(&store);
-        seed_issue(&conn, "1", false, "done");
+        seed_issue(&conn, "1", ItemClass::Ticket, ItemStatus::Done);
         let dir = cwd();
         let mut h = Harness::new(&dir, &store);
         let needs_file_input = version == "1.4.8\n";
@@ -825,23 +833,20 @@ fn jira_store(store: &TmpStore) -> Connection {
     conn
 }
 
-fn seed_issue(conn: &Connection, id: &str, epic: bool, status: &str) {
+fn seed_issue(conn: &Connection, id: &str, item_class: ItemClass, status: ItemStatus) {
     insert_fixture_item(
         conn,
         FixtureItem {
             id,
             display: &format!("PROJ-{id}"),
-            item_class: if epic { "epic" } else { "ticket" },
-            ticket_kind: (!epic).then_some("task"),
-            priority: (!epic).then_some("P2"),
             title: "Stored title",
             body: "Stored body",
             backend_kind: Some("jira"),
             backend_key: Some(&format!("https://{SITE}/rest/api/3/issue/{id}")),
-            origin: "backend",
+            origin: Origin::Backend,
             status,
             created_seq: id.parse().unwrap(),
-            ..FixtureItem::default()
+            ..FixtureItem::for_class(item_class)
         },
     )
     .unwrap();
