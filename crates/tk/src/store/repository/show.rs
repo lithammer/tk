@@ -357,7 +357,7 @@ mod tests {
     use crate::store::repository::update::{FieldEdit, UpdateRequest, update_item};
     use crate::store::testing::{
         FixtureItem, FixtureMutation, insert_dependency, insert_external_blocker,
-        insert_fixture_item, insert_fixture_mutation,
+        insert_fixture_item, insert_fixture_mutation, seed_mutation,
     };
     use rusqlite::Connection;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -628,6 +628,29 @@ mod tests {
             .map(|eb| eb.reason.as_str())
             .collect();
         assert_eq!(reasons, vec!["fixture blocker"]);
+    }
+
+    #[test]
+    fn item_history_skips_other_items_mutations() {
+        let store = open_seeded();
+        seed_ticket(&store, "other", "tk-1", "Other", 1);
+        seed_ticket(&store, "target", "tk-2", "Target", 2);
+        for sequence in 1..=513 {
+            let item = if sequence == 513 { "target" } else { "other" };
+            seed_mutation(
+                &store.conn,
+                sequence,
+                MutationState::Applied,
+                FixtureMutation::new(MutationType::UpdateTicket, item),
+            );
+        }
+
+        // A scan needs at least one VM step per unrelated row.
+        store.conn.progress_handler(512, Some(|| true));
+        let history = read_mutations(&store.conn, "target")
+            .expect("reading one Item's history walked the Mutation Log");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].sequence, 513);
     }
 
     #[test]

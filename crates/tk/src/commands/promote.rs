@@ -618,7 +618,7 @@ fn promote(
             None => Ok(Exit::Ok),
         };
     };
-    let earliest = store_sync::earliest_applicable_mutation(store.conn())
+    let earliest = store_sync::earliest_unresolved_mutation(store.conn())
         .map_err(|e| resolver::storage_error(&e))?;
     Err(unresolved_failure(
         store.conn(),

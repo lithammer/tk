@@ -324,6 +324,12 @@ pub const MIGRATION_28: Migration = Migration {
     foreign_keys: ForeignKeys::Off,
 };
 
+pub const MIGRATION_29: Migration = Migration {
+    version: 29,
+    sql: include_str!("migrations/029_mutations_item_index.sql"),
+    foreign_keys: ForeignKeys::On,
+};
+
 /// Ordered migration list applied by [`apply_all`].
 pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_1,
@@ -354,13 +360,14 @@ pub const ALL_MIGRATIONS: &[Migration] = &[
     MIGRATION_26,
     MIGRATION_27,
     MIGRATION_28,
+    MIGRATION_29,
 ];
 
-/// Highest schema version this binary can apply. Named so future migrations
-/// surface the threshold to `grep` instead of hiding it behind `.last()`.
-/// Adding a migration is a two-line patch: append to `ALL_MIGRATIONS`, bump
-/// this constant, with a debug_assert below catching the drift.
-pub const MAX_KNOWN_VERSION: u32 = MIGRATION_28.version;
+/// Highest schema version this binary can apply.
+pub const MAX_KNOWN_VERSION: u32 = ALL_MIGRATIONS
+    .last()
+    .expect("non-empty migration list")
+    .version;
 
 /// Errors returned while applying migrations.
 #[derive(Debug, Error)]
@@ -401,14 +408,6 @@ pub(super) fn apply_all_recording_backup(
     now_iso: &str,
     backup_path: &mut Option<std::path::PathBuf>,
 ) -> Result<(), ApplyError> {
-    debug_assert_eq!(
-        MAX_KNOWN_VERSION,
-        ALL_MIGRATIONS
-            .last()
-            .expect("non-empty migration list")
-            .version,
-        "MAX_KNOWN_VERSION must equal the last migration's version"
-    );
     let recorded = current_version(conn)?;
     if recorded > i64::from(MAX_KNOWN_VERSION) {
         return Err(ApplyError::StoreFromFutureVersion { recorded });

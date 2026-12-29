@@ -139,9 +139,12 @@ specific `tk/stores/<Store ID>/` directory as a writable root. Initialization
 and reassociation also need to write Git config and the data-root initialization
 lock.
 
-On Unix, SQLite may need temporary files to upgrade a large Store. If the
-sandbox blocks writes to temporary directories, set `SQLITE_TMPDIR` to the
-Store directory's absolute path and retry the command.
+SQLite may need temporary files to upgrade a large Store. If the sandbox
+blocks those writes, set the following variables to the Store directory's
+absolute path and retry the command.
+
+- On Unix, set `SQLITE_TMPDIR`.
+- On Windows, set both `TMP` and `TEMP`.
 
 ## License
 
