@@ -1,14 +1,4 @@
 //! `tk list` — render the Repository Store List Tree.
-//!
-//! View selection (`--ready` / `--blocked` / `--active` / `--triage` /
-//! `--parked`) and origin filtering (`--local` / `--remote`) are mutually
-//! exclusive within their group; clap's `conflicts_with` enforces the policy so
-//! the handler doesn't repeat it. The `--epic` class filter is orthogonal
-//! to both groups — it composes with any view and Origin (e.g.
-//! `--ready --epic` lists Epics that contain ready child Tickets), so it
-//! carries no conflicts. Rendering uses palette styles — status
-//! glyph, priority text, kind_bug / kind_epic spans, dim row for
-//! blocked items — and ends with a separator line and a status legend.
 
 use std::io::Write;
 
@@ -92,39 +82,61 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         unresolved_mutation_counts(&tx).map_err(|err| resolver::storage_error(&err))?;
     drop(tx);
 
-    let out = deps.styler.for_stdout();
-
-    let _ = render_banners(deps.stdout, scope_item.as_ref(), banner_head.as_ref(), out)
-        .and_then(|()| render(deps.stdout, &rows, options, unresolved, out));
+    let _ = render(
+        deps.stdout,
+        &rows,
+        empty_message(options),
+        scope_item.as_ref(),
+        banner_head.as_ref(),
+        unresolved,
+        deps.styler.for_stdout(),
+    );
     Ok(Exit::Ok)
 }
 
-/// Each banner must end its own line so one extra newline separates the
-/// banner block from the list.
-fn render_banners<W: Write + ?Sized>(
+fn render<W: Write + ?Sized>(
     stdout: &mut W,
+    rows: &[ListRow],
+    empty_message: &str,
     scope: Option<&ResolvedItemRef>,
     banner_head: Option<&MutationSummary>,
+    unresolved: UnresolvedMutationCounts,
     styler: SubStyler,
 ) -> std::io::Result<()> {
-    let mut block = Vec::new();
-    // Hint so a Scope-filtered tree never reads as the full store (ADR-0022).
+    // A caller can inherit Scope from TK_SCOPE without passing a Container.
     if let Some(scope) = scope {
-        render_scope_hint(&mut block, scope, styler)?;
+        render_scope_hint(stdout, scope, styler)?;
     }
     if let Some(head) = banner_head {
-        render_sync_banner(&mut block, head, styler)?;
+        render_sync_banner(stdout, head, styler)?;
     }
-    if block.is_empty() {
-        return Ok(());
+    if scope.is_some() || banner_head.is_some() {
+        writeln!(stdout)?;
     }
-    block.push(b'\n');
-    stdout.write_all(&block)
+
+    if rows.is_empty() {
+        writeln!(stdout, "{empty_message}")?;
+    } else {
+        for row in rows {
+            if nests_under_container_row(rows, row) {
+                continue;
+            }
+            render_row(stdout, row, "", styler)?;
+            render_children(stdout, rows, row, "", styler)?;
+        }
+        render_summary(stdout, rows, styler)?;
+    }
+
+    render_unresolved_counts(stdout, unresolved, styler)?;
+    // Long lists can scroll the first `tk sync log` hint off screen.
+    if !rows.is_empty()
+        && let Some(head) = banner_head
+    {
+        render_sync_banner(stdout, head, styler)?;
+    }
+    Ok(())
 }
 
-/// One-line banner above a Scope-filtered List Tree: a bold `Scope:` label,
-/// the Container Display ID in its class colour (matching the tree's badge),
-/// and a dim reminder of what the Scope includes.
 fn render_scope_hint<W: Write + ?Sized>(
     stdout: &mut W,
     scope: &ResolvedItemRef,
@@ -139,23 +151,12 @@ fn render_scope_hint<W: Write + ?Sized>(
     )
 }
 
-/// Whether a Mutation Log queue head earns a `Sync:` banner: `Failed` and
-/// `Applying` are the two states that need a human.
-///
-/// `Pending` is the ordinary state between syncs for a local-first tracker
-/// with opt-in Backend support, so a banner for it would fire on nearly every
-/// invocation.
+/// A pending head is normal between syncs, even if a later Mutation failed.
 fn banner_worthy(head: &MutationSummary) -> bool {
     matches!(head.state, MutationState::Failed | MutationState::Applying)
 }
 
-/// Name the global Mutation Log queue head, even when its Item is outside
-/// Scope. Report its Mutation Sequence, state, and target Display ID, not a
-/// cause or Item count. Callers must pass a head that cleared `banner_worthy`.
-///
-/// Point at `tk sync log <sequence>` for detail; `unresolved_failure` in
-/// `commands/promote.rs` owns Promotion recovery guidance.
-/// A failed Promotion at the head also gets a banner.
+/// The target Item can fall outside Scope. Leave Promotion recovery steps to `tk promote`.
 fn render_sync_banner<W: Write + ?Sized>(
     stdout: &mut W,
     head: &MutationSummary,
@@ -205,29 +206,6 @@ fn select_class(args: &Args) -> ListClassFilter {
     } else {
         ListClassFilter::Any
     }
-}
-
-fn render<W: Write + ?Sized>(
-    stdout: &mut W,
-    rows: &[ListRow],
-    options: ListOptions<'_>,
-    unresolved: UnresolvedMutationCounts,
-    styler: SubStyler,
-) -> std::io::Result<()> {
-    if rows.is_empty() {
-        writeln!(stdout, "{}", empty_message(options))?;
-    } else {
-        for row in rows {
-            if nests_under_container_row(rows, row) {
-                continue;
-            }
-            render_row(stdout, row, "", styler)?;
-            render_children(stdout, rows, row, "", styler)?;
-        }
-        render_summary(stdout, rows, styler)?;
-    }
-
-    render_unresolved_counts(stdout, unresolved, styler)
 }
 
 /// Write the Repository Store's Mutation Log counts, including Promotions.
@@ -1193,6 +1171,7 @@ mod tests {
         Blocked: ⊘ blocked
 
         Mutation Log: 1 failed
+        Sync: Mutation 1 failed on tk-1 (tk sync log 1)
         ");
     }
 
@@ -1317,8 +1296,6 @@ mod tests {
 
     #[test]
     fn queue_head_banner_renders_below_the_scope_hint_and_may_name_an_out_of_scope_item() {
-        // The banner describes the whole Mutation Log, even under Scope.
-        // Both banners must precede the tree with one blank line after them.
         let store = TmpStore::new("repo");
         let conn = seed_store(&store);
         insert_fixture_item(
@@ -1388,6 +1365,7 @@ mod tests {
         Blocked: ⊘ blocked
 
         Mutation Log: 1 failed
+        Sync: Mutation 1 failed on tk-3 (tk sync log 1)
         ");
     }
 
