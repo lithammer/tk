@@ -346,7 +346,7 @@ mod tests {
                 id: "inside",
                 display: "tk-2",
                 container_id: Some("box"),
-                container_class: "ticket",
+                container_class: ItemClass::Ticket,
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -354,16 +354,16 @@ mod tests {
                 id: "outside",
                 display: "tk-3",
                 container_id: Some("box"),
-                container_class: "ticket",
+                container_class: ItemClass::Ticket,
                 created_seq: 3,
                 ..FixtureItem::default()
             },
             FixtureItem {
                 id: "finished",
                 display: "tk-4",
-                status: "done",
+                status: ItemStatus::Done,
                 container_id: Some("box"),
-                container_class: "ticket",
+                container_class: ItemClass::Ticket,
                 created_seq: 4,
                 ..FixtureItem::default()
             },
@@ -400,30 +400,27 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                priority: None,
-                ticket_kind: None,
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
             FixtureItem {
                 id: "helper",
                 display: "tk-2",
-                priority: Some("P3"),
+                priority: Some(Priority::P3),
                 created_seq: 2,
                 ..FixtureItem::default()
             },
             FixtureItem {
                 id: "other",
                 display: "tk-3",
-                priority: Some("P2"),
+                priority: Some(Priority::P2),
                 created_seq: 3,
                 ..FixtureItem::default()
             },
             FixtureItem {
                 id: "inside",
                 display: "tk-4",
-                priority: Some("P1"),
+                priority: Some(Priority::P1),
                 container_id: Some("epic"),
                 created_seq: 4,
                 ..FixtureItem::default()
@@ -431,7 +428,7 @@ mod tests {
             FixtureItem {
                 id: "outside",
                 display: "tk-5",
-                priority: Some("P0"),
+                priority: Some(Priority::P0),
                 container_id: Some("epic"),
                 created_seq: 5,
                 ..FixtureItem::default()

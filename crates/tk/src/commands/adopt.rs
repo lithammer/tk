@@ -297,6 +297,10 @@ fn readopt_display_id<'a>(
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::origin::Origin;
+    use crate::domain::priority::Priority;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::render::Styler;
     use std::path::Path;
 
@@ -491,7 +495,7 @@ mod tests {
             FixtureItem {
                 id: "abc",
                 display: "gh-42",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/42"),
                 title: "Already here",
@@ -536,15 +540,12 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "gh-5",
-                item_class: "epic",
-                ticket_kind: None,
                 selection_state: None,
-                priority: None,
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/5"),
                 title: "Roadmap",
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -971,17 +972,15 @@ mod tests {
 
     // ---- Re-Adopt (ADR-0047) --------------------------------------------
 
-    /// A Backend Ticket fixture keeping `origin` and the identity columns in
-    /// the agreement the schema requires. Its title, body, and Ticket Kind
-    /// differ from what [`issue_json`] returns, so a Re-Adopt assertion tells
-    /// an imported field from a preserved one.
+    /// Keep the title and body distinct from [`issue_json`] so Re-Adopt tests
+    /// can tell which values came from the Backend.
     fn backend_ticket<'a>(display: &'a str, backend_key: &'a str) -> FixtureItem<'a> {
         FixtureItem {
             id: "stable",
             display,
             title: "Local title",
             body: "Local body",
-            origin: "backend",
+            origin: Origin::Backend,
             backend_kind: Some("github"),
             backend_key: Some(backend_key),
             created_seq: 1,
@@ -1070,20 +1069,17 @@ mod tests {
             FixtureItem {
                 id: "parent",
                 display: "tk-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Parent Epic",
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
         insert_fixture_item(
             &conn,
             FixtureItem {
-                priority: Some("P1"),
-                selection_state: Some("parked"),
+                priority: Some(Priority::P1),
+                selection_state: Some(SelectionState::Parked),
                 container_id: Some("parent"),
                 ..backend_ticket("gh-42", "https://github.com/o/r/issues/42")
             },
@@ -1461,7 +1457,7 @@ mod tests {
                 id: "blocker",
                 display: "gh-8",
                 title: "Backend blocking work",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/8"),
                 created_seq: 2,
@@ -1538,7 +1534,7 @@ mod tests {
         insert_fixture_item(
             &conn,
             FixtureItem {
-                status: "active",
+                status: ItemStatus::Active,
                 ..backend_ticket("gh-42", "https://github.com/o/r/issues/42")
             },
         )
@@ -1568,7 +1564,7 @@ mod tests {
         insert_fixture_item(
             &conn,
             FixtureItem {
-                status: "active",
+                status: ItemStatus::Active,
                 ..backend_ticket("gh-42", "https://github.com/o/r/issues/42")
             },
         )
@@ -1600,7 +1596,7 @@ mod tests {
         insert_fixture_item(
             &conn,
             FixtureItem {
-                status: "done",
+                status: ItemStatus::Done,
                 closing_reason: Some("Superseded"),
                 ..backend_ticket("gh-42", "https://github.com/o/r/issues/42")
             },
@@ -1699,7 +1695,7 @@ mod tests {
                 id: "blocker",
                 display: "gh-8",
                 title: "Backend blocking work",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/8"),
                 created_seq: 2,
@@ -1767,16 +1763,13 @@ mod tests {
             FixtureItem {
                 id: "parent",
                 display: "gh-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 selection_state: None,
                 title: "Backend Epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/9"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1795,7 +1788,7 @@ mod tests {
                 id: "blocked",
                 display: "gh-8",
                 title: "Backend blocked work",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/8"),
                 created_seq: 3,
@@ -1885,7 +1878,7 @@ mod tests {
                 id: "blocker",
                 display: "gh-8",
                 title: "Backend blocking work",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/8"),
                 created_seq: 2,
@@ -2026,7 +2019,7 @@ mod tests {
         insert_fixture_item(
             &conn,
             FixtureItem {
-                item_class: "epic",
+                item_class: ItemClass::Epic,
                 ticket_kind: None,
                 priority: None,
                 selection_state: None,

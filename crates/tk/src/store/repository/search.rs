@@ -63,13 +63,16 @@ pub fn search_rows(store: &Store, query: &str) -> Result<Vec<ListRow>, rusqlite:
 mod tests {
     use super::super::list::{ListOptions, list_rows};
     use super::*;
+    use crate::domain::item_class::ItemClass;
+    use crate::domain::lifecycle::Lifecycle;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
     use crate::domain::status::ItemStatus;
+    use crate::domain::work_state::WorkState;
     use crate::store::migrations;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, insert_external_blocker, insert_fixture_item,
-        insert_fixture_mutation, seed_mutation,
+        insert_fixture_mutation, item_axes, seed_mutation,
     };
     use rusqlite::Connection;
 
@@ -80,30 +83,19 @@ mod tests {
         Store::for_test(conn)
     }
 
-    fn seed_ticket(store: &Store, id: &str, display: &str, title: &str, status: &str, seq: i64) {
+    fn seed_ticket(
+        store: &Store,
+        id: &str,
+        display: &str,
+        title: &str,
+        status: ItemStatus,
+        seq: i64,
+    ) {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
                 id,
                 display,
-                title,
-                status,
-                created_seq: seq,
-                ..FixtureItem::default()
-            },
-        )
-        .unwrap();
-    }
-
-    fn seed_epic(store: &Store, id: &str, display: &str, title: &str, status: &str, seq: i64) {
-        insert_fixture_item(
-            &store.conn,
-            FixtureItem {
-                id,
-                display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title,
                 status,
                 created_seq: seq,
@@ -120,7 +112,14 @@ mod tests {
     #[test]
     fn match_is_case_insensitive() {
         let store = open_seeded();
-        seed_ticket(&store, "t1", "tk-1", "Fix the FLAKY test", "open", 1);
+        seed_ticket(
+            &store,
+            "t1",
+            "tk-1",
+            "Fix the FLAKY test",
+            ItemStatus::Open,
+            1,
+        );
         let rows = search_rows(&store, "flaky").unwrap();
         assert_eq!(display_ids(&rows), vec!["tk-1"]);
     }
@@ -128,9 +127,26 @@ mod tests {
     #[test]
     fn matches_both_tickets_and_epics() {
         let store = open_seeded();
-        seed_epic(&store, "e1", "tk-1", "Auth rework", "open", 1);
-        seed_ticket(&store, "t1", "tk-2", "Add auth middleware", "open", 2);
-        seed_ticket(&store, "t2", "tk-3", "Unrelated chore", "open", 3);
+        insert_fixture_item(
+            &store.conn,
+            FixtureItem {
+                id: "e1",
+                display: "tk-1",
+                title: "Auth rework",
+                created_seq: 1,
+                ..FixtureItem::for_class(ItemClass::Epic)
+            },
+        )
+        .unwrap();
+        seed_ticket(
+            &store,
+            "t1",
+            "tk-2",
+            "Add auth middleware",
+            ItemStatus::Open,
+            2,
+        );
+        seed_ticket(&store, "t2", "tk-3", "Unrelated chore", ItemStatus::Open, 3);
         let rows = search_rows(&store, "auth").unwrap();
         assert_eq!(display_ids(&rows), vec!["tk-1", "tk-2"]);
     }
@@ -138,9 +154,9 @@ mod tests {
     #[test]
     fn includes_every_item_status() {
         let store = open_seeded();
-        seed_ticket(&store, "t1", "tk-1", "Auth open", "open", 1);
-        seed_ticket(&store, "t2", "tk-2", "Auth active", "active", 2);
-        seed_ticket(&store, "t3", "tk-3", "Auth done", "done", 3);
+        seed_ticket(&store, "t1", "tk-1", "Auth open", ItemStatus::Open, 1);
+        seed_ticket(&store, "t2", "tk-2", "Auth active", ItemStatus::Active, 2);
+        seed_ticket(&store, "t3", "tk-3", "Auth done", ItemStatus::Done, 3);
         let rows = search_rows(&store, "auth").unwrap();
         assert_eq!(display_ids(&rows), vec!["tk-1", "tk-2", "tk-3"]);
         assert_eq!(
@@ -152,13 +168,8 @@ mod tests {
 
     #[test]
     fn a_done_item_left_active_carries_done() {
-        // The schema admits `(done, active)` — both `done` writers clear Work
-        // State instead of a CHECK aborting the write (ADR-0043) — so a row
-        // repaired by hand or restored from a partial write can hold it. The
-        // shared carrier `tk list` and `tk search` both map through must derive
-        // `done` from it, not `active`. The fixture keeps the default
-        // `accepted` Selection State: the relocated conjunct rejects the pair
-        // on a triage or parked Ticket.
+        // The schema allows active work on a done Item, though closing it
+        // clears Work State (ADR-0043).
         let store = open_seeded();
         insert_fixture_item(
             &store.conn,
@@ -166,14 +177,19 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Auth rework",
-                status: "done",
-                work_state: Some("active"),
+                status: ItemStatus::Done,
+                work_state: Some(WorkState::Active),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
         )
         .unwrap();
 
+        assert_eq!(
+            item_axes(&store.conn, "t1").unwrap(),
+            (Lifecycle::Done, WorkState::Active),
+            "the fixture must keep active work on the done Item"
+        );
         let rows = search_rows(&store, "auth").unwrap();
         assert_eq!(rows[0].status, ItemStatus::Done);
     }
@@ -181,9 +197,9 @@ mod tests {
     #[test]
     fn orders_by_created_seq_ascending() {
         let store = open_seeded();
-        seed_ticket(&store, "t2", "tk-2", "Auth second", "open", 2);
-        seed_ticket(&store, "t1", "tk-1", "Auth first", "open", 1);
-        seed_ticket(&store, "t3", "tk-3", "Auth third", "open", 3);
+        seed_ticket(&store, "t2", "tk-2", "Auth second", ItemStatus::Open, 2);
+        seed_ticket(&store, "t1", "tk-1", "Auth first", ItemStatus::Open, 1);
+        seed_ticket(&store, "t3", "tk-3", "Auth third", ItemStatus::Open, 3);
         let rows = search_rows(&store, "auth").unwrap();
         assert_eq!(display_ids(&rows), vec!["tk-1", "tk-2", "tk-3"]);
     }
@@ -193,8 +209,22 @@ mod tests {
         // `%` and `_` are LIKE metacharacters; `instr` treats them literally,
         // so a `50%` query matches only the title that really contains `50%`.
         let store = open_seeded();
-        seed_ticket(&store, "t1", "tk-1", "Migrate 50% of traffic", "open", 1);
-        seed_ticket(&store, "t2", "tk-2", "Migrate 50 of traffic", "open", 2);
+        seed_ticket(
+            &store,
+            "t1",
+            "tk-1",
+            "Migrate 50% of traffic",
+            ItemStatus::Open,
+            1,
+        );
+        seed_ticket(
+            &store,
+            "t2",
+            "tk-2",
+            "Migrate 50 of traffic",
+            ItemStatus::Open,
+            2,
+        );
         let rows = search_rows(&store, "50%").unwrap();
         assert_eq!(display_ids(&rows), vec!["tk-1"]);
     }
@@ -202,23 +232,22 @@ mod tests {
     #[test]
     fn no_match_returns_empty() {
         let store = open_seeded();
-        seed_ticket(&store, "t1", "tk-1", "Auth rework", "open", 1);
+        seed_ticket(&store, "t1", "tk-1", "Auth rework", ItemStatus::Open, 1);
         let rows = search_rows(&store, "nonexistent").unwrap();
         assert_eq!(rows, []);
     }
 
     #[test]
     fn done_match_still_reports_its_unresolved_blocker() {
-        // The store reports `has_unresolved_blocker` truthfully even for a
-        // `done` item; suppressing the `⊘` for done rows is the renderer's job
-        // (ADR-0026), not the query's.
+        // Search reports unresolved blockers even on done Items. The renderer
+        // hides the marker.
         let store = open_seeded();
         seed_ticket(
             &store,
             "t1",
             "tk-1",
             "Auth shipped via workaround",
-            "done",
+            ItemStatus::Done,
             1,
         );
         insert_external_blocker(&store.conn, "eb1", "t1", None).unwrap();
@@ -235,7 +264,7 @@ mod tests {
             "t1",
             "tk-1",
             "Auth shipped via workaround",
-            "done",
+            ItemStatus::Done,
             1,
         );
         insert_fixture_mutation(
@@ -256,9 +285,30 @@ mod tests {
     #[test]
     fn search_rows_and_list_rows_agree_on_mutation_flags() {
         let store = open_seeded();
-        seed_ticket(&store, "pending-edit", "tk-1", "Auth pending", "open", 1);
-        seed_ticket(&store, "failed-edit", "tk-2", "Auth failed", "open", 2);
-        seed_ticket(&store, "promo-only", "tk-3", "Auth promoted", "open", 3);
+        seed_ticket(
+            &store,
+            "pending-edit",
+            "tk-1",
+            "Auth pending",
+            ItemStatus::Open,
+            1,
+        );
+        seed_ticket(
+            &store,
+            "failed-edit",
+            "tk-2",
+            "Auth failed",
+            ItemStatus::Open,
+            2,
+        );
+        seed_ticket(
+            &store,
+            "promo-only",
+            "tk-3",
+            "Auth promoted",
+            ItemStatus::Open,
+            3,
+        );
         seed_mutation(
             &store.conn,
             1,

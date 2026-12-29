@@ -263,6 +263,9 @@ fn build_rationale(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::item_class::ItemClass;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::store::migrations;
     use crate::store::testing::{FixtureItem, insert_dependency, insert_fixture_item};
     use rusqlite::Connection;
@@ -274,7 +277,7 @@ mod tests {
         Store::for_test(conn)
     }
 
-    fn seed(store: &Store, id: &str, display: &str, priority: &str, created_seq: i64) {
+    fn seed(store: &Store, id: &str, display: &str, priority: Priority, created_seq: i64) {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -301,8 +304,8 @@ mod tests {
     #[test]
     fn picks_highest_priority_first() {
         let store = open_seeded();
-        seed(&store, "low", "tk-1", "P3", 1);
-        seed(&store, "high", "tk-2", "P0", 2);
+        seed(&store, "low", "tk-1", Priority::P3, 1);
+        seed(&store, "high", "tk-2", Priority::P0, 2);
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
             .expect("a ready ticket");
@@ -318,7 +321,7 @@ mod tests {
                 id: "ready",
                 display: "tk-1",
                 title: "Design comments schema, storage, and CLI boundaries",
-                priority: Some("P2"),
+                priority: Some(Priority::P2),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -336,8 +339,8 @@ mod tests {
     #[test]
     fn breaks_priority_ties_by_creation_order() {
         let store = open_seeded();
-        seed(&store, "second", "tk-1", "P1", 2);
-        seed(&store, "first", "tk-2", "P1", 1);
+        seed(&store, "second", "tk-1", Priority::P1, 2);
+        seed(&store, "first", "tk-2", Priority::P1, 1);
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
             .expect("a ready ticket");
@@ -348,8 +351,8 @@ mod tests {
     fn skips_tickets_with_unresolved_dependencies() {
         // The blocked P0 would win if readiness ignored its Dependency.
         let store = open_seeded();
-        seed(&store, "blocked", "tk-1", "P0", 1);
-        seed(&store, "ready", "tk-2", "P2", 2);
+        seed(&store, "blocked", "tk-1", Priority::P0, 1);
+        seed(&store, "ready", "tk-2", Priority::P2, 2);
         seed_epic(&store, "blocker", "tk-3", 3);
         insert_dependency(&store.conn, "blocker", "blocked").unwrap();
 
@@ -364,10 +367,10 @@ mod tests {
         let store = open_seeded();
         // blocked has high priority, can't be picked, but its blocker
         // inherits the higher priority via Effective Priority.
-        seed(&store, "blocker", "tk-1", "P3", 1);
-        seed(&store, "blocked-high", "tk-2", "P0", 2);
+        seed(&store, "blocker", "tk-1", Priority::P3, 1);
+        seed(&store, "blocked-high", "tk-2", Priority::P0, 2);
         insert_dependency(&store.conn, "blocker", "blocked-high").unwrap();
-        seed(&store, "ready", "tk-3", "P1", 3);
+        seed(&store, "ready", "tk-3", Priority::P1, 3);
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
@@ -419,7 +422,7 @@ mod tests {
             ("small", "tk-4", 4, Some("low")),
             ("unset2", "tk-5", 5, None),
         ] {
-            seed(&store, id, display, "P2", seq);
+            seed(&store, id, display, Priority::P2, seq);
             if let Some(effort) = effort {
                 set_effort(&store, id, effort);
             }
@@ -436,11 +439,11 @@ mod tests {
         // and the large Ticket waits for as long as that continues; raising
         // its Priority is the remedy, which Effort never overrides.
         let store = open_seeded();
-        seed(&store, "big", "tk-1", "P2", 1);
+        seed(&store, "big", "tk-1", Priority::P2, 1);
         set_effort(&store, "big", "high");
-        seed(&store, "small", "tk-2", "P2", 2);
+        seed(&store, "small", "tk-2", Priority::P2, 2);
         set_effort(&store, "small", "low");
-        seed(&store, "urgent-big", "tk-3", "P1", 3);
+        seed(&store, "urgent-big", "tk-3", Priority::P1, 3);
         set_effort(&store, "urgent-big", "high");
         assert_eq!(selection_order(&store), ["tk-3", "tk-2", "tk-1"]);
     }
@@ -451,14 +454,14 @@ mod tests {
         // chain like Priority, both would read as low and tk-1 would win on
         // creation order; a low-Effort P2 still loses to inherited P0.
         let store = open_seeded();
-        seed(&store, "blocker-big", "tk-1", "P3", 1);
+        seed(&store, "blocker-big", "tk-1", Priority::P3, 1);
         set_effort(&store, "blocker-big", "high");
-        seed(&store, "blocker", "tk-2", "P3", 2);
-        seed(&store, "blocked", "tk-3", "P0", 3);
+        seed(&store, "blocker", "tk-2", Priority::P3, 2);
+        seed(&store, "blocked", "tk-3", Priority::P0, 3);
         set_effort(&store, "blocked", "low");
         insert_dependency(&store.conn, "blocker-big", "blocked").unwrap();
         insert_dependency(&store.conn, "blocker", "blocked").unwrap();
-        seed(&store, "small", "tk-4", "P2", 4);
+        seed(&store, "small", "tk-4", Priority::P2, 4);
         set_effort(&store, "small", "low");
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
@@ -477,12 +480,9 @@ mod tests {
             FixtureItem {
                 id,
                 display,
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: id,
                 created_seq,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -492,7 +492,7 @@ mod tests {
         store: &Store,
         id: &str,
         display: &str,
-        priority: &str,
+        priority: Priority,
         epic: &str,
         created_seq: i64,
     ) {
@@ -515,9 +515,9 @@ mod tests {
     fn epic_scope_only_considers_that_epics_children() {
         let store = open_seeded();
         seed_epic(&store, "epic", "tk-1", 1);
-        seed_child(&store, "child", "tk-2", "P3", "epic", 2);
+        seed_child(&store, "child", "tk-2", Priority::P3, "epic", 2);
         // A higher-priority Ticket outside the Epic must be ignored.
-        seed(&store, "outside", "tk-3", "P0", 3);
+        seed(&store, "outside", "tk-3", Priority::P0, 3);
 
         let ticket = next_ready_ticket(
             &store,
@@ -534,7 +534,7 @@ mod tests {
         store: &Store,
         id: &str,
         display: &str,
-        priority: &str,
+        priority: Priority,
         container: &str,
         seq: i64,
     ) {
@@ -546,7 +546,7 @@ mod tests {
                 title: id,
                 priority: Some(priority),
                 container_id: Some(container),
-                container_class: "ticket",
+                container_class: ItemClass::Ticket,
                 created_seq: seq,
                 ..FixtureItem::default()
             },
@@ -568,9 +568,9 @@ mod tests {
     #[test]
     fn ticket_container_waits_on_every_held_ticket_whatever_its_selection_state() {
         let store = open_seeded();
-        seed(&store, "box", "tk-1", "P0", 1);
-        seed_held(&store, "done-held", "tk-2", "P3", "box", 2);
-        seed_held(&store, "parked-held", "tk-3", "P3", "box", 3);
+        seed(&store, "box", "tk-1", Priority::P0, 1);
+        seed_held(&store, "done-held", "tk-2", Priority::P3, "box", 2);
+        seed_held(&store, "parked-held", "tk-3", Priority::P3, "box", 3);
         store
             .conn
             .execute(
@@ -590,9 +590,9 @@ mod tests {
     #[test]
     fn held_ticket_inherits_the_priority_of_its_ticket_container() {
         let store = open_seeded();
-        seed(&store, "box", "tk-1", "P0", 1);
-        seed_held(&store, "held", "tk-2", "P3", "box", 2);
-        seed(&store, "rival", "tk-3", "P1", 3);
+        seed(&store, "box", "tk-1", Priority::P0, 1);
+        seed_held(&store, "held", "tk-2", Priority::P3, "box", 2);
+        seed(&store, "rival", "tk-3", Priority::P1, 3);
 
         let ticket = pick(&store, NextScope::None).unwrap();
         assert_eq!(ticket.display_id, "tk-2");
@@ -605,9 +605,9 @@ mod tests {
     fn scope_reaches_tickets_held_through_a_ticket_container() {
         let store = open_seeded();
         seed_epic(&store, "epic", "tk-1", 1);
-        seed_child(&store, "box", "tk-2", "P2", "epic", 2);
-        seed_held(&store, "held", "tk-3", "P3", "box", 3);
-        seed(&store, "outside", "tk-4", "P0", 4);
+        seed_child(&store, "box", "tk-2", Priority::P2, "epic", 2);
+        seed_held(&store, "held", "tk-3", Priority::P3, "box", 3);
+        seed(&store, "outside", "tk-4", Priority::P0, 4);
 
         for scope in ["epic", "box"] {
             let ticket = pick(&store, NextScope::Container(scope)).unwrap();
@@ -618,8 +618,8 @@ mod tests {
     #[test]
     fn plan_member_container_waits_on_a_held_ticket_outside_the_plan() {
         let store = open_seeded();
-        seed(&store, "box", "tk-1", "P1", 1);
-        seed_held(&store, "held", "tk-2", "P1", "box", 2);
+        seed(&store, "box", "tk-1", Priority::P1, 1);
+        seed_held(&store, "held", "tk-2", Priority::P1, "box", 2);
         store
             .conn
             .execute("insert into plan_members(item_id) values ('box')", [])
@@ -631,8 +631,8 @@ mod tests {
     fn epic_scope_returns_no_ready_when_every_child_is_blocked() {
         let store = open_seeded();
         seed_epic(&store, "epic", "tk-1", 1);
-        seed_child(&store, "child", "tk-2", "P1", "epic", 2);
-        seed(&store, "blocker", "tk-3", "P3", 3);
+        seed_child(&store, "child", "tk-2", Priority::P1, "epic", 2);
+        seed(&store, "blocker", "tk-3", Priority::P3, 3);
         insert_dependency(&store.conn, "blocker", "child").unwrap();
         let outcome = next_ready_ticket(
             &store,
@@ -647,8 +647,8 @@ mod tests {
     #[test]
     fn rationale_is_absent_when_own_priority_equals_effective_priority() {
         let store = open_seeded();
-        seed(&store, "ready", "tk-1", "P1", 1);
-        seed(&store, "goal", "tk-2", "P1", 2);
+        seed(&store, "ready", "tk-1", Priority::P1, 1);
+        seed(&store, "goal", "tk-2", Priority::P1, 2);
         insert_dependency(&store.conn, "ready", "goal").unwrap();
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
@@ -662,9 +662,9 @@ mod tests {
         // ready P3 -> mid P3 -> tail P0. Through transitive deps, the ready
         // candidate inherits min priority P0.
         let store = open_seeded();
-        seed(&store, "ready", "tk-1", "P3", 1);
-        seed(&store, "mid", "tk-2", "P3", 2);
-        seed(&store, "tail", "tk-3", "P0", 3);
+        seed(&store, "ready", "tk-1", Priority::P3, 1);
+        seed(&store, "mid", "tk-2", Priority::P3, 2);
+        seed(&store, "tail", "tk-3", Priority::P0, 3);
         insert_dependency(&store.conn, "ready", "mid").unwrap();
         insert_dependency(&store.conn, "mid", "tail").unwrap();
 
@@ -685,7 +685,7 @@ mod tests {
                 display,
                 title: id,
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq,
                 ..FixtureItem::default()
             },
@@ -700,9 +700,9 @@ mod tests {
         // must be excluded; `high` is blocked, so the ready P2 `ready` wins.
         let store = open_seeded();
         seed_triage(&store, "triage", "tk-1", 1);
-        seed(&store, "high", "tk-2", "P0", 2);
+        seed(&store, "high", "tk-2", Priority::P0, 2);
         insert_dependency(&store.conn, "triage", "high").unwrap();
-        seed(&store, "ready", "tk-3", "P2", 3);
+        seed(&store, "ready", "tk-3", Priority::P2, 3);
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
@@ -724,14 +724,14 @@ mod tests {
                 id: "working",
                 display: "tk-1",
                 title: "working",
-                status: "active",
-                priority: Some("P0"),
+                status: ItemStatus::Active,
+                priority: Some(Priority::P0),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
         )
         .unwrap();
-        seed(&store, "ready", "tk-2", "P2", 2);
+        seed(&store, "ready", "tk-2", Priority::P2, 2);
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
@@ -739,7 +739,7 @@ mod tests {
         assert_eq!(ticket.display_id, "tk-2");
     }
 
-    fn seed_parked(store: &Store, id: &str, display: &str, priority: &str, created_seq: i64) {
+    fn seed_parked(store: &Store, id: &str, display: &str, priority: Priority, created_seq: i64) {
         insert_fixture_item(
             &store.conn,
             FixtureItem {
@@ -747,7 +747,7 @@ mod tests {
                 display,
                 title: id,
                 priority: Some(priority),
-                selection_state: Some("parked"),
+                selection_state: Some(SelectionState::Parked),
                 created_seq,
                 ..FixtureItem::default()
             },
@@ -760,9 +760,9 @@ mod tests {
         // The accepted goal gives the parked blocker Effective Priority P0.
         // Candidate selection must still exclude it in favor of ready work.
         let store = open_seeded();
-        seed_parked(&store, "held", "tk-1", "P0", 1);
-        seed(&store, "ready", "tk-2", "P2", 2);
-        seed(&store, "goal", "tk-3", "P0", 3);
+        seed_parked(&store, "held", "tk-1", Priority::P0, 1);
+        seed(&store, "ready", "tk-2", Priority::P2, 2);
+        seed(&store, "goal", "tk-3", Priority::P0, 3);
         insert_dependency(&store.conn, "held", "goal").unwrap();
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
@@ -778,10 +778,10 @@ mod tests {
         // to `blocker` unless the `eff` CTE filters to accepted contributors.
         // With the filter `blocker` stays at its own P3, so the ready P2 wins.
         let store = open_seeded();
-        seed(&store, "blocker", "tk-1", "P3", 1);
-        seed_parked(&store, "held", "tk-2", "P0", 2);
+        seed(&store, "blocker", "tk-1", Priority::P3, 1);
+        seed_parked(&store, "held", "tk-2", Priority::P0, 2);
         insert_dependency(&store.conn, "blocker", "held").unwrap();
-        seed(&store, "ready", "tk-3", "P2", 3);
+        seed(&store, "ready", "tk-3", Priority::P2, 3);
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
@@ -797,9 +797,9 @@ mod tests {
         // `held` shares the Priority and has the lower created_seq the
         // contributor SELECT would otherwise prefer.
         let store = open_seeded();
-        seed(&store, "blocker", "tk-1", "P3", 1);
-        seed_parked(&store, "held", "tk-2", "P0", 2);
-        seed(&store, "goal", "tk-3", "P0", 3);
+        seed(&store, "blocker", "tk-1", Priority::P3, 1);
+        seed_parked(&store, "held", "tk-2", Priority::P0, 2);
+        seed(&store, "goal", "tk-3", Priority::P0, 3);
         insert_dependency(&store.conn, "blocker", "held").unwrap();
         insert_dependency(&store.conn, "blocker", "goal").unwrap();
 
@@ -814,24 +814,18 @@ mod tests {
 
     #[test]
     fn effective_priority_passes_through_a_triage_ticket() {
-        // accepted `blocker` (P3) -> triage `mid` -> accepted `tail` (P0). The
-        // triage `mid` contributes no Priority of its own (NULL), but the real
-        // dependency edges still conduct `tail`'s P0 back to `blocker`, which is
-        // the ready work whose completion advances toward `tail` (grilled
-        // decision: pass-through is kept, not severed).
+        // A triage Ticket passes the blocked Ticket’s Priority along the chain.
         let store = open_seeded();
-        seed(&store, "blocker", "tk-1", "P3", 1);
+        seed(&store, "blocker", "tk-1", Priority::P3, 1);
         seed_triage(&store, "mid", "tk-2", 2);
-        seed(&store, "tail", "tk-3", "P0", 3);
+        seed(&store, "tail", "tk-3", Priority::P0, 3);
         insert_dependency(&store.conn, "blocker", "mid").unwrap();
         insert_dependency(&store.conn, "mid", "tail").unwrap();
-        seed(&store, "other-ready", "tk-4", "P1", 4);
+        seed(&store, "other-ready", "tk-4", Priority::P1, 4);
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
             .expect("a ready ticket");
-        // `blocker` inherits P0 through the triage node, outranking the P1
-        // `other-ready`.
         assert_eq!(ticket.display_id, "tk-1");
         let rationale = ticket.rationale.expect("inherited-priority rationale");
         assert_eq!(rationale.effective_priority, Priority::P0);
@@ -840,23 +834,19 @@ mod tests {
 
     #[test]
     fn effective_priority_passes_through_a_parked_ticket() {
-        // accepted `blocker` (P3) -> parked `mid` (P1) -> accepted `tail` (P0).
-        // `mid` contributes no Priority of its own (excluded as parked), yet the
-        // real dependency edges still conduct `tail`'s P0 back to `blocker`
-        // (grilled decision: exclude the contribution, never sever the edge).
+        // A parked Ticket passes on the blocked Ticket’s Priority but contributes
+        // none of its own.
         let store = open_seeded();
-        seed(&store, "blocker", "tk-1", "P3", 1);
-        seed_parked(&store, "mid", "tk-2", "P1", 2);
-        seed(&store, "tail", "tk-3", "P0", 3);
+        seed(&store, "blocker", "tk-1", Priority::P3, 1);
+        seed_parked(&store, "mid", "tk-2", Priority::P1, 2);
+        seed(&store, "tail", "tk-3", Priority::P0, 3);
         insert_dependency(&store.conn, "blocker", "mid").unwrap();
         insert_dependency(&store.conn, "mid", "tail").unwrap();
-        seed(&store, "other-ready", "tk-4", "P1", 4);
+        seed(&store, "other-ready", "tk-4", Priority::P1, 4);
 
         let ticket = next_ready_ticket(&store, NextOptions::default())
             .unwrap()
             .expect("a ready ticket");
-        // `blocker` inherits P0 through the parked node, outranking the P1
-        // `other-ready`; the parked `mid`'s own P1 never enters the min.
         assert_eq!(ticket.display_id, "tk-1");
         let rationale = ticket.rationale.expect("inherited-priority rationale");
         assert_eq!(rationale.effective_priority, Priority::P0);

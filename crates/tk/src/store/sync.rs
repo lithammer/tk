@@ -2826,7 +2826,7 @@ mod tests {
                 id,
                 display,
                 title: "Old",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some(key),
                 created_seq,
@@ -2867,8 +2867,8 @@ mod tests {
                 id: "t3",
                 display: "gh-3",
                 title: "Done blocker",
-                status: "done",
-                origin: "backend",
+                status: ItemStatus::Done,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/3"),
                 created_seq: 3,
@@ -2970,7 +2970,7 @@ mod tests {
                 display: "tk-3",
                 title: "Held",
                 container_id: Some("t1"),
-                container_class: "ticket",
+                container_class: ItemClass::Ticket,
                 created_seq: 3,
                 ..FixtureItem::default()
             },
@@ -3036,11 +3036,8 @@ mod tests {
                 id: "l2",
                 display: "tk-2",
                 title: "Local grouping",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -3106,13 +3103,8 @@ mod tests {
         }
     }
 
-    /// Seed one Mutation per `(sequence, state)`.
-    ///
-    /// The `mutations` CHECK pairs `applying` and `abandoned` with
-    /// `promote_ticket` / `promote_epic` and a matching `item_class`, so those
-    /// rows are seeded as Promotions; they target a Local Ticket awaiting
-    /// Promotion because that is what a Promotion addresses, not because the
-    /// CHECK inspects Origin. The rest are edits to a backend-bound Ticket.
+    /// Only Promotions can be `applying` or `abandoned`. Seed those states on
+    /// the Local Ticket and edits on the Backend Ticket.
     fn seed_states(conn: &Connection, states: &[(i64, MutationState)]) {
         backend_ticket(conn, "t1", "gh-1", "1", 1);
         insert_fixture_item(
@@ -3121,7 +3113,7 @@ mod tests {
                 id: "t2",
                 display: "tk-2",
                 title: "Local work",
-                origin: "local",
+                origin: Origin::Local,
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -3716,16 +3708,13 @@ mod tests {
                 FixtureItem {
                     id: "t1",
                     display: "gh-1",
-                    item_class: item_class.text(),
-                    ticket_kind: (item_class == ItemClass::Ticket).then_some("task"),
-                    priority: (item_class == ItemClass::Ticket).then_some("P2"),
                     title: "Old",
                     body: "Old body",
-                    origin: "backend",
+                    origin: Origin::Backend,
                     backend_kind: Some("github"),
                     backend_key: Some("1"),
                     created_seq: 1,
-                    ..FixtureItem::default()
+                    ..FixtureItem::for_class(item_class)
                 },
             )
             .unwrap();
@@ -3822,16 +3811,13 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "gh-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Local epic title",
                 body: "Local epic body",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -4116,15 +4102,12 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "gh-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -4192,14 +4175,8 @@ mod tests {
 
     #[test]
     fn refresh_preserves_local_selection_state_and_priority() {
-        // Selection State is a Local Field (ADR-0027); Backend Pull never reads
-        // it back, so a Pull merging title/status must leave a local `parked`
-        // state untouched. Priority is Shared (ADR-0054) but a refresh without
-        // one, as an Epic issue gives, must not clear it. Regression lock
-        // against a future edit adding Selection State to the refresh write.
-        // Its sibling below draws the other side of the same boundary: Work
-        // State is equally local, and Pull writes it only as the consequence
-        // of a Lifecycle transition Pull is authoritative for (ADR-0043).
+        // Pull must preserve local Selection State (ADR-0027). A refresh that
+        // omits Ticket fields must also leave Priority alone (ADR-0054).
         let mut conn = open_seeded();
         seed_remote(&conn);
         insert_fixture_item(
@@ -4208,11 +4185,11 @@ mod tests {
                 id: "t1",
                 display: "gh-1",
                 title: "Old",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
-                selection_state: Some("parked"),
-                priority: Some("P0"),
+                selection_state: Some(SelectionState::Parked),
+                priority: Some(Priority::P0),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -4241,12 +4218,7 @@ mod tests {
 
     #[test]
     fn refresh_clears_work_state_on_close() {
-        // The one Work State write Backend Pull is allowed (ADR-0043): not an
-        // imported value — the Adapter reads no in-progress state — but the
-        // local consequence of landing a closed Lifecycle, since a closed issue
-        // means the work is over. `tk done` clears it the same way. Without
-        // this the merge would leave a `(done, active)` row, which nothing else
-        // in the store can produce.
+        // A Backend close ends local work just as `tk done` does (ADR-0043).
         let mut conn = open_seeded();
         seed_remote(&conn);
         insert_fixture_item(
@@ -4255,10 +4227,10 @@ mod tests {
                 id: "t1",
                 display: "gh-1",
                 title: "Old",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
-                status: "active",
+                status: ItemStatus::Active,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -4281,12 +4253,7 @@ mod tests {
 
     #[test]
     fn refresh_keeps_active_when_the_backend_reports_open() {
-        // Work State is a Local Field Backend Pull never reads (ADR-0043), so
-        // an imported OPEN must not reset a start. A failure here loses
-        // `tk start` on a Backend Ticket at the next sync (tk-108). The test
-        // pins the merge rather than a whole sync because in the field the
-        // reset lands on the *second* one: the first skips this item while its
-        // own status Mutation is still queued.
+        // An open Lifecycle from the Backend must preserve local work (ADR-0043).
         let mut conn = open_seeded();
         seed_remote(&conn);
         insert_fixture_item(
@@ -4295,10 +4262,10 @@ mod tests {
                 id: "t1",
                 display: "gh-1",
                 title: "Old",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
-                status: "active",
+                status: ItemStatus::Active,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -4461,7 +4428,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Local",
-                ticket_kind: Some("bug"),
+                ticket_kind: Some(TicketKind::Bug),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -4529,15 +4496,12 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "gh-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -4576,12 +4540,9 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -4640,15 +4601,12 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "gh-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -5292,13 +5250,9 @@ mod tests {
                     FixtureItem {
                         id: "t1",
                         display: "tk-1",
-                        item_class: item_class.text(),
-                        ticket_kind: (item_class == ItemClass::Ticket).then_some("task"),
-                        selection_state: (item_class == ItemClass::Ticket).then_some("accepted"),
-                        priority: (item_class == ItemClass::Ticket).then_some("P2"),
                         title: "Local work",
                         created_seq: 1,
-                        ..FixtureItem::default()
+                        ..FixtureItem::for_class(item_class)
                     },
                 )
                 .unwrap();
@@ -5340,17 +5294,14 @@ mod tests {
             FixtureItem {
                 id: "t1",
                 display,
-                item_class: item_class.text(),
-                ticket_kind: (item_class == ItemClass::Ticket).then_some("task"),
-                priority: (item_class == ItemClass::Ticket).then_some("P2"),
                 title: "Needs its close relinquished",
-                status: "done",
+                status: ItemStatus::Done,
                 closing_reason: Some("Not planned"),
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("53"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(item_class)
             },
         )
         .unwrap();
@@ -5440,14 +5391,14 @@ mod tests {
             FixtureItem {
                 id: "t1",
                 display: "gh-53",
-                item_class: "ticket",
-                status: "done",
-                origin: "backend",
+                item_class: ItemClass::Ticket,
+                status: ItemStatus::Done,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("53"),
                 title: "Parked with a Priority",
-                selection_state: Some("parked"),
-                priority: Some("P1"),
+                selection_state: Some(SelectionState::Parked),
+                priority: Some(Priority::P1),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -5485,10 +5436,6 @@ mod tests {
         assert_eq!(selection_state, "parked");
         assert_eq!(priority, "P1");
 
-        // ADR-0046's first Consequence, asserted rather than composed: the
-        // reopen restores Lifecycle, so a parked Ticket must still be held out
-        // of selection. Reading it through `next_ready_ticket` means a column
-        // added to that predicate later cannot quietly falsify the claim.
         let store = crate::store::repository::Store::for_test(conn);
         assert!(
             repository::next::next_ready_ticket(&store, repository::next::NextOptions::default())
@@ -5500,24 +5447,20 @@ mod tests {
 
     #[test]
     fn mark_skipped_relinquish_returns_an_accepted_ticket_to_tk_next() {
-        // The other half of the same Consequence: an accepted, idle Ticket
-        // becomes eligible again. `tk next` reads exactly the three columns
-        // the reopen writes or preserves (status, work_state,
-        // selection_state), so this is the claim's only direct assertion.
         let mut conn = open_seeded();
         insert_fixture_item(
             &conn,
             FixtureItem {
                 id: "t1",
                 display: "gh-53",
-                item_class: "ticket",
-                status: "done",
-                origin: "backend",
+                item_class: ItemClass::Ticket,
+                status: ItemStatus::Done,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("53"),
                 title: "Accepted, closed, close failed",
-                selection_state: Some("accepted"),
-                priority: Some("P1"),
+                selection_state: Some(SelectionState::Accepted),
+                priority: Some(Priority::P1),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -5559,9 +5502,9 @@ mod tests {
             FixtureItem {
                 id: "t1",
                 display: "gh-53",
-                item_class: "ticket",
-                status: "done",
-                origin: "backend",
+                item_class: ItemClass::Ticket,
+                status: ItemStatus::Done,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("53"),
                 title: "Closed with a stale non-closing failure",
@@ -5665,8 +5608,8 @@ mod tests {
                 id: "t1",
                 display: "gh-53",
                 title: "Closed locally",
-                status: "done",
-                origin: "backend",
+                status: ItemStatus::Done,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("53"),
                 created_seq: 1,
@@ -6302,16 +6245,13 @@ mod tests {
             FixtureItem {
                 id: "parent",
                 display: "gh-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 selection_state: None,
                 title: "Backend Epic",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("9"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -6375,13 +6315,10 @@ mod tests {
             FixtureItem {
                 id: "stable",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 selection_state: None,
                 title: "Local Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -6401,7 +6338,7 @@ mod tests {
                 id: "child",
                 display: "gh-8",
                 title: "Backend child",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("8"),
                 container_id: Some("stable"),

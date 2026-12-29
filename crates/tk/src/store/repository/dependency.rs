@@ -344,6 +344,8 @@ fn classify_edge(
 mod tests {
     use super::*;
     use crate::clock::FakeClock;
+    use crate::domain::origin::Origin;
+    use crate::domain::status::ItemStatus;
     use crate::store::migrations;
     use crate::store::testing::{
         FixtureItem, commit_promotion, insert_dependency, insert_fixture_item, mutation_types,
@@ -385,7 +387,7 @@ mod tests {
                 id,
                 display,
                 title: "Backend",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some(backend_kind),
                 backend_key: Some(backend_key),
                 created_seq,
@@ -402,7 +404,7 @@ mod tests {
                 id,
                 display,
                 title: "Done",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq,
                 ..FixtureItem::default()
             },

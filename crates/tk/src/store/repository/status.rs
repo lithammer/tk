@@ -236,6 +236,9 @@ pub fn close_item<C: Clock + ?Sized>(
 mod tests {
     use super::*;
     use crate::clock::FakeClock;
+    use crate::domain::origin::Origin;
+    use crate::domain::priority::Priority;
+    use crate::domain::status::ItemStatus;
     use crate::store::migrations;
     use crate::store::testing::{
         FixtureItem, commit_promotion, insert_fixture_item, item_axes, mutation_count,
@@ -271,7 +274,7 @@ mod tests {
                 id,
                 display,
                 title: "Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
                 created_seq,
@@ -288,7 +291,7 @@ mod tests {
                 id,
                 display,
                 title: "Done Ticket",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq,
                 ..FixtureItem::default()
             },
@@ -300,8 +303,8 @@ mod tests {
         store: &Store,
         id: &str,
         display: &str,
-        selection: &str,
-        priority: Option<&str>,
+        selection: SelectionState,
+        priority: Option<Priority>,
     ) {
         insert_fixture_item(
             &store.conn,
@@ -519,8 +522,8 @@ mod tests {
         // `tk done` closes captured and held work without accepting it first:
         // the start-guard is the Work State writer's, not this one's.
         for (id, display, selection, priority) in [
-            ("t1", "tk-1", "triage", None),
-            ("t2", "tk-2", "parked", Some("P2")),
+            ("t1", "tk-1", SelectionState::Triage, None),
+            ("t2", "tk-2", SelectionState::Parked, Some(Priority::P2)),
         ] {
             let mut store = open_seeded();
             seed_ticket_with_selection(&store, id, display, selection, priority);

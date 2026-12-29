@@ -554,6 +554,11 @@ mod tests {
     use crate::domain::lifecycle::Lifecycle;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
+    use crate::domain::priority::Priority;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
+    use crate::domain::ticket_kind::TicketKind;
     use crate::store::testing::{
         FixtureFormerIdentity, FixtureItem, FixtureMutation, insert_alias,
         insert_fixture_former_identity, insert_fixture_item, insert_fixture_mutation,
@@ -613,7 +618,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Closed locally",
-                status: "done",
+                status: ItemStatus::Done,
                 closing_reason,
                 created_seq: 1,
                 ..FixtureItem::default()
@@ -708,28 +713,21 @@ mod tests {
         );
     }
 
-    /// Seed a plain `done` Item of `class` carrying a Closing Reason: the
-    /// ordinary Sync Skip population, with no Former Backend Identity in play.
-    /// Returns the Item id the reopen targets.
     fn insert_done_item(conn: &Connection, class: ItemClass) -> &'static str {
-        let (id, display, ticket_kind, priority) = match class {
-            ItemClass::Ticket => ("t1", "tk-1", Some("task"), Some("P2")),
-            // The `items` CHECK confines `ticket_kind` and `priority` to Tickets.
-            ItemClass::Epic => ("e1", "tk-2", None, None),
+        let (id, display) = match class {
+            ItemClass::Ticket => ("t1", "tk-1"),
+            ItemClass::Epic => ("e1", "tk-2"),
         };
         insert_fixture_item(
             conn,
             FixtureItem {
                 id,
                 display,
-                item_class: class.text(),
-                ticket_kind,
-                priority,
                 title: "Closed by tk done",
-                status: "done",
+                status: ItemStatus::Done,
                 closing_reason: Some("Shipped"),
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(class)
             },
         )
         .unwrap();
@@ -1076,7 +1074,7 @@ mod tests {
                 id: "t2",
                 display: "tk-2",
                 title: "Its close failed",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -1162,7 +1160,7 @@ mod tests {
                 id: "former-owner",
                 display: "gh-1",
                 title: "Former owner",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/1"),
                 created_seq: 1,
@@ -1176,7 +1174,7 @@ mod tests {
                 id: "other",
                 display: "gh-2",
                 title: "Other Item",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/2"),
                 created_seq: 2,
@@ -1228,9 +1226,30 @@ mod tests {
         let mut conn = open_memory();
         apply_through(&mut conn, 13, "2026-05-09T00:00:00.000Z").unwrap();
         for (id, display, key, item_class, status, created_seq) in [
-            ("adopted", "gh-1", "1", "ticket", "open", 1),
-            ("promoted", "gh-2", "2", "epic", "open", 2),
-            ("ambiguous", "gh-3", "3", "ticket", "done", 3),
+            (
+                "adopted",
+                "gh-1",
+                "1",
+                ItemClass::Ticket,
+                ItemStatus::Open,
+                1,
+            ),
+            (
+                "promoted",
+                "gh-2",
+                "2",
+                ItemClass::Epic,
+                ItemStatus::Open,
+                2,
+            ),
+            (
+                "ambiguous",
+                "gh-3",
+                "3",
+                ItemClass::Ticket,
+                ItemStatus::Done,
+                3,
+            ),
         ] {
             insert_fixture_item(
                 &conn,
@@ -1238,15 +1257,12 @@ mod tests {
                     id,
                     display,
                     title: "Backend Item",
-                    item_class,
-                    ticket_kind: (item_class == "ticket").then_some("task"),
-                    priority: (item_class == "ticket").then_some("P2"),
                     status,
-                    origin: "backend",
+                    origin: Origin::Backend,
                     backend_kind: Some("github"),
                     backend_key: Some(key),
                     created_seq,
-                    ..FixtureItem::default()
+                    ..FixtureItem::for_class(item_class)
                 },
             )
             .unwrap();
@@ -1347,7 +1363,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Done",
-                status: "done",
+                status: ItemStatus::Done,
                 closing_reason: Some("Fixed in PR #12"),
                 created_seq: 1,
                 ..FixtureItem::default()
@@ -1377,7 +1393,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Open",
-                status: "open",
+                status: ItemStatus::Open,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1408,7 +1424,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Done",
-                status: "done",
+                status: ItemStatus::Done,
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1509,12 +1525,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1678,7 +1691,7 @@ mod tests {
                 display: "tk-1",
                 title: "Captured",
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1708,7 +1721,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Parked",
-                selection_state: Some("parked"),
+                selection_state: Some(SelectionState::Parked),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1721,11 +1734,8 @@ mod tests {
 
     #[test]
     fn rebuild_heals_active_non_accepted_loophole_rows() {
-        // tk-75 shipped `park` status-agnostic and without a start-guard (that
-        // is this slice), so a store it touched can hold `active` + parked /
-        // `active` + triage rows — legal under v5, illegal under v6's CHECK.
-        // The rebuild copy must heal them (demote to `open`, the equivalent of
-        // a stop), not abort the upgrade.
+        // Schema v5 allowed active work on parked and triage Tickets. Migration
+        // 006 must stop that work and keep each Ticket’s Selection State.
         use crate::store::testing::{FixtureItem, insert_pre_split_fixture_item};
 
         let mut conn = open_memory();
@@ -1736,9 +1746,9 @@ mod tests {
                 id: "a",
                 display: "tk-1",
                 title: "Active parked",
-                status: "active",
-                priority: Some("P2"),
-                selection_state: Some("parked"),
+                status: ItemStatus::Active,
+                priority: Some(Priority::P2),
+                selection_state: Some(SelectionState::Parked),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1750,9 +1760,9 @@ mod tests {
                 id: "b",
                 display: "tk-2",
                 title: "Active triage",
-                status: "active",
+                status: ItemStatus::Active,
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -1789,16 +1799,15 @@ mod tests {
 
         let mut conn = open_memory();
         apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
-        // An accepted, active Ticket is valid.
         insert_fixture_item(
             &conn,
             FixtureItem {
                 id: "t1",
                 display: "tk-1",
                 title: "Working",
-                status: "active",
-                priority: Some("P2"),
-                selection_state: Some("accepted"),
+                status: ItemStatus::Active,
+                priority: Some(Priority::P2),
+                selection_state: Some(SelectionState::Accepted),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1833,9 +1842,9 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Captured but active",
-                status: "active",
+                status: ItemStatus::Active,
                 priority: None,
-                selection_state: Some("triage"),
+                selection_state: Some(SelectionState::Triage),
                 created_seq: 1,
                 ..FixtureItem::default()
             },
@@ -1859,12 +1868,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -1873,7 +1879,7 @@ mod tests {
             FixtureItem {
                 id: "t1",
                 display: "tk-2",
-                priority: Some("P1"),
+                priority: Some(Priority::P1),
                 title: "Child",
                 container_id: Some("e1"),
                 created_seq: 2,
@@ -1966,7 +1972,7 @@ mod tests {
                 id: "t1",
                 display: "tk-1",
                 title: "Ticket",
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("1"),
                 created_seq: 1,
@@ -2117,12 +2123,9 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-2",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -2290,12 +2293,9 @@ mod tests {
                 id: "e1",
                 display: "tk-2",
                 title: "Epic",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 selection_state: None,
                 created_seq: 2,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -2324,11 +2324,7 @@ mod tests {
         );
     }
 
-    /// Seed one Item at the pre-split schema, where `items.status` still holds
-    /// the fused three-valued spelling.
-    /// Seed an item into a store frozen at v10, where `items.status` still
-    /// carries the fused three-valued spelling this migration splits.
-    fn insert_v10_item(conn: &Connection, id: &str, display: &str, status: &str, seq: i64) {
+    fn insert_v10_item(conn: &Connection, id: &str, display: &str, status: ItemStatus, seq: i64) {
         use crate::store::testing::{FixtureItem, insert_pre_split_fixture_item};
 
         insert_pre_split_fixture_item(
@@ -2363,15 +2359,13 @@ mod tests {
 
     #[test]
     fn split_rewrites_active_rows_across_both_axes() {
-        // The upgrade's whole job on `items`: `active` was the fused value, so
-        // it becomes an open Lifecycle carrying an active Work State, while
-        // `open` and `done` keep their Lifecycle and land idle. One column
-        // could never hold both, so no row can come out `(done, active)`.
+        // Before migration 011, a single status column could never hold both
+        // `done` and `active`. Every done Item must start idle after the split.
         let mut conn = open_memory();
         apply_through(&mut conn, 10, "2026-05-09T00:00:00.000Z").unwrap();
-        insert_v10_item(&conn, "o", "tk-1", "open", 1);
-        insert_v10_item(&conn, "a", "tk-2", "active", 2);
-        insert_v10_item(&conn, "d", "tk-3", "done", 3);
+        insert_v10_item(&conn, "o", "tk-1", ItemStatus::Open, 1);
+        insert_v10_item(&conn, "a", "tk-2", ItemStatus::Active, 2);
+        insert_v10_item(&conn, "d", "tk-3", ItemStatus::Done, 3);
 
         apply_all(&mut conn, "2026-05-09T00:00:01.000Z").unwrap();
 
@@ -2380,14 +2374,26 @@ mod tests {
         assert_eq!(axes(&conn, "d"), ("done".into(), "idle".into()));
     }
 
-    #[test]
-    fn status_check_rejects_the_departed_active_spelling() {
-        // `active` left `items.status` with this migration. A writer still
-        // spelling it must fail loudly rather than store a value no reader
-        // decodes.
+    fn current_store_with_open_ticket() -> Connection {
         let mut conn = open_memory();
         apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
-        insert_v10_item(&conn, "t1", "tk-1", "open", 1);
+        insert_fixture_item(
+            &conn,
+            FixtureItem {
+                id: "t1",
+                display: "tk-1",
+                title: "Work",
+                created_seq: 1,
+                ..FixtureItem::default()
+            },
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn status_check_rejects_the_departed_active_spelling() {
+        let conn = current_store_with_open_ticket();
 
         let err = conn
             .execute("update items set status = 'active' where id = 't1'", [])
@@ -2400,9 +2406,7 @@ mod tests {
 
     #[test]
     fn work_state_check_rejects_an_unknown_value() {
-        let mut conn = open_memory();
-        apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
-        insert_v10_item(&conn, "t1", "tk-1", "open", 1);
+        let conn = current_store_with_open_ticket();
 
         let err = conn
             .execute("update items set work_state = 'paused' where id = 't1'", [])
@@ -2415,17 +2419,15 @@ mod tests {
 
     #[test]
     fn an_active_ticket_must_still_be_accepted_after_the_conjunct_moves() {
-        // The acceptance check now reads `work_state`
-        // and still lives in the Ticket branch, because Selection State is what
-        // it compares against. `tk start`'s guard owns the diagnostic; this is
-        // the schema backstop behind it.
+        // The Store must reject active work on parked and triage Tickets even
+        // when a writer bypasses `tk start` (ADR-0027).
         use crate::store::testing::{FixtureItem, insert_fixture_item};
 
         let mut conn = open_memory();
         apply_all(&mut conn, "2026-05-09T00:00:00.000Z").unwrap();
         for (id, display, selection, priority, seq) in [
-            ("t1", "tk-1", "triage", None, 1),
-            ("t2", "tk-2", "parked", Some("P2"), 2),
+            ("t1", "tk-1", SelectionState::Triage, None, 1),
+            ("t2", "tk-2", SelectionState::Parked, Some(Priority::P2), 2),
         ] {
             insert_fixture_item(
                 &conn,
@@ -2455,11 +2457,8 @@ mod tests {
 
     #[test]
     fn the_relocated_conjunct_admits_an_active_epic() {
-        // Work State covers Epics as well as Tickets (ADR-0043), and an Epic
-        // carries a NULL Selection State. The conjunct sits inside the Ticket
-        // branch of the combined CHECK, so the Epic branch must not read it —
-        // otherwise `tk start` on an Epic would abort against the schema and,
-        // worse, a store holding an active Epic could not upgrade at all.
+        // Epics have no Selection State. Applying the accepted Ticket check to
+        // them would block upgrades of Stores with active Epics.
         use crate::store::testing::{FixtureItem, insert_pre_split_fixture_item};
 
         let mut conn = open_memory();
@@ -2469,13 +2468,10 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic under way",
-                status: "active",
+                status: ItemStatus::Active,
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -2488,21 +2484,10 @@ mod tests {
 
     #[test]
     fn split_cancels_only_the_status_mutations_it_manufactured() {
-        // Every `pending`/`failed` `set_item_status` Mutation targeting a
-        // non-`done` status is tk's own record of the defect this split
-        // removes: nobody asked tk to push "start working" to a Backend. Rows
-        // belonging to a Promotion Operation are left queued instead — ADR-0039
-        // reserves that withdrawal for a human — and every other Mutation is
-        // none of this migration's business.
-        //
-        // Three of the WHERE clause's four conjuncts are pinned here; the
-        // `mutation_type` one is not, and cannot be. The `update_ticket` row
-        // below looks like its guard but is not: `json_extract` returns NULL
-        // for a payload carrying no `$.status`, and `NULL <> 'done'` is not
-        // TRUE, so the status conjunct already excluded it. `ItemStatus` is the
-        // only `MutationPayload` variant that serializes a `status` key, so no
-        // fixture can separate the two terms. The Mutation Type conjunct is
-        // defence in depth against a payload shape that does not exist yet.
+        // Migration 011 cancels queued starts and stops but leaves Promotion
+        // Operations intact.
+        // The edit payload lacks `status`, so the JSON predicate alone excludes
+        // it. This row cannot catch a missing Mutation Type check.
         use crate::store::testing::{FixtureMutation, insert_fixture_mutation};
 
         const TO_OPEN: &str = r#"{"status":"open"}"#;
@@ -2513,7 +2498,7 @@ mod tests {
 
         let mut conn = open_memory();
         apply_through(&mut conn, 10, "2026-05-09T00:00:00.000Z").unwrap();
-        insert_v10_item(&conn, "t1", "tk-1", "active", 1);
+        insert_v10_item(&conn, "t1", "tk-1", ItemStatus::Active, 1);
 
         let seeded = [
             // (sequence, mutation_type, payload, state, failure, operation)
@@ -2630,29 +2615,10 @@ mod tests {
 
     #[test]
     fn split_rebuild_copies_every_local_field_verbatim() {
-        // The other half of a rebuild: it retypes the table by
-        // copying it, so a column dropped from the copy list, or two columns
-        // transposed within it, is silent. The store keeps working and the
-        // value is simply gone. Closing Reason (ADR-0023) is the one that
-        // cannot be recovered — it is a Local Field the Repository Store is
-        // the only copy of, so losing it here loses it for good.
-        //
-        // Every value below differs from every other, so a transposition
-        // cannot hide behind two columns holding the same literal.
-        //
-        // This test pins ONE rebuild by hand-enumerated columns. Every
-        // rebuild gets the same check before merge, because the suite cannot
-        // otherwise tell a lossy copy from a good one: the fixtures a migration
-        // test seeds are not the rows a real store holds. Treat this as the
-        // shape of that check.
-        //
-        // `container_class` is asserted explicitly rather than left to the
-        // CHECK that appears to guard it. That CHECK cannot catch a NULL here:
-        // with `container_id` set and `container_class` NULL it evaluates
-        // `false or (true and null)` = NULL, and SQLite fails a CHECK only on
-        // FALSE. `pragma foreign_key_check` misses it too, since an FK with a
-        // NULL component is not enforced — so the row would keep rendering its
-        // Containment while having silently lost the FK that guards it.
+        // Keep the copied values distinct so a column swap shows up.
+        // Check `container_class` directly. In schema v11, a NULL class can slip
+        // past both the CHECK and the composite foreign key. Migration 028
+        // requires a class whenever the Item has a Container.
         use crate::store::testing::{FixtureItem, insert_pre_split_fixture_item};
 
         let mut conn = open_memory();
@@ -2662,12 +2628,9 @@ mod tests {
             FixtureItem {
                 id: "e1",
                 display: "tk-9",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
         )
         .unwrap();
@@ -2678,7 +2641,7 @@ mod tests {
                 display: "tk-1",
                 title: "Subject",
                 body: "Body text",
-                status: "done",
+                status: ItemStatus::Done,
                 closing_reason: Some("Fixed in PR #12"),
                 container_id: Some("e1"),
                 created_at: "2026-01-01T00:00:00.000Z",
@@ -2893,20 +2856,17 @@ mod tests {
             FixtureItem {
                 id: "epic",
                 display: "tk-1",
-                item_class: "epic",
-                ticket_kind: None,
-                priority: None,
                 title: "Epic",
                 created_seq: 1,
                 created_at: "2026-05-08T00:00:00.000Z",
-                ..FixtureItem::default()
+                ..FixtureItem::for_class(ItemClass::Epic)
             },
             FixtureItem {
                 id: "parent",
                 display: "tk-2",
                 title: "Parent",
                 container_id: Some("epic"),
-                status: "active",
+                status: ItemStatus::Active,
                 created_seq: 2,
                 ..FixtureItem::default()
             },
@@ -2915,15 +2875,15 @@ mod tests {
                 display: "gh-42",
                 title: "Child",
                 body: "Details",
-                ticket_kind: Some("bug"),
-                priority: Some("P1"),
+                ticket_kind: Some(TicketKind::Bug),
+                priority: Some(Priority::P1),
                 container_id: Some("parent"),
-                container_class: "ticket",
-                origin: "backend",
+                container_class: ItemClass::Ticket,
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("42"),
-                status: "done",
-                selection_state: Some("parked"),
+                status: ItemStatus::Done,
+                selection_state: Some(SelectionState::Parked),
                 closing_reason: Some("Fixed"),
                 created_seq: 3,
                 created_at: "2026-05-09T12:00:00.000Z",
@@ -2965,7 +2925,7 @@ mod tests {
         // bodies on both sides of the rebuild.
         let mut conn = open_memory();
         apply_through(&mut conn, 10, "2026-05-09T00:00:00.000Z").unwrap();
-        insert_v10_item(&conn, "t1", "tk-1", "active", 1);
+        insert_v10_item(&conn, "t1", "tk-1", ItemStatus::Active, 1);
         let before = items_rebuild_inventory(&conn);
 
         // Stops at 11: this test checks what migration 011's rebuild recreates.

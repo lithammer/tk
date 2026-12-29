@@ -5,6 +5,7 @@ use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
 use crate::domain::item_class::ItemClass;
 use crate::domain::mutation_state::MutationState;
 use crate::domain::mutation_type::MutationType;
+use crate::domain::status::ItemStatus;
 use crate::store::testing::{
     FixtureItem, FixtureMutation, TmpStore, insert_fixture_item, insert_fixture_mutation,
 };
@@ -92,7 +93,7 @@ fn plan_identifies_pending_promotion_even_when_the_ticket_is_done() {
             id: "work",
             display: "tk-1",
             title: "Work",
-            status: "done",
+            status: ItemStatus::Done,
             created_seq: 1,
             ..FixtureItem::default()
         },
@@ -118,15 +119,12 @@ fn show_labels_each_related_items_own_pending_promotion() {
             id: "epic",
             display: "tk-1",
             title: "Epic",
-            item_class: "epic",
-            ticket_kind: None,
-            priority: None,
             created_seq: 1,
-            ..FixtureItem::default()
+            ..FixtureItem::for_class(ItemClass::Epic)
         },
     )
     .unwrap();
-    for (id, display, title, sequence, parent) in [
+    for (id, display, title, sequence, container_id) in [
         ("work", "tk-2", "Work", 2, Some("epic")),
         ("before", "tk-3", "Before", 3, None),
         ("after", "tk-4", "After", 4, None),
@@ -139,7 +137,7 @@ fn show_labels_each_related_items_own_pending_promotion() {
                 display,
                 title,
                 created_seq: sequence,
-                container_id: parent,
+                container_id,
                 ..FixtureItem::default()
             },
         )

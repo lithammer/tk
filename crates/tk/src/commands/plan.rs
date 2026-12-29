@@ -196,6 +196,9 @@ fn render_blocker_item(out: &mut dyn Write, item: &PlanBlockerItem) -> std::io::
 mod tests {
     use super::*;
     use crate::commands::testing::{Harness, cwd, expect_git, seed_store};
+    use crate::domain::priority::Priority;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::ticket_kind::TicketKind;
     use crate::store::testing::{
         FixtureItem, TmpStore, insert_external_blocker, insert_fixture_item,
     };
@@ -225,10 +228,10 @@ mod tests {
                 id: "ticket",
                 display: "tk-1",
                 title: "Title\x1b[31m\nnext",
-                ticket_kind: Some("bug"),
-                priority: Some("P1"),
+                ticket_kind: Some(TicketKind::Bug),
+                priority: Some(Priority::P1),
                 created_seq: 1,
-                selection_state: Some("parked"),
+                selection_state: Some(SelectionState::Parked),
                 ..FixtureItem::default()
             },
         )
@@ -256,8 +259,6 @@ mod tests {
 
     #[test]
     fn plan_uses_ticket_colors_and_keeps_done_rows_undimmed() {
-        use crate::domain::priority::Priority;
-        use crate::domain::{selection_state::SelectionState, ticket_kind::TicketKind};
         use crate::render::styler::{ColorChoice, Styler};
 
         for status in [ItemStatus::Open, ItemStatus::Active, ItemStatus::Done] {

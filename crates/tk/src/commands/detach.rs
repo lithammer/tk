@@ -181,6 +181,9 @@ mod tests {
     use crate::domain::item_class::ItemClass;
     use crate::domain::mutation_state::MutationState;
     use crate::domain::mutation_type::MutationType;
+    use crate::domain::origin::Origin;
+    use crate::domain::selection_state::SelectionState;
+    use crate::domain::status::ItemStatus;
     use crate::store::testing::{
         FixtureItem, FixtureMutation, FixtureRemote, TmpStore, apply_promotion_receipt,
         commit_promotion, insert_dependency, insert_external_blocker, insert_fixture_item,
@@ -245,8 +248,8 @@ mod tests {
             &conn,
             FixtureItem {
                 body: "Details",
-                status: "active",
-                selection_state: Some("accepted"),
+                status: ItemStatus::Active,
+                selection_state: Some(SelectionState::Accepted),
                 container_id: Some("parent"),
                 created_at: "2026-05-01T00:00:00.000Z",
                 updated_at: "2026-05-02T00:00:00.000Z",
@@ -418,7 +421,7 @@ mod tests {
         insert_fixture_item(
             &conn,
             FixtureItem {
-                status: "done",
+                status: ItemStatus::Done,
                 closing_reason: Some("Already shipped"),
                 ..backend_ticket(
                     "target",
@@ -504,7 +507,7 @@ mod tests {
             &conn,
             FixtureItem {
                 body: "Epic details",
-                status: "active",
+                status: ItemStatus::Active,
                 ..local_epic("target", "tk-4", "Promoted Epic", 1)
             },
         )
@@ -647,7 +650,7 @@ mod tests {
         insert_fixture_item(
             &conn,
             FixtureItem {
-                status: "done",
+                status: ItemStatus::Done,
                 ..backend_ticket("other", "gh-43", "Other work", OTHER, 2)
             },
         )
@@ -859,8 +862,6 @@ mod tests {
         .unwrap()
     }
 
-    /// A Local Epic fixture, leaving the Ticket-only columns null as the
-    /// schema requires.
     fn local_epic<'a>(
         id: &'a str,
         display: &'a str,
@@ -870,17 +871,12 @@ mod tests {
         FixtureItem {
             id,
             display,
-            item_class: "epic",
-            ticket_kind: None,
-            priority: None,
             title,
             created_seq,
-            ..FixtureItem::default()
+            ..FixtureItem::for_class(ItemClass::Epic)
         }
     }
 
-    /// A Backend Ticket fixture, keeping `origin` and the identity columns in
-    /// the agreement the schema requires.
     fn backend_ticket<'a>(
         id: &'a str,
         display: &'a str,
@@ -892,7 +888,7 @@ mod tests {
             id,
             display,
             title,
-            origin: "backend",
+            origin: Origin::Backend,
             backend_kind: Some("github"),
             backend_key: Some(backend_key),
             created_seq,
@@ -1103,7 +1099,7 @@ mod tests {
         insert_fixture_item(
             conn,
             FixtureItem {
-                origin: "backend",
+                origin: Origin::Backend,
                 backend_kind: Some("github"),
                 backend_key: Some("https://github.com/o/r/issues/9"),
                 ..local_epic("target", "gh-9", "Backend Epic", 1)
