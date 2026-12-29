@@ -832,7 +832,7 @@ mod tests {
         h.stdout.clear();
         h.stderr.clear();
         let argv = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let exit = crate::cli::run_argv(h.deps(), &argv).unwrap();
+        let exit = crate::cli::run_argv(h.deps(), &argv);
         let output = format!("{}{}", h.out(), h.err());
         assert_eq!(exit, expected, "tk {}\n{output}", args.join(" "));
         h.runner.assert_all_consumed();
@@ -1382,7 +1382,7 @@ mod tests {
 
         let mut sync_h = Harness::new(&cwd_path, &store);
         expect_git(&sync_h, &store);
-        let sync_exit = crate::cli::run_argv(sync_h.deps(), &["sync".to_owned()]).unwrap();
+        let sync_exit = crate::cli::run_argv(sync_h.deps(), &["sync".to_owned()]);
         assert_eq!(sync_exit, Exit::Ok, "stderr={}", sync_h.err());
         sync_h.runner.assert_all_consumed();
         assert_eq!(sync_h.out(), "Sync complete: 0 pulled, 0 applied.\n");

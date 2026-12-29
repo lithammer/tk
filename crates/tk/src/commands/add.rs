@@ -440,7 +440,7 @@ mod tests {
         let mut deps = h.deps();
         deps.clock = &clock;
         let args = ["add", "--parent", "gh-42", "-m", "Child"].map(str::to_owned);
-        assert_eq!(crate::cli::run_argv(deps, &args).unwrap(), Exit::Ok);
+        assert_eq!(crate::cli::run_argv(deps, &args), Exit::Ok);
         let receipt = h.out();
         assert!(
             receipt.lines().any(|line| line == "Parent: tk-1"),

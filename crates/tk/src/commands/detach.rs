@@ -408,7 +408,7 @@ mod tests {
         insert_fixture_remote(&conn, FixtureRemote::default()).unwrap();
         let mut sync_h = Harness::new(&cwd_path, &store);
         expect_git(&sync_h, &store);
-        let sync_exit = crate::cli::run_argv(sync_h.deps(), &["sync".to_owned()]).unwrap();
+        let sync_exit = crate::cli::run_argv(sync_h.deps(), &["sync".to_owned()]);
         assert_eq!(sync_exit, Exit::Ok, "stderr={}", sync_h.err());
         assert_eq!(sync_h.out(), "Sync complete: 0 pulled, 0 applied.\n");
         sync_h.runner.assert_all_consumed();
@@ -674,10 +674,7 @@ mod tests {
             let mut h = Harness::new(&cwd_path, &store);
             expect_git(&h, &store);
             let argv: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-            assert_eq!(
-                crate::cli::run_argv(h.deps(), &argv).unwrap(),
-                Exit::Failure
-            );
+            assert_eq!(crate::cli::run_argv(h.deps(), &argv), Exit::Failure);
             let diagnostic = h.err();
             assert!(
                 diagnostic.contains("ambiguous local Display ID provenance"),
@@ -699,7 +696,7 @@ mod tests {
         expect_git(&h, &store);
         let argv = ["detach", "gh-42", "--local-id", "OLD-1"].map(str::to_owned);
         assert_eq!(
-            crate::cli::run_argv(h.deps(), &argv).unwrap(),
+            crate::cli::run_argv(h.deps(), &argv),
             Exit::Ok,
             "{}",
             h.err()
@@ -736,7 +733,7 @@ mod tests {
             },
         );
         assert_eq!(
-            crate::cli::run_argv(sync.deps(), &["sync".into()]).unwrap(),
+            crate::cli::run_argv(sync.deps(), &["sync".into()]),
             Exit::Ok,
             "{}",
             sync.err()
@@ -1321,7 +1318,7 @@ mod tests {
             expect_git(&h, &store);
             let argv = args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>();
             assert_eq!(
-                crate::cli::run_argv(h.deps(), &argv).unwrap(),
+                crate::cli::run_argv(h.deps(), &argv),
                 Exit::Ok,
                 "{}",
                 h.err()

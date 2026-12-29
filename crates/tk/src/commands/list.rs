@@ -14,7 +14,7 @@ use std::io::Write;
 
 use clap::Args as ClapArgs;
 
-use crate::cli::{self, CommandError, Deps, Exit};
+use crate::cli::{CommandError, Deps, Exit};
 use crate::commands::item_row::{render_row, render_summary};
 use crate::commands::{resolver, scope};
 use crate::domain::mutation_state::MutationState;
@@ -94,13 +94,8 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
 
     let out = deps.styler.for_stdout();
 
-    if let Err(err) = render_banners(deps.stdout, scope_item.as_ref(), banner_head.as_ref(), out) {
-        return cli::write_error(&err);
-    }
-
-    if let Err(err) = render(deps.stdout, &rows, options, unresolved, out) {
-        return cli::write_error(&err);
-    }
+    let _ = render_banners(deps.stdout, scope_item.as_ref(), banner_head.as_ref(), out)
+        .and_then(|()| render(deps.stdout, &rows, options, unresolved, out));
     Ok(Exit::Ok)
 }
 
