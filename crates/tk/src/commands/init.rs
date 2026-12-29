@@ -22,17 +22,6 @@ pub fn run(deps: &mut Deps<'_>, args: Args) -> Result<Exit, CommandError> {
         None => Mode::Plain,
     };
     let (path, prefix) = match resolver::initialize_for_command(deps, mode)? {
-        Initialized::Migrated { from, path } => {
-            let dir = path.parent().unwrap();
-            let id = dir.file_name().unwrap().to_string_lossy();
-            let _ = writeln!(
-                deps.stdout,
-                "Migrated Repository Store {id} from {} to {}",
-                from.display(),
-                dir.display()
-            );
-            return Ok(Exit::Ok);
-        }
         Initialized::Created { path, missing } => {
             for id in missing {
                 let _ = writeln!(
@@ -93,10 +82,7 @@ fn recovery_report(report: &crate::store::recovery::Report) -> CommandError {
                 let _ = writeln!(text, "  available: tk init --attach {}", candidate.id);
             }
             Err(reason) => {
-                let _ = writeln!(
-                    text,
-                    "  unavailable: {reason}; restore or release ownership manually"
-                );
+                let _ = writeln!(text, "  unavailable: {reason}");
             }
         }
     }

@@ -30,8 +30,6 @@ pub(super) fn configure(command: &mut Command, cwd: &Path, root: &Path) {
         .env_remove("TK_TEST_DATA_ROOT")
         .env_remove("TK_TEST_SEED")
         .env_remove("TK_TEST_GIT_FAILURE")
-        .env_remove("TK_TEST_MIGRATION_FAILURE")
-        .env_remove("TK_TEST_MIGRATION_GATE")
         .env_remove("TK_TEST_EDITOR")
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_PARAMETERS")

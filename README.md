@@ -114,11 +114,10 @@ to another repository to share a Store.
 | --- | --- |
 | Fresh repository | Run `tk init`. |
 | Healthy association | Work normally; `tk init` reports the existing Store. |
-| Legacy Store in Git metadata | Stop all tk processes, run `tk init`, and keep old binaries stopped until cleanup finishes. |
+| Legacy Store in Git metadata or interrupted migration | Stop all tk processes. Run `tk init` with [v0.16.0](https://github.com/lithammer/tk/releases/tag/v0.16.0) in the original repository. Keep other tk processes stopped until cleanup finishes. |
 | Lost pointer or moved checkout | Run `tk init` to inspect ranked evidence and copy a complete `tk init --attach <Store ID>` command. A uniquely identified Vacant Store may be repaired automatically. |
 | Start separately after a broken association | Run `tk init --new`; prior Stores remain intact. |
 | Missing or corrupt manifest | Restore the metadata manually; init cannot reconstruct it. |
-| Interrupted migration | Retry `tk init`; retain both copies and all progress records until it succeeds. |
 | Interrupted attachment | Retry the same attach command; use plain `tk init` if the association is already healthy. |
 
 Attachment requires release of the former repository's ownership. If the former
@@ -126,12 +125,6 @@ checkout's parent path is unavailable, restore access before retrying: tk cannot
 tell a deleted checkout from a missing volume. After moving a whole checkout,
 the old checkout directory must be readable so tk can establish that its `.git`
 entry is absent. Healthy associations refuse both `--attach` and `--new`.
-
-Migration preserves Tickets, Local Fields, Plans, Mutations, and Store Backups.
-Before pointer installation, retry rebuilds from legacy data; afterward, the
-new Store is authoritative and retry finishes cleanup. If legacy files changed
-after cutover, preserve both Stores and restore manually. Windows recovery
-covers process interruption; sudden-power-loss safety is not established.
 
 Ordinary commands read Git metadata and leave the manifest untouched, but need
 write access to the Store for SQLite and lock files. In a sandbox, grant the

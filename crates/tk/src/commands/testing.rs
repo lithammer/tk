@@ -114,7 +114,6 @@ impl<'a> Harness<'a> {
     pub fn deps_with(&mut self, styler: Styler) -> Deps<'_> {
         Deps {
             data_root: self.data_root.as_deref(),
-            migration_boundary: |_| Ok(()),
             stdout: &mut self.stdout,
             stdout_is_terminal: false,
             stderr: &mut self.stderr,
