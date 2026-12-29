@@ -377,10 +377,13 @@ before retrying a Promotion.
 .B Mutations:
 summarizes markers in the displayed rows.
 .B Mutation Log:
-counts all unresolved Mutations, including Promotions and Items outside the
-view. A failed or applying Mutation at the head of the queue adds a banner
-above the results, even if its Item is outside the view. An empty queue does
-not mean that sync has nothing to pull.
+counts all unresolved Mutations, including Promotions and Mutations on
+Items outside the view.
+If the first unresolved Mutation is in the failed or applying state, tk shows a
+.B Sync:
+banner above the results, even if its Item is outside the view.
+When the list has rows, tk repeats the banner just below the counts.
+An empty queue does not mean that sync has nothing to pull.
 .PP
 This excerpt shows an edit queued behind a Promotion. Here, [open] stands in
 for the open-status glyph:

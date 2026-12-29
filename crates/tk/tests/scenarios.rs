@@ -1189,7 +1189,6 @@ fn list_scoped_to_an_epic_fences_the_scope_hint_from_the_tree() {
     ");
 }
 
-/// One blank line separates the stacked banners from the List Tree.
 #[test]
 fn list_fences_a_stacked_scope_and_sync_banner_block_from_the_tree() {
     let p = Repo::new("project");
@@ -1197,7 +1196,6 @@ fn list_fences_a_stacked_scope_and_sync_banner_block_from_the_tree() {
     p.run("add --epic -m 'Feature Epic'"); // project-1
     p.run("add --parent project-1 -m 'Build child Ticket'"); // project-2
 
-    // `failed` is one of the two queue-head states that earn a `Sync:` banner.
     p.seed_mutation("project-2", "failed", Some(r#"{"detail":"boom"}"#));
 
     tk!(p, "list project-1", @"
@@ -1214,6 +1212,7 @@ fn list_fences_a_stacked_scope_and_sync_banner_block_from_the_tree() {
     Mutations: ⚑ failed
 
     Mutation Log: 1 failed
+    Sync: Mutation 1 failed on project-2 (tk sync log 1)
     ");
 }
 
