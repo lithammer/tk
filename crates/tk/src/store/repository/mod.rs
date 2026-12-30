@@ -49,20 +49,38 @@ macro_rules! pending_promotion_sql {
     };
 }
 
+/// Non-Promotion Mutations, including edits queued behind a Pending Promotion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MutationFlags {
+    pub pending: bool,
+    pub failed: bool,
+}
+
+impl MutationFlags {
+    pub(crate) fn include(&mut self, other: Self) {
+        self.pending |= other.pending;
+        self.failed |= other.failed;
+    }
+}
+
 /// Keep the subqueries uncorrelated so SQLite builds each target set once.
 macro_rules! non_promotion_mutation_flags_sql {
     ($item:literal) => {
+        non_promotion_mutation_flags_sql!($item, "mutations")
+    };
+    ($item:literal, $source:literal) => {
         concat!(
-            non_promotion_mutation_flags_sql!(@state $item, "pending"),
-            " as has_pending_mutation, ",
-            non_promotion_mutation_flags_sql!(@state $item, "failed"),
-            " as has_failed_mutation"
+            non_promotion_mutation_flags_sql!(@state $item, $source, "pending"),
+            ", ",
+            non_promotion_mutation_flags_sql!(@state $item, $source, "failed"),
         )
     };
-    (@state $item:literal, $state:literal) => {
+    (@state $item:literal, $source:literal, $state:literal) => {
         concat!(
             $item,
-            ".id in (select item_id from mutations where state = '",
+            ".id in (select item_id from ",
+            $source,
+            " where state = '",
             $state,
             "' and mutation_type not in ('promote_ticket', 'promote_epic'))"
         )

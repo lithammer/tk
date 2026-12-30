@@ -25,7 +25,7 @@ pub struct Args {}
 /// Facts read together before any output reaches the agent.
 struct Briefing {
     work: CurrentWork,
-    plan: Vec<plan::PlanTicket>,
+    plan_tickets: Vec<plan::PlanTicket>,
     mutations: Option<Vec<(MutationState, i64)>>,
 }
 
@@ -57,11 +57,11 @@ impl Briefing {
             .conn()
             .unchecked_transaction()
             .map_err(|e| resolver::storage_error(&e))?;
-        let plan = plan::read_snapshot(&tx).map_err(|e| resolver::storage_error(&e))?;
+        let plan_tickets = plan::read_tickets(&tx).map_err(|e| resolver::storage_error(&e))?;
         let work = match scope::resolve(store, None) {
             Ok(scope) => {
                 let container_id = scope.as_ref().map(|container| container.id.as_str());
-                let selection = match (plan.is_empty(), container_id) {
+                let selection = match (plan_tickets.is_empty(), container_id) {
                     (false, container) => next::NextScope::Plan(container),
                     (true, Some(container)) => next::NextScope::Container(container),
                     (true, None) => next::NextScope::None,
@@ -100,19 +100,20 @@ impl Briefing {
         };
         Ok(Self {
             work,
-            plan,
+            plan_tickets,
             mutations,
         })
     }
 
     fn render(&self, out: &mut dyn Write, styler: SubStyler) -> std::io::Result<()> {
         writeln!(out, "# tk Context\n\n## Current Work\n")?;
-        self.work.render(out, !self.plan.is_empty(), styler)?;
-        if self.plan.is_empty() {
+        self.work
+            .render(out, !self.plan_tickets.is_empty(), styler)?;
+        if self.plan_tickets.is_empty() {
             writeln!(out, "\nPlan: empty")?;
         } else {
             writeln!(out, "\nPlan (whole Store):")?;
-            plan_command::render(out, &self.plan, styler)?;
+            plan_command::render(out, &self.plan_tickets, styler)?;
         }
         if let Some(counts) = &self.mutations {
             if counts.is_empty() {

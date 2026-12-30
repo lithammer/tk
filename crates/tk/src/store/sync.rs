@@ -1458,12 +1458,7 @@ pub fn find_adopted_ticket(
     }
 }
 
-/// How many **Unresolved Mutations** the Mutation Log holds, one count per
-/// state.
-///
-/// Unresolved is `pending`, `failed`, or `applying` (GLOSSARY.md) — every
-/// Mutation still waiting on a Backend. The three fields are that definition,
-/// compile-checked: widening the set means adding a field here.
+/// **Unresolved Mutations** by state, including **Promotions**.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UnresolvedMutationCounts {
     pub pending: i64,
@@ -1472,26 +1467,40 @@ pub struct UnresolvedMutationCounts {
 }
 
 impl UnresolvedMutationCounts {
-    /// Every Unresolved Mutation, whatever its state.
     #[must_use]
     pub fn total(self) -> i64 {
         self.pending + self.failed + self.applying
     }
 }
 
-/// Read the Unresolved Mutation counts.
-///
-/// One query rather than one per state, so a concurrent transition cannot land
-/// between two reads and produce a total the Mutation Log never held. The
-/// `where` clause narrows the walk to `mutations_state_idx`; the aggregate
-/// still returns one row, of zeros, when nothing matches.
+/// Count Unresolved Mutations across the Repository Store.
 pub fn unresolved_mutation_counts(conn: &Connection) -> rusqlite::Result<UnresolvedMutationCounts> {
+    read_unresolved_counts(conn, UNRESOLVED_COUNTS)
+}
+
+pub(crate) fn plan_unresolved_mutation_counts(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<UnresolvedMutationCounts> {
+    read_unresolved_counts(
+        tx,
+        &format!("{UNRESOLVED_COUNTS} and item_id in (select item_id from plan_members)"),
+    )
+}
+
+// Count all three states in one query so a concurrent sync cannot skew the total.
+const UNRESOLVED_COUNTS: &str = "\
+     select count(case when state = ?1 then 1 end), \
+            count(case when state = ?2 then 1 end), \
+            count(case when state = ?3 then 1 end) \
+       from mutations \
+      where state in (?1, ?2, ?3)";
+
+fn read_unresolved_counts(
+    conn: &Connection,
+    sql: &str,
+) -> rusqlite::Result<UnresolvedMutationCounts> {
     conn.query_row(
-        "select count(case when state = ?1 then 1 end), \
-                count(case when state = ?2 then 1 end), \
-                count(case when state = ?3 then 1 end) \
-           from mutations \
-          where state in (?1, ?2, ?3)",
+        sql,
         (
             MutationState::Pending,
             MutationState::Failed,

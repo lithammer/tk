@@ -507,6 +507,13 @@ _Avoid_: ticket, tickets
   In progress, Waiting and Done sections, omitting empty sections and a
   redundant header. Each member appears once; Waiting explains blocked,
   triage or parked work, and the footer counts remaining and done/total.
+- In `tk plan` and `tk prime`, **Plan** rows use the **List Tree** markers
+  for failed (`⚑`) and pending (`~`) **Mutations**, even on done **Tickets**.
+  The markers exclude **Promotions**. The `Mutations:` legend lists only
+  the markers that appear.
+- The `Plan mutations:` line in `tk plan` counts **Unresolved Mutations**
+  on **Plan** members by state, including **Promotions**. It omits zero
+  counts and disappears when no member has an **Unresolved Mutation**.
 - `tk next --plan` selects only **Plan** members, intersecting any
   **Scope**. Outside **Dependencies** and outside held **Tickets** still
   block readiness; their Items are never included or selected automatically.
@@ -628,6 +635,8 @@ _Avoid_: ticket, tickets
   **`tk next --plan`** does.
 - **Prime** reports active **Items** as Store context, not as work owned by the
   current agent or **Workspace**.
+- **Prime** omits the `Plan mutations:` line. With a configured **Remote**,
+  it summarizes the **Mutation Log** for the whole **Repository Store**.
 - **Prime** prints its briefing only when a **Repository Store** is initialized and openable in the current directory; in every other case — no store, outside a git repository, or any store-open failure — it exits 0 with empty stdout and empty stderr so a global agent hook can run it in any directory without noise.
 - A **Repository Store** is shared by all **Workspaces** for the same version-control repository.
 - A **Repository Store** is untracked local state by default.

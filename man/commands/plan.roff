@@ -5,6 +5,18 @@ are omitted. Waiting explains triage, parking, Dependencies and External
 Blockers; Dependencies outside the Plan are marked. Counts show remaining
 and done/total Tickets. Rows within each section follow creation order.
 .PP
+A flag before the title marks a failed edit and a tilde marks a pending
+edit. Both can appear on one Ticket, even after you close it.
+The
+.B [pending promotion]
+label can appear alongside markers for edits queued behind the Promotion.
+.PP
+The
+.B Plan mutations:
+line counts pending, failed and applying Mutations on Plan members,
+including Promotions. Two pending edits on one Ticket show one tilde
+and count twice. If no member has unresolved Mutations, tk omits the line.
+.PP
 One current Plan belongs to the Repository Store. It can span Epics and hold
 Local or Backend Tickets in any state. Membership is local, works offline,
 and creates no Mutation. Promotion, Detach and Re-Adopt preserve membership.

@@ -12,8 +12,9 @@ use crate::domain::priority::Priority;
 use crate::domain::selection_state::SelectionState;
 use crate::domain::status::ItemStatus;
 use crate::domain::ticket_kind::TicketKind;
+use crate::store::sync::{UnresolvedMutationCounts, plan_unresolved_mutation_counts};
 
-use super::{Store, resolve_item_ref};
+use super::{MutationFlags, Store, resolve_item_ref};
 
 /// The requested change to the current Plan's membership.
 #[derive(Debug, Clone, Copy)]
@@ -90,6 +91,7 @@ pub fn clear(store: &mut Store) -> Result<usize, PlanError> {
 pub struct PlanTicket {
     /// Pending Promotion Binding, derived with this Item row (ADR-0041).
     pub has_pending_promotion: bool,
+    pub mutations: MutationFlags,
     pub ticket_kind: TicketKind,
     pub display_id: String,
     pub title: String,
@@ -151,24 +153,47 @@ impl PlanTicket {
     }
 }
 
-/// Read every member in creation order, regardless of Scope, Origin or Ticket state.
-pub fn read(store: &Store) -> Result<Vec<PlanTicket>, PlanError> {
-    // One read snapshot keeps membership, waiting reasons and footer counts consistent.
-    let tx = store.conn.unchecked_transaction()?;
-    Ok(read_snapshot(&tx)?)
+/// Membership, blockers and Mutation counts share one Store snapshot.
+pub struct Plan {
+    pub tickets: Vec<PlanTicket>,
+    pub unresolved: UnresolvedMutationCounts,
 }
 
-/// Read the whole Plan inside the caller's snapshot.
-pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<PlanTicket>> {
-    let mut stmt = conn.prepare(
-        concat!("select i.display_value, i.title, i.priority, i.status, i.work_state, i.selection_state, i.id, i.ticket_kind, ", pending_promotion_sql!("i"), ", i.effort \
-         from plan_members p join items i on i.id = p.item_id order by i.created_seq"),
-    )?;
+/// Read every member in creation order, regardless of Scope, Origin or Ticket state.
+pub fn read(store: &Store) -> Result<Plan, PlanError> {
+    let tx = store.conn.unchecked_transaction()?;
+    let tickets = read_tickets(&tx)?;
+    let unresolved = if tickets.is_empty() {
+        UnresolvedMutationCounts::default()
+    } else {
+        plan_unresolved_mutation_counts(&tx)?
+    };
+    Ok(Plan {
+        tickets,
+        unresolved,
+    })
+}
+
+pub(crate) fn read_tickets(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<PlanTicket>> {
+    let mut stmt = tx.prepare(concat!(
+        "select i.display_value, i.title, i.priority, i.status, i.work_state, \
+                i.selection_state, i.id, i.ticket_kind, ",
+        pending_promotion_sql!("i"),
+        ", i.effort, ",
+        // Edits outside the Plan can force SQLite to create temp files
+        // that a sandbox may forbid.
+        non_promotion_mutation_flags_sql!("i", "mutations join plan_members using (item_id)"),
+        " from plan_members p join items i on i.id = p.item_id order by i.created_seq",
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(6)?,
             PlanTicket {
                 has_pending_promotion: row.get(8)?,
+                mutations: MutationFlags {
+                    pending: row.get(10)?,
+                    failed: row.get(11)?,
+                },
                 ticket_kind: row.get(7)?,
                 display_id: row.get(0)?,
                 title: row.get(1)?,
@@ -187,7 +212,7 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
         indices.insert(id, tickets.len());
         tickets.push(ticket);
     }
-    let mut dependencies = conn.prepare(
+    let mut dependencies = tx.prepare(
         "select d.blocked_id, b.display_value, \
                 not exists (select 1 from plan_members where item_id = b.id) \
          from dependencies d join plan_members p on p.item_id = d.blocked_id \
@@ -209,7 +234,7 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
             .blocking_items
             .push(blocking_item);
     }
-    let mut held = conn.prepare(
+    let mut held = tx.prepare(
         "select h.container_id, h.display_value, \
                 not exists (select 1 from plan_members where item_id = h.id) \
          from items h join plan_members p on p.item_id = h.container_id \
@@ -231,7 +256,7 @@ pub(crate) fn read_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Vec
             .held_tickets
             .push(held_ticket);
     }
-    let mut external = conn.prepare(
+    let mut external = tx.prepare(
         "select eb.item_id, eb.reason from external_blockers eb \
          join plan_members p on p.item_id = eb.item_id \
          where eb.resolved_at is null order by eb.created_at, eb.id",
@@ -304,9 +329,9 @@ mod tests {
             "2026-05-10T00:00:00.000Z",
         )
         .unwrap();
-        assert_eq!(read(&store).unwrap()[0].display_id, "gh-42");
+        assert_eq!(read(&store).unwrap().tickets[0].display_id, "gh-42");
         detach::detach(&mut store, "gh-42", None, "2026-05-11T00:00:00.000Z").unwrap();
-        assert_eq!(read(&store).unwrap()[0].display_id, "tk-1");
+        assert_eq!(read(&store).unwrap().tickets[0].display_id, "tk-1");
         let mut rng = rand::rngs::StdRng::seed_from_u64(0);
         crate::store::sync::adopt_backend_item(
             &mut store.conn,
@@ -323,7 +348,7 @@ mod tests {
             "2026-05-12T00:00:00.000Z",
         )
         .unwrap();
-        let members = read(&store).unwrap();
+        let members = read(&store).unwrap().tickets;
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].display_id, "gh-42");
         assert_eq!(members[0].status, ItemStatus::Done);
@@ -379,7 +404,7 @@ mod tests {
         )
         .unwrap();
 
-        let members = read(&store).unwrap();
+        let members = read(&store).unwrap().tickets;
         let blockers = &members[0].blockers;
         let held: Vec<_> = blockers
             .held_tickets
